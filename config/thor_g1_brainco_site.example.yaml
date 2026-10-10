@@ -1,0 +1,32 @@
+# Copy to a local site profile and fill the measured bindings. Never guess device identities.
+schema: brainco.g1.site.v1
+mode: live_shadow
+bundle: /home/nvidia/md_wla_brainco/bundles/b1-step5000-b21d320938
+description: null  # Exact dataset task wording, e.g. the selected recorded trace.
+calibration: null  # Absolute measured Revo2 calibration JSON; no synthetic control mapping.
+policy:
+  url: http://127.0.0.1:8766
+  timeout_s: 5
+  argv: null  # Optional explicit local argv for the native policy_server --no-robot.
+  startup_timeout_s: 30
+observations:
+  camera_endpoint: null
+  camera_key: null
+  body_endpoint: null
+  body_joint_names: null  # Actual body_q source order, all 29 canonical training joint names.
+  feedback_endpoint: null
+  body_status_endpoint: null
+  body_status_topic: body_control
+  clock:
+    mode: receiver_local  # Shadow diagnostic only. Control requires measured mapped_source.
+    camera_offset_ns: null  # Source Unix timestamp ns -> this operator's monotonic ns.
+    body_offset_ns: null    # Source ros_timestamp ns -> this operator's monotonic ns.
+    hand_offset_ns: null    # Agent measurement monotonic ns -> operator monotonic ns.
+    evidence_sha256: null
+commands:
+  body_bind: null  # Set only for live_control; original SONIC pose v4 token packet.
+  hand_bind: null  # Set only for live_control; original Revo2 v3 policy packets.
+roles:
+  body_argv: null  # Native owned SONIC lifecycle command, with {run_id}; verified at the site.
+  hand_argv: null  # Invocation prefix ending in brainco_g1_runtime.py; operator appends bound config/run_id.
+agent: {}  # Compile a native G1 configuration using --export-agent-config after site discovery.

@@ -1,0 +1,25 @@
+schema: brainco.g1.profile.v1
+mode: recorded_shadow
+roles:
+  model_worker:
+    host: thor
+    python: /home/nvidia/md_wla_brainco/venv-32d4d52871/bin/python
+    bundle: /home/nvidia/md_wla_brainco/bundles/b1-step5000-b21d320938
+    model_path: /home/nvidia/md_wla/qwen35_4b
+    environment_receipt: /home/nvidia/md_wla_brainco/runtime-deps/20261004-thor-live-32d4d52871/receipt.json
+  observations:
+    source: recorded_trace
+    trace: /home/nvidia/md_wla_brainco/experiments/brainco-g1/20261004-b1-deploy-r1/trace
+  action_clock:
+    host: thor
+    control_hz: 50
+  sonic_controller: null
+  physical_agent: null
+  camera: null
+  body_state: null
+endpoints:
+  policy_http: null  # private ephemeral loopback worker owned by replay
+  body_pose: null
+  body_status: null
+  hand_command: null
+  hand_feedback: null

@@ -1,0 +1,27 @@
+{
+  "schema": "brainco.g1.configuration_receipt.v1",
+  "repository": "git@gitlab.mondorobotics.com:sysdev/aidev/mondo-ai.git",
+  "configuration_source_commit": "5703da970d59dc1221b066237e9ee6439ed042c1",
+  "files": {
+    "thor_brainco_shadow.yaml": {
+      "source_path": "md_wla/configs/clusters/thor_brainco_shadow.yaml",
+      "sha256": "6905a214ce5a53c2a0d58645039e3bd79981319f1f87632a6ec39936793a133c"
+    },
+    "brainco_g1_b1_shadow.source-lock.json": {
+      "source_path": "md_wla/manifests/brainco_g1_b1_shadow.source-lock.json",
+      "sha256": "c8a1c2b853f0d9d567ca837f7b67a37c7ddc2fc919d3952d947f153050f25aa1"
+    },
+    "thor_g1_brainco_site.example.yaml": {
+      "source_path": "md_wla/configs/clusters/thor_g1_brainco_site.example.yaml",
+      "sha256": "a89892bc7485ce26e15ceb3b7a392e6f297050d6341d0f88dd148f5a9c897e30"
+    }
+  },
+  "pinned_runtime_source_commit": "32d4d528717502293c86e5afd02f7c53b128bac7",
+  "formal_acceptance": false,
+  "entry_document": {
+    "source_path": "md_wla/README.md",
+    "source_sha256": "03c51d85e193216d79314d70f14b63035aaf07fe1c72a94d0d1e21dc8c3ed15b",
+    "derivation": "BrainCo section with Thor title and configuration identity",
+    "sha256": "c2df4449949eedf561a91034f5725acce4e5ca6ceb710b684b0d8befda01da29"
+  }
+}

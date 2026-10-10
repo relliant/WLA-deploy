@@ -1,0 +1,19 @@
+{
+  "schema": "wla.deploy.identity.v1",
+  "family": "brainco-baseline-v1",
+  "origin": {"job": null, "task": null, "owner": "FILL_FROM_VERIFIED_METADATA", "step": null},
+  "provenance": {"status": "declared", "evidence": []},
+  "contract": {
+    "mode": "brainco-action", "belief": "baseline", "backbone": "Qwen3.5-4B",
+    "action_expert": "n17-v2-pi05-16", "prompt_format": "task-v1",
+    "state_input_shape": [4, 43], "state_shape": [4, 64],
+    "history_order": "oldest-first", "history_offsets_s": [-1.5, -1.0, -0.5, 0.0],
+    "synchronized_history": true, "image_long_edge": 640, "action_shape": [50, 128],
+    "valid_steps": 30, "native_hz": 30,
+    "active_slots": [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,65,66,67,68,69,70,72,73,74,75,76,77],
+    "codec": "brainco-psi-sonic10-action128-v1", "motion_column": "action.body_token",
+    "motion_normalization": {"method": "fixed_fsq64", "low": -1.0, "high": 0.9375},
+    "hand_state_normalization": "mean_std_clip5", "model_dtype": "bfloat16", "state_dtype": "float32",
+    "noise_dtype": "float32", "outer_autocast": false, "sampler": "euler", "sampling_steps": 4, "weights": "raw"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "schema": "brainco.g1.source_lock.v1",
+  "formal": false,
+  "components": {
+    "md_wla": {
+      "repository": "git@gitlab.mondorobotics.com:sysdev/aidev/mondo-ai.git",
+      "source_commit": "32d4d528717502293c86e5afd02f7c53b128bac7",
+      "dirty": false,
+      "pushed": true,
+      "artifact_sha256": "fcdbf074953caea9937f4c6178b964371a9c40be6e6407c2b0d001cf02d26b6c"
+    },
+    "sonic": {
+      "repository": "git@github.com:Allenhetl/sonic-g1revo2.git",
+      "source_commit": "314a20ba68c994304c8d1485fc92862b0fc2fecc",
+      "dirty": false,
+      "pushed": true,
+      "artifact_sha256": "23ae0e0481f0be1e3bcd8c8b454fc3036cd6b51b1ebfb0e09abe70f21ec65ef7"
+    },
+    "revo2": {
+      "repository": "git@github.com:Allenhetl/revo2-orin-sync.git",
+      "source_commit": "958810be0d2505329e55c6a250c3ae525dc44f4f",
+      "dirty": false,
+      "pushed": true,
+      "artifact_sha256": "374b0b08c86a97c520f037469fe4170c6eafe565fa0859befcb399fdc57537cb"
+    }
+  },
+  "assets": {
+    "bundle": "834186073415f36bd74764b0555f6bc4bb40333e70f302762e86faeac6c6cb8d",
+    "training_source": "781906b61cc93e9ae0a99c9d9f3b4e0f185611a1",
+    "backbone_revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+    "dataset_revision": "e78fb93cc28912a3031a10b8656d32d7f0a2b867",
+    "split": "34a74026a02258b86a755934401994b81a7a181c76e1f6db677210dadd55154d",
+    "weights": "7e298de13d4c79cf9fa74282f915ff2a5abdb2d8ba4d7393f30d2416bfe89adc",
+    "normalization": "cb3eb3dd75af166e04e6b69372f60f7a4c4031a9050a8a5d0ce76bd53bd1ef99",
+    "decoder": "c7241a123eaa36b5d64bad19540efde93cac1ad443bd4572fd12ca99898118ed",
+    "sdk_wheel": "2dc22763bd1ad43c50413d5ceb69e334d1e3829378f0224ec6fe8508bfda41c2",
+    "calibration": null
+  },
+  "environment_digest": null
+}

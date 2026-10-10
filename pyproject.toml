@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools==83.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "md-wla-deploy"
+version = "0.1.0"
+description = "Fail-closed, CPU-safe orchestration for registered BrainCo checkpoints"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+wla-deploy = "md_wla_deploy.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit", "tests/integration"]
+pythonpath = ["src"]
+markers = ["gpu: requires explicit device authorization; never in default tests"]
