@@ -1,0 +1,106 @@
+# 更换 Thor 上的兼容模型
+
+## 这次改造提供什么
+
+模型服务和客户端通过显式模型路径选择 checkpoint。相同结构、相同输入输出约定的模型可以使用同一套代码、Python 环境和通信端口，不再要求模型来自 Job 61877。
+
+模型服务仍提供本机 HTTP 接口 `127.0.0.1:18077`，机器人控制仍使用原来的 ZMQ 地址、主题和消息格式。换模型不用换 ZMQ 端口，不要求重新交换机器人控制 session，也不用改双手 USB 路径或坐标映射。
+
+本次修改是本地代码交付，没有发布到 Thor，没有停止或重启现场服务。下文命令用于新代码发布到 Thor 的共享 `tools` 目录之后；脚本及其同目录依赖应作为同一代码版本发布，不按模型复制整套代码。
+
+## 需要准备的两个路径
+
+- `--bundle`：部署模型包目录。它包含 `bundle.json`、模型权重、模型配置、归一化参数和处理器文件。这里传部署模型包，不是训练 checkpoint 的分片目录。
+- `--model-path`：加载模型需要的本地 backbone 目录。兼容模型可以共享已经准备好的同版本 backbone。
+
+模型身份由所选 `bundle.json` 计算，训练来源从包内读取。用户无需额外维护一个 job 白名单，也无需手工传哈希。模型包内部的配置、归一化及文件完整性仍会检查，权重仍由现有加载器严格加载。
+
+## 启动模型服务
+
+以下命令在 Thor 上执行。替换 `BUNDLE` 和 `BACKBONE` 为实际路径。启动器使用现有模型环境，不安装或升级依赖。
+
+```bash
+ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
+BUNDLE=/absolute/path/to/model-A/bundle
+BACKBONE=/absolute/path/to/shared/backbone
+
+"$ROOT/.venv-job61877-thor/bin/python" -I -B \
+  "$ROOT/tools/launch_thor_model_service.py" \
+  --root "$ROOT" --bundle "$BUNDLE" --model-path "$BACKBONE"
+```
+
+服务在前台运行。加载完成时会输出 `state: model_loaded`；启动器输出的 `launch_requested` 只表示启动已请求。模型和 backbone 路径会写入本次运行记录。
+
+端口 `18077` 已被占用时，新入口明确报错，不会自动停止已有进程。当前旧模型服务仍在运行时，先由操作者结束依赖它的动作发送，再通过它原有的管理方式停止旧模型服务；本次代码不会替你执行这个切换。
+
+服务只加载模型和提供推理接口，不连接机器人命令端口，也不启动身体或双手服务。
+
+## 查看实际加载的模型
+
+在另一个 Thor 终端中执行，`BUNDLE` 使用正在运行的模型路径：
+
+```bash
+ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
+BUNDLE=/absolute/path/to/model-A/bundle
+
+/usr/bin/python3 -I -B "$ROOT/tools/job61877_thor_ops.py" status \
+  --root "$ROOT" --bundle "$BUNDLE"
+```
+
+这个检查工具虽然保留旧文件名，但已经按传入的模型工作。输出中：
+
+- `selection` 和 `receipt` 给出本次实际模型身份和训练来源。
+- `model_loaded: true`、`interface_ready: true` 表示模型加载完成且接口可用。
+- `recorded_inference_checked` 表示这个服务实例是否通过下面的录制输入检查。刚加载完成时为 `false`，不表示加载失败。
+
+普通服务启动和状态检查不再读取 61877 的历史数值报告或误差接受文件。模型加载、一次推理成功、数值一致性及实机任务结果是不同结果，旧模型的实验结论不会转移到新模型。
+
+## 用录制输入检查推理
+
+准备一份现有格式的录制输入 JSON，放在 Thor 部署根的 `experiments` 下。明确传入输入文件，不再默认读取 61877 的录制样本：
+
+```bash
+ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
+BUNDLE=/absolute/path/to/model-A/bundle
+REQUEST="$ROOT/experiments/inputs/recorded-request.json"
+
+/usr/bin/python3 -I -B "$ROOT/tools/job61877_thor_ops.py" recorded-smoke \
+  --root "$ROOT" --bundle "$BUNDLE" --request "$REQUEST"
+```
+
+检查使用原始图像、状态、任务文字和噪声设置构造所选模型的请求。模型身份按新选择填写，原始文件不改写；录制输入的时间平移仅用于本次诊断。程序保存本次请求和响应，只捕获动作数据，不发送机器人动作。
+
+成功后，本服务实例的 `recorded_inference_checked` 为 `true`。具体输入必须与模型的任务和观测约定兼容；程序会检查输入历史和返回动作的格式、身份及有效期。
+
+## 更换和回退
+
+第一版是在没有动作发送时重启模型，不是运行中的热换权重。切换顺序：
+
+1. 结束当前动作发送，丢弃待执行的旧模型动作。
+2. 停止当前模型服务。
+3. 用新 `--bundle` 路径启动，兼容时沿用原来的 `--model-path`。
+4. 查看模型状态，执行录制输入检查。
+5. 使用同一模型包路径运行客户端，按现有身体控制流程开始后续操作。
+
+停止由新入口启动的模型服务：
+
+```bash
+/usr/bin/python3 -I -B "$ROOT/tools/job61877_thor_ops.py" stop \
+  --root "$ROOT" --bundle "$BUNDLE"
+```
+
+停止指令绑定记录中的进程身份，只向该模型进程请求正常退出。它不是身体或双手的停止指令。前台启动时，也可以在该终端按 `Ctrl+C` 请求退出。
+
+回退时恢复旧模型包路径，重新启动并检查即可，不修改 Python 文件。保留旧模型包，不覆盖其权重或历史报告。
+
+换模型会清空模型进程的内部状态，客户端也要清掉旧响应和动作缓存。这与更换控制 session ID 无关。现有控制器的消息序号检查和失联保护保持原样，已超时的控制器仍按其原有现场启动流程处理，不自动续跑。
+
+## 客户端与常驻配置
+
+`job61877_plan_bridge.py`、`job61877_stream_runtime.py`、`job61877_live_control.py` 的模型检查入口都需要显式 `--bundle`。使用 site 配置的入口同时检查 site 内的 bundle 与这个选择一致。Thor 实时观测入口 `job61877_thor_start.py` 也使用 `--bundle`，不再固定读取旧模型目录；它仍默认只观察和推理，不发送动作。
+
+各程序沿用原来的其他参数和现场运行要求，`--help` 可查看完整命令。所有使用本机模型服务的客户端应与服务选择同一个模型包，避免用模型 A 的归一化资产构造模型 B 的输入。
+
+仓库提供 `scripts/thor-model.service.example`，需要常驻运行时可按实际路径填写。它只是模板，本次没有安装或启用。配置模型路径后，普通切换只需更改路径并重启模型服务；身体、双手、相机和 ZMQ 接口不随之改动。
+
+本次服务记录和日志位于 `experiments/service/<运行ID>/`，操作及推理检查报告位于 `experiments/operations/<运行ID>/`。`service/current-run.json` 是当前启动记录的指针，不是推理成功标志。

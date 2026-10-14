@@ -1,0 +1,23 @@
+# Example only; this file installs or activates nothing.
+# Replace @ROOT@, @SCRIPTS@, @PYTHON@, @BUNDLE@, @MODEL_PATH@ explicitly.
+# @PYTHON@ is the existing isolated runtime, not a newly built environment.
+# Optional EnvironmentFile can set GPU/fast-kernel/cache paths, not model identity.
+# Run foreground manually first and verify selected-model status independently:
+# python @SCRIPTS@/job61877_thor_ops.py status --root @ROOT@ --bundle @BUNDLE@
+# recorded-smoke also requires an explicit --request under @ROOT@/experiments.
+# Type=simple asserts process ownership only, not inference or robot readiness.
+[Unit]
+Description=Selected BrainCo model localhost no-robot service
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@
+EnvironmentFile=-@ROOT@/service/thor-model.env
+ExecStart=@PYTHON@ -I -B @SCRIPTS@/launch_thor_model_service.py --root @ROOT@ --bundle @BUNDLE@ --model-path @MODEL_PATH@ --python @PYTHON@
+Restart=no
+TimeoutStopSec=60
+KillMode=mixed
+# Foreground launcher execs its same-PID runner, retaining the exclusive lock.
+# SIGTERM gracefully waits for in-flight inference; no ExecStop or port-based kill.
+# Logs, state and selection live in @ROOT@/experiments/service/<unique-run>.
+# There is deliberately no Install section or automatic activation.
