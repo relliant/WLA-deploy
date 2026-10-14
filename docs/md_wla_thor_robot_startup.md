@@ -94,11 +94,11 @@ Thor 的两个环境由 uv 从本仓库的冻结清单重建（清单即解析�
 ```bash
 uv venv --python /usr/bin/python3 .venv-md_wla-thor
 uv pip install --python .venv-md_wla-thor/bin/python --no-deps -r deploy/thor-runtime.txt \
-  --find-links wheels-r1 --extra-index-url https://download.pytorch.org/whl/cu130 \
-  --index-strategy unsafe-best-match
+  --find-links wheels-cu13 --find-links wheels-r1 \
+  --extra-index-url https://download.pytorch.org/whl/cu130 --index-strategy unsafe-best-match
 ```
 
-`deploy/bridge-runtime.txt` 同理重建 `.venv-md_wla-bridge`（`--extra-index-url https://download.pytorch.org/whl/cpu`）。自建与本地轮子都在 `wheels-r1/`；`deploy/md_wla_brainco_hand_mapping.json` 是用户确认过的恒等手部映射（`md_wla_brainco.user_confirmed_hand_mapping.v1`），与代码同步方式相同。
+`deploy/bridge-runtime.txt` 同理重建 `.venv-md_wla-bridge`（`--extra-index-url https://download.pytorch.org/whl/cpu`）。自建与本地轮子都在 `wheels-r1/`，CUDA 相关的十几个 `nvidia-*` 与 `torch`/`torchvision` 轮子在 `wheels-cu13/`（慢链路下 uv 反复被对端断开，这些大轮子用可续传的 `curl -C -` 取一次即可）；`deploy/md_wla_brainco_hand_mapping.json` 是用户确认过的恒等手部映射（`md_wla_brainco.user_confirmed_hand_mapping.v1`），与代码同步方式相同。
 
 另外两类内容也各有固定位置，`experiments/` 因此可以在两次运行之间直接整目录删除：
 

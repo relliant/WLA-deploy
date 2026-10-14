@@ -7,7 +7,16 @@
 # declared pins (for example md-wla declares torch==2.8.0 while the deployed model
 # environment runs torch 2.11.0+cu130), so install it with --no-deps:
 #   uv pip install --python .venv-md_wla-thor/bin/python --no-deps -r deploy/thor-runtime.txt \
-#     --find-links wheels-r1 --extra-index-url <torch index> --index-strategy unsafe-best-match
+#     --find-links wheels-cu13 --find-links wheels-r1 \
+#     --extra-index-url https://download.pytorch.org/whl/cu130 --index-strategy unsafe-best-match
+#
+# 2026-10-14: the big CUDA wheels are mirrored in wheels-cu13/ on the host. uv failed repeatedly on
+# them ("peer closed connection without sending TLS close_notify") because the link drops long
+# transfers; they were fetched once with resumable `curl -4 -C -` and the install then took 67 s.
+# torch installs as 2.11.0+cu130 (PyPI wheel metadata) while the previous environment reported the
+# same build as 2.11.0; libtorch_cpu.so and torch.version.__version__ are identical in both.
+# Counts match the list below under PEP 503 name normalisation (huggingface-hub, importlib-metadata,
+# typing-extensions are spelled with underscores in this file because it was frozen from dist-info names).
 annotated-doc==0.0.5
 anyio==4.13.0
 av==15.1.0
