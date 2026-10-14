@@ -59,12 +59,12 @@ BUNDLE=/absolute/path/to/model-A/bundle
 
 ## 用录制输入检查推理
 
-准备一份现有格式的录制输入 JSON，放在 Thor 部署根的 `experiments` 下。明确传入输入文件，不再默认读取 61877 的录制样本：
+准备一份现有格式的录制输入 JSON，放在 Thor 部署根的持久目录 `assets/inputs/` 下（`experiments/` 是可随时整目录删除的运行证据）。明确传入输入文件，不再默认读取 61877 的录制样本：
 
 ```bash
 ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
 BUNDLE=/absolute/path/to/model-A/bundle
-REQUEST="$ROOT/experiments/inputs/recorded-request.json"
+REQUEST="$ROOT/assets/inputs/recorded-request.json"
 
 /usr/bin/python3 -I -B "$ROOT/tools/md_wla_thor_ops.py" recorded-smoke \
   --root "$ROOT" --bundle "$BUNDLE" --request "$REQUEST" \

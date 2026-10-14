@@ -2,6 +2,8 @@
 
 项目根目录的 `estop.sh` 请求停止当前部署的 SONIC 身体控制器。**它不是整机硬件急停，当前不覆盖 BrainCo 双手。** 使用前先运行 `--check` 只读检查；本地测试、远端检查和真实停止验收是不同层次。最新执行记录见文末 `experiments` 链接；网络可达或检查程序可运行均不能代替真机停止验收。
 
+> **说明（2026-10-14）：** 本文引用的 `experiments/…` 证据快照已随本地工作区的一次性目录一并删除，相关链接已改为纯文本路径。需要复核时按正文记录的身份重新取得，不要把它们当作仍然存在的文件。
+
 ## 使用
 
 在本工作站的项目根目录执行：
@@ -80,8 +82,8 @@ BrainCo 手部当前缺少与实际运行版本绑定、已验收的独立停止
 
 ## 本地依据与测试
 
-- [本次二进制构建身份](../experiments/job61877-resume-20261012-r1/sonic-build-final-receipt.json)。
-- [本次构建收集的主循环片段](../experiments/job61877-resume-20261012-r1/sonic-build-sdk.txt)。
+- 本次二进制构建身份（`../experiments/job61877-resume-20261012-r1/sonic-build-final-receipt.json`）。
+- 本次构建收集的主循环片段（`../experiments/job61877-resume-20261012-r1/sonic-build-sdk.txt`）。
 - [双机启动边界](md_wla_thor_robot_startup.md)。
 
 本地检查，不连接机器人。真实信号只发送给测试自己创建、位于独立临时目录的 dummy 子进程；关闭这些子进程使用其私有 stdin，不强杀：
@@ -95,8 +97,8 @@ python3 -I -B tests/test_estop.py
 
 复核材料统一在 `experiments/job61877-preaction-stop-20261012-r2/estop/`，执行结果保留在该目录而非本文：
 
-- [最新本地复核](../experiments/job61877-preaction-stop-20261012-r2/estop/20261012T104524.077498Z-local/result.json)：包含测试数量、结果及代码哈希；同目录 `tests.json` 保留自建子进程的 pidfd/信号证据。
-- [最新机器人只读检查](../experiments/job61877-preaction-stop-20261012-r2/estop/20261012T104551.412878Z-remote-check/result.json)：同目录 `00-stdout.txt`、`00-stderr.txt` 保留目标匹配情况和原始返回值。
+- 最新本地复核（`../experiments/job61877-preaction-stop-20261012-r2/estop/20261012T104524.077498Z-local/result.json`）：包含测试数量、结果及代码哈希；同目录 `tests.json` 保留自建子进程的 pidfd/信号证据。
+- 最新机器人只读检查（`../experiments/job61877-preaction-stop-20261012-r2/estop/20261012T104551.412878Z-remote-check/result.json`）：同目录 `00-stdout.txt`、`00-stderr.txt` 保留目标匹配情况和原始返回值。
 - `baseline-*`、`final-*` 与 `local-dummy-pidfd-evidence.json`：先前测试记录，保持原样，不能替代上述最新复核。
 - `experiments/job61877-preaction-stop-20261012-r1/estop-offline/`：更早的脚本版本离线记录，其 `estop.sh` 哈希为 `25e14f4592e1b0fef0e6d57b253807951db379dada1d82c743226659d37654be`，不同于最新复核的 `aae614f8b0a4bcb3d7dd692167cacb0a61d93b0cd411c3022c68d22c1f7f03d0`。应按被测版本分别解释，不合并测试数量，也不直接套用旧报告的行号或缺口状态。
 

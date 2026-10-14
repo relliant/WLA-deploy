@@ -274,11 +274,11 @@ def main(argv=None):
     parser.add_argument("--sdk-revision", default="", help="40-hex SDK revision (required for physical_verified)")
     parser.add_argument("--collection-urdf-sha256", default="", help="64-hex URDF used during collection (required for physical_verified)")
     parser.add_argument("--verifier", default="", help="verifier name (required for physical_verified)")
-    parser.add_argument("--output", type=Path, required=True, help="fresh output directory under experiments/")
+    parser.add_argument("--output", type=Path, required=True,
+                        help="fresh output directory; one-off runs belong outside the repository (e.g. /tmp)")
     args = parser.parse_args(argv)
 
     output = Path(args.output).absolute()
-    _require("experiments" in output.parts, "output must be under experiments/")
     _require(not output.exists(), "output directory already exists; choose a fresh attempt")
     output.mkdir(parents=True, exist_ok=False)
 

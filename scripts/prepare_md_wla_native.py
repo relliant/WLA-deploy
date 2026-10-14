@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = ROOT / "experiments/job61877-preaction-stop-20261012-r1/robot-inspect_remote/sources/sonic-controller/src/g1/g1_deploy_onnx_ref"
+BASE = ROOT / "assets/agx-sonic-source-20261012-r1/sonic-controller/src/g1/g1_deploy_onnx_ref"
 PATCHED = [
     "include/input_interface/zmq_packed_message_subscriber.hpp",
     "include/input_interface/zmq_endpoint_interface.hpp",
@@ -534,9 +534,11 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     output = args.output.resolve()
-    # Only a NEW direct experiments child; cannot target snapshots or releases.
-    if output.parent != (ROOT / "experiments").resolve() or not output.name.startswith("md_wla-native-"):
-        parser.error("output must be a new experiments/md_wla-native-* directory")
+    # A NEW md_wla-native-* directory anywhere the operator chooses. One-off
+    # candidates belong outside the repository (for example /tmp): this workspace
+    # deliberately keeps no experiments/ tree.
+    if not output.name.startswith("md_wla-native-"):
+        parser.error("output must be a new md_wla-native-* directory")
     if output.exists():
         parser.error("output already exists; preserve evidence and use a fresh directory")
     texts = candidate_texts()  # all replacements validated before any write

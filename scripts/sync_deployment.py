@@ -53,7 +53,7 @@ THOR_FILES = (
     'thor_model_service.py',
     'brainco_model_selection.py',
 )
-ROBOT_FILES = ('md_wla_robot_start.py',)
+ROBOT_FILES = ('md_wla_robot_start.py', 'stop_native.py')
 # Deployment assets are data, not code, but they are still exactly one copy per
 # host and are verified the same way.
 ASSETS = {'thor': ('md_wla_brainco_hand_mapping.json',), 'robot': ()}

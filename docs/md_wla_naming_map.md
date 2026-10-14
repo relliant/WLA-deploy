@@ -80,6 +80,24 @@ schema、C++ 命名空间、fault 字符串、flag、服务名）；手部相关
 - 每台主机只保留一份受管代码副本：Thor `$ROOT/tools/`、机器人 `/home/unitree/lsy/md_wla_deploy/tools/`。
   由 `scripts/sync_deployment.py` 按 SHA-256 同步，落地端只有一个 `tools/source-receipt.json`（仓库 commit + 每文件哈希）。
   `--check` 是“远端是否一致”的唯一判据；`experiments/` 只放运行/构建证据，不再放代码快照。
+- 工作站本机环境（2026-10-14 重建）：`.venv-job61877-reference` → `.venv-md_wla-reference`
+  （uv 管理的 CPython 3.11，74 个包的版本清单在 `deploy/local-reference-runtime.txt`），
+  `.venv-deploy` → `.venv-md_wla-deploy`（CPython 3.14，`md_wla_deploy==0.1.0`，清单在
+  `deploy/local-deploy-runtime.txt`）。旧名环境已删除。
+  参考环境的原始轮子原先在已删除的 `experiments/job61877-d2-local-20261009-r1/` 下，现按 uv 缓存中
+  未打包的档案逐包重建成持久轮子集 `runtime-deps/20261014-local-reference/`（带 `receipt.json`：
+  每包选取的缓存档案、标签选择与哈希）；`md_wla_deploy` 的轮子从 Thor `wheels-r1/` 取回，
+  存档在 `releases/md_wla_deploy-0.1.0-py3-none-any.whl`。
+- 目录职责：`tools/` 只放仓库代码副本（含 `stop_native.py`），`assets/` 放被代码引用的不可变载荷
+  （每个目录带 `promotion.json`；`assets/agx-sonic-source-20261012-r1/`、
+  `assets/native-controller-20261014-r1/`、`assets/decoder-engine-20261012-r1/`），
+  `service/` 放可变运行状态（机器人启动锁、Thor 的 `current-run.json` 与 `launcher.lock`），
+  `experiments/` 只放可弃证据（入口按需创建父目录，可随时整目录删除）。
+  录制输入放 Thor `assets/inputs/`；代码与脚本不再随候选目录写进 `experiments/`。
+- 本机工作区（`/home/sia_luo/Project/md_wla_brainco`）**不保留 `experiments/`**：一次性产物写 `/tmp`，
+  相关脚本只要求输出目录是新的；历史三轮清理记录移到受 git 跟踪的 `docs/cleanup_log.md`，不会再随一次性目录丢失。
+  两台部署主机仍各自持有自己的 `experiments/`（纯运行证据，可随时整目录删除）。文档中 `experiments/…` 的
+  历史链接已改为纯文本路径并加删除说明。
 - 环境用 uv 重建：`.venv-md_wla-thor`、`.venv-md_wla-bridge` 由本仓库 `deploy/thor-runtime.txt`、
   `deploy/bridge-runtime.txt` 安装（清单即解析结果，用 `--no-deps`；本地与自建轮子在 `wheels-r1/`）。
   旧名 `.venv-job61877-thor`、`.venv-job61877-bridge` 仍在，服务切到新入口后再删除。

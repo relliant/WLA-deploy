@@ -21,11 +21,15 @@ import uuid
 from datetime import datetime, timezone
 
 ROOT = Path('/home/unitree/lsy/md_wla_deploy')
-# Finalized during the deferred remote rebuild/deploy phase: point at the freshly
-# built md_wla controller binary produced by build_md_wla_native_remote.py.
-BINARY = ROOT / 'experiments/md_wla-native-fullbuild-20261014-r1/sonic-controller/target/release/g1_deploy_onnx_ref'
-DECODER = ROOT / 'experiments/job61877-decoder-engine-20261012-r1'
+# Promoted runtime payloads. They live under ROOT/assets/ (with a promotion.json
+# recording provenance and hashes) so that the whole experiments/ directory can be
+# deleted at any time without breaking this entry.
+BINARY = ROOT / 'assets/native-controller-20261014-r1/g1_deploy_onnx_ref'
+DECODER = ROOT / 'assets/decoder-engine-20261012-r1'
 MOTIONS = ROOT / 'sonic-controller/reference/example'
+# Mutable runtime state (startup lock) lives under ROOT/service/, never under
+# experiments/, so deleting run evidence cannot leave a stale lock behind.
+LOCK = ROOT / 'service/.md_wla-native-5557.lock'
 # Checked against the generated r3 zmq_endpoint_interface.hpp, not legacy help.
 KEYS = (
     '] requests takeover only after valid rows arrive; no keys are injected.\n'
@@ -154,8 +158,11 @@ def main(argv=None):
     created = False
     try:
         # Persistent file; never unlink it. Inherited by the child, so the lock
-        # remains held even if the wrapper fails. mkdir separately forbids reuse.
-        with (ROOT / 'experiments/.md_wla-native-5557.lock').open('a') as lock:
+        # remains held even if the wrapper fails. Both the state directory and the
+        # run directory are created on demand, so the caller may delete all of
+        # experiments/ and service/ between runs.
+        LOCK.parent.mkdir(parents=True, exist_ok=True)
+        with LOCK.open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
@@ -163,7 +170,7 @@ def main(argv=None):
             if out.exists() or out.is_symlink():
                 raise ValueError('session already used; preserve its logs and choose a new --session')
             if not args.dry_run:
-                out.mkdir(mode=0o700)
+                out.mkdir(mode=0o700, parents=True)
                 created = True
                 print('Run evidence: ' + str(out), flush=True)
             report['assets_verified'] = verify_assets()

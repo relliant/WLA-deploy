@@ -4,6 +4,8 @@
 
 后续操作请使用 [Thor + G1 双机检查与分阶段启动](md_wla_thor_robot_startup.md)，并查看其链接的实验交接记录；本文不作为当前服务状态或实机就绪证明。
 
+> **说明（2026-10-14）：** 本文引用的 `experiments/…` 证据快照已随本地工作区的一次性目录一并删除，相关链接已改为纯文本路径。需要复核时按正文记录的身份重新取得，不要把它们当作仍然存在的文件。
+
 ## 0. 接手人先读
 
 ### 0.1 目标与授权边界
@@ -19,8 +21,8 @@
 
 ### 0.2 阅读材料与证据边界
 
-- [Job 61877 配置快照](../../experiments/job61877_inspection_20261009/inspection.json)：采集时间为 2026-10-09 12:27 UTC+8。
-- [部署静态检查报告](../../experiments/job61877_brainco_deployment_audit_20261009/report.md)：现有代码、配置、已知限制的详细证据。
+- Job 61877 配置快照（`../../experiments/job61877_inspection_20261009/inspection.json`）：采集时间为 2026-10-09 12:27 UTC+8。
+- 部署静态检查报告（`../../experiments/job61877_brainco_deployment_audit_20261009/report.md`）：现有代码、配置、已知限制的详细证据。
 - [checkpoint evaluation runbook](../docs_legacy/checkpoint_evaluation_runbook.md)。
 - [G1 rollout setup](../docs_legacy/g1_rollout_setup.md)。
 

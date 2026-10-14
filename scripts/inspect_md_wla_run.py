@@ -34,7 +34,7 @@ def main():
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
     out=args.output.resolve()
-    if 'experiments' not in out.parts or out.exists():parser.error('new output under experiments required')
+    if out.exists():parser.error('output must be a new directory; one-off output belongs under /tmp, not in the repository')
     out.mkdir(parents=True)
     command=['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8','mondo-thor',
              shlex.join(['/usr/bin/python3','-I','-B','-c',REMOTE,args.remote_run])]

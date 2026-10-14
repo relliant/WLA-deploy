@@ -9,6 +9,11 @@ roles:
     environment_receipt: /home/nvidia/md_wla_brainco/runtime-deps/20261004-thor-live-32d4d52871/receipt.json
   observations:
     source: recorded_trace
+    # Legacy B1 replay profile: every path here still points into the older
+    # /home/nvidia/md_wla_brainco tree, which is outside the managed deployment
+    # root ~/lsy/md_wla_depoly/g1_brainco and is deliberately not modified.
+    # Before reusing this profile, promote the trace into the managed root as
+    # assets/trace-20261004-b1-deploy-r1/ (with a promotion.json) and update it here.
     trace: /home/nvidia/md_wla_brainco/experiments/brainco-g1/20261004-b1-deploy-r1/trace
   action_clock:
     host: thor

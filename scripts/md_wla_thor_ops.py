@@ -7,7 +7,7 @@ Examples:
   python scripts/md_wla_thor_ops.py stop --root /deployment --bundle /models/A/bundle \
     --output /deployment/experiments/operations
   python scripts/md_wla_thor_ops.py recorded-smoke --root /deployment \
-    --bundle /models/A/bundle --request /deployment/experiments/inputs/request.json \
+    --bundle /models/A/bundle --request /deployment/assets/inputs/request.json \
     --output /deployment/experiments/operations
 
 Status proves a loaded interface only. Smoke is recorded inference, never parity
@@ -274,8 +274,10 @@ def execute(argv, timeout):
 
 def recorded_smoke(root, selection, request, output, stamp, bridge_python=None):
     request = Path(request).resolve(strict=True)
-    if not request.is_relative_to(root / 'experiments'):
-        raise ValueError('Recorded request must be under ROOT/experiments')
+    # Recorded inputs are assets, not run evidence: they must survive any
+    # deletion of the disposable experiments/ tree.
+    if not request.is_relative_to(root / 'assets'):
+        raise ValueError('Recorded request must be under ROOT/assets')
     request_bytes = read_regular(request)
     base = json.loads(request_bytes)
     request_sha256 = hashlib.sha256(request_bytes).hexdigest()

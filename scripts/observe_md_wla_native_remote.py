@@ -29,7 +29,7 @@ master=slave=None
 try:
     if binary.is_symlink() or not str(binary).startswith(str(root/'experiments')+'/'):
         raise ValueError('invalid candidate')
-    dec=root/'experiments/job61877-decoder-engine-20261012-r1'
+    dec=root/'assets/decoder-engine-20261012-r1'
     for filename in (binary, dec/'model_decoder.onnx', dec/'policy_model_decoder.trt', dec/'observation_config.yaml'):
         if filename.is_symlink() or not filename.is_file():
             raise ValueError('missing or symlinked asset: '+str(filename))

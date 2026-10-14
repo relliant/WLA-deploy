@@ -1,0 +1,11 @@
+# Workstation deploy/orchestrator runtime (the md_wla_deploy D1 package).
+# Frozen 2026-10-14 from .venv-md_wla-deploy; interpreter CPython 3.14.6.
+# The package source tree in this repository is incomplete (src/md_wla_deploy holds
+# only adapters/), so the wheel in releases/ is the artifact of record for 0.1.0.
+# It was recovered from the Thor deployment's wheels-r1/ and verified file-by-file
+# against the previously installed copy: 20 of 21 files identical, only the
+# dist-info RECORD differs (rewritten at install time).
+#   uv venv --python 3.14 .venv-md_wla-deploy
+#   uv pip install --python .venv-md_wla-deploy/bin/python --no-deps \
+#     --no-index --find-links releases md-wla-deploy==0.1.0
+md-wla-deploy==0.1.0

@@ -9,6 +9,9 @@ bundles/
 runtime-deps/
 releases/
 experiments/
+# This workspace keeps no experiments/ tree on purpose: run evidence belongs to the
+# deployment hosts and one-off local output belongs under /tmp. The ignore rule stays
+# so a stray directory can never be committed by accident.
 cache/
 *.safetensors
 *.pt
@@ -27,3 +30,5 @@ configs/sites/*.private.json
 config/brainco_site.yaml
 config/*.private.*
 .env
+# Promoted runtime assets referenced by scripts (immutable payloads, not run evidence).
+assets/

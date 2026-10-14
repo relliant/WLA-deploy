@@ -89,6 +89,24 @@ def service_directory(root):
     return ensure_directory(Path(root) / 'service')
 
 
+def run_root(root):
+    """Create and validate ROOT/experiments/service for this launch.
+
+    Only the directory that holds this launch's receipts must be private: the
+    deployment root's own experiments/ directory is group-writable on the Thor
+    hosts, and refusing it would block every launch. The leaf is still required to
+    be this user's, non-symlinked and not writable by anyone else.
+    """
+    path = Path(root) / 'experiments' / 'service'
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise ValueError('Run directory must be a real directory: ' + str(path))
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError('Run directory must be owned by this user and not writable by others: ' + str(path))
+    return path
+
+
 def acquire_lock(service_fd):
     fd = os.open('launcher.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
                  0o600, dir_fd=service_fd)
@@ -208,9 +226,7 @@ def launch(root, bundle, model_path, python=None):
     try:
         lock_fd = acquire_lock(service_fd)
         check_port_available()
-        for directory in (root / 'experiments', root / 'experiments/service'):
-            fd = ensure_directory(directory)
-            os.close(fd)
+        run_root(root)
         run_id = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ') + '-' + uuid.uuid4().hex
         output = root / 'experiments/service' / run_id
         parent = open_directory(output.parent)

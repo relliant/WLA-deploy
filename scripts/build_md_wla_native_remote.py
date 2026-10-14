@@ -142,8 +142,11 @@ def main() -> int:
     candidate = args.candidate.resolve()
     out = args.output.resolve() if args.output else candidate
     for directory in (candidate, out):
-        if directory.parent != ROOT / 'experiments' or not re.fullmatch(r'md_wla-native-[a-zA-Z0-9-]+', directory.name):
-            parser.error('candidate/output must be direct experiments/md_wla-native-* directories')
+        # The candidate may live anywhere (one-off work belongs under /tmp), but it
+        # must be a directory named md_wla-native-*: the remote build experiment is
+        # created under that same name on the robot.
+        if not re.fullmatch(r'md_wla-native-[a-zA-Z0-9-]+', directory.name):
+            parser.error('candidate/output must be named md_wla-native-*')
     if args.output:
         if out.exists():
             parser.error('output already exists; preserve it and select a new directory')
