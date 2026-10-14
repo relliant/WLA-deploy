@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Job61877 request-bound plan clock and NO-ACTUATION body packet capture.
+"""md_wla request-bound plan clock and NO-ACTUATION body packet capture.
 
 `offline` replays a saved response on a simulated clock. `recorded-smoke` uses
 Thor's existing loopback model service and the local monotonic clock. Neither

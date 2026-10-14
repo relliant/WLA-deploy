@@ -557,7 +557,9 @@ def validate_git_bundle(path, expected_commit=None):
     if expected_commit is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected_commit):
         fail("expected Git commit must be the full 40- or 64-character object ID")
     object_format, head = "sha1", None
-    with path.open("rb") as stream:
+    # Unbuffered: the pack is handed to `git index-pack` through this exact file
+    # descriptor, so no read-ahead may advance the descriptor past pack_offset.
+    with path.open("rb", buffering=0) as stream:
         if stream.readline(4096) not in (b"# v2 git bundle\n", b"# v3 git bundle\n"):
             fail("Invalid Git bundle header")
         for _ in range(10000):
@@ -791,6 +793,10 @@ def read_venv_cfg(path):
             result[key.strip()] = value.strip()
     if result.get("include-system-site-packages", "false").lower() != "false":
         fail("captured venv relies on uncaptured system site-packages")
+    # `uv` records the interpreter version as `version_info` instead of the
+    # stdlib venv's `version`; both identify the same captured interpreter.
+    if "version" not in result and "version_info" in result:
+        result["version"] = result["version_info"]
     return result
 
 

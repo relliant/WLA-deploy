@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Job61877 candidate body-command stream with native receiver leases.
+"""md_wla candidate body-command stream with native receiver leases.
 
 The CLI is OFFLINE ONLY: it captures packets and never opens a command socket.
 BodyPlanStream is the transport-independent live sender core. A deployment must
@@ -20,12 +20,12 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from brainco_model_selection import load_selection
-from job61877_plan_bridge import (
+from md_wla_plan_bridge import (
     BridgeError, CONTROL_PERIOD_NS, INT64_MAX, PlanSession, SECOND_NS,
     SimulatedClock, finite_f32, identity, integer, read_json, save_json,
 )
 
-SCHEMA = "job61877.lease.v1"
+SCHEMA = "md_wla.lease.v1"
 # A separate topic prevents an unpatched legacy 'pose' subscriber from silently
 # ignoring the new metadata and consuming the token without a lease.
 TOPIC = b"wla_pose"
@@ -96,7 +96,7 @@ def load_clock(path, evidence_path, *, robot_boot_id, thor_boot_id, now_ns):
     value = read_json(path)
     keys = {'schema', 'thor_boot_id', 'robot_boot_id', 'local_start_ns', 'local_end_ns',
             'offset_ns', 'uncertainty_ns', 'evidence_sha256'}
-    if set(value) != keys or value['schema'] != 'job61877.clock_mapping.v1':
+    if set(value) != keys or value['schema'] != 'md_wla.clock_mapping.v1':
         raise BridgeError('explicit measured clock mapping schema required')
     if value['thor_boot_id'] != thor_boot_id or value['robot_boot_id'] != robot_boot_id:
         raise BridgeError('clock mapping boot identity mismatch')

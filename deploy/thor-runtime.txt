@@ -1,0 +1,84 @@
+# Thor model runtime — frozen from g1_brainco/.venv-md_wla-thor (2026-10-14)
+# install: UV_HTTP_TIMEOUT=180 uv pip install --python <venv>/bin/python -r deploy/thor-runtime.txt \
+#   --find-links wheels-r1 --extra-index-url https://download.pytorch.org/whl/cu130 \
+#   --index-strategy unsafe-best-match
+# local wheels in wheels-r1/: av, causal_conv1d, fla_core, flash_linear_attention, md_wla, md_wla_deploy, triton
+# The frozen set is authoritative and intentionally overrides the wheels'
+# declared pins (for example md-wla declares torch==2.8.0 while the deployed model
+# environment runs torch 2.11.0+cu130), so install it with --no-deps:
+#   uv pip install --python .venv-md_wla-thor/bin/python --no-deps -r deploy/thor-runtime.txt \
+#     --find-links wheels-r1 --extra-index-url <torch index> --index-strategy unsafe-best-match
+annotated-doc==0.0.5
+anyio==4.13.0
+av==15.1.0
+causal-conv1d==1.6.2.post1+cu13torch2.11cxx11abitrue
+certifi==2026.2.25
+charset-normalizer==3.4.6
+click==8.4.2
+cuda-bindings==13.2.0
+cuda-pathfinder==1.5.0
+cuda-toolkit==13.0.2
+diffusers==0.39.0
+einops==0.8.2
+filelock==3.25.2
+fla-core==0.5.2
+flash-linear-attention==0.5.2
+fsspec==2026.3.0
+h11==0.16.0
+hf-xet==1.6.0
+httpcore==1.0.9
+httpx==0.28.1
+huggingface_hub==1.27.0
+idna==3.11
+importlib_metadata==9.0.0
+Jinja2==3.1.6
+lz4==4.4.5
+markdown-it-py==4.0.0
+MarkupSafe==3.0.3
+mcap==1.4.0
+md-wla==0.1.0
+md-wla-deploy==0.1.0
+mdurl==0.1.2
+mpmath==1.3.0
+networkx==3.6.1
+ninja==1.13.0
+numpy==1.26.4
+nvidia-cublas==13.1.0.3
+nvidia-cuda-cupti==13.0.85
+nvidia-cuda-nvrtc==13.0.88
+nvidia-cuda-runtime==13.0.96
+nvidia-cudnn-cu13==9.19.0.56
+nvidia-cufft==12.0.0.61
+nvidia-cufile==1.15.1.6
+nvidia-curand==10.4.0.35
+nvidia-cusolver==12.0.4.66
+nvidia-cusparse==12.6.3.3
+nvidia-cusparselt-cu13==0.8.0
+nvidia-nccl-cu13==2.28.9
+nvidia-nvjitlink==13.0.88
+nvidia-nvshmem-cu13==3.4.5
+nvidia-nvtx==13.0.85
+packaging==26.0
+pillow==12.1.1
+protobuf==7.34.1
+pyarrow==23.0.1
+Pygments==2.20.0
+PyYAML==6.0.3
+regex==2026.3.32
+requests==2.33.1
+rich==14.3.3
+safetensors==0.8.0
+scipy==1.17.1
+shellingham==1.5.4
+sympy==1.14.0
+tokenizers==0.22.2
+torch==2.11.0
+torchvision==0.26.0+cu130
+tqdm==4.67.3
+transformers==5.3.0
+triton==3.7.1
+typer==0.27.1
+typing_extensions==4.15.0
+urllib3==2.6.3
+zipp==4.1.0
+zstandard==0.25.0

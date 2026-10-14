@@ -1,0 +1,34 @@
+# Thor CPU bridge runtime — frozen from g1_brainco/.venv-md_wla-bridge (2026-10-14)
+# install: UV_HTTP_TIMEOUT=180 uv pip install --python <venv>/bin/python -r deploy/bridge-runtime.txt \
+#   --find-links wheels-r1 --extra-index-url https://download.pytorch.org/whl/cpu \
+#   --index-strategy unsafe-best-match
+# local wheels in wheels-r1/: av, gear_sonic, md_wla, revo2_control (built 2026-10-14
+# from the archived revo2 project source by uv build, so the source tree is no longer needed)
+revo2-control==0.0.1
+# The frozen set is authoritative and intentionally overrides the wheels'
+# declared pins (for example md-wla declares torch==2.8.0 while the deployed model
+# environment runs torch 2.11.0+cu130), so install it with --no-deps:
+#   uv pip install --python .venv-md_wla-bridge/bin/python --no-deps -r deploy/bridge-runtime.txt \
+#     --find-links wheels-r1 --extra-index-url <torch index> --index-strategy unsafe-best-match
+av==15.1.0
+filelock==3.32.3
+fsspec==2026.7.0
+gear-sonic==0.1.0
+jinja2==3.1.6
+markupsafe==3.0.3
+md-wla==0.1.0
+mpmath==1.3.0
+msgpack==1.2.1
+msgpack-numpy==0.4.8
+networkx==3.6.1
+numpy==1.26.4
+opencv-python-headless==4.11.0.86
+pillow==12.1.1
+pyarrow==23.0.1
+pyyaml==6.0.3
+pyzmq==27.1.0
+scipy==1.17.1
+setuptools==78.1.0
+sympy==1.14.0
+torch==2.8.0+cpu
+typing-extensions==4.16.0

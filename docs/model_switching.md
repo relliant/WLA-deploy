@@ -24,7 +24,7 @@ ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
 BUNDLE=/absolute/path/to/model-A/bundle
 BACKBONE=/absolute/path/to/shared/backbone
 
-"$ROOT/.venv-job61877-thor/bin/python" -I -B \
+"$ROOT/.venv-md_wla-thor/bin/python" -I -B \
   "$ROOT/tools/launch_thor_model_service.py" \
   --root "$ROOT" --bundle "$BUNDLE" --model-path "$BACKBONE"
 ```
@@ -43,11 +43,13 @@ BACKBONE=/absolute/path/to/shared/backbone
 ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
 BUNDLE=/absolute/path/to/model-A/bundle
 
-/usr/bin/python3 -I -B "$ROOT/tools/job61877_thor_ops.py" status \
-  --root "$ROOT" --bundle "$BUNDLE"
+/usr/bin/python3 -I -B "$ROOT/tools/md_wla_thor_ops.py" status \
+  --root "$ROOT" --bundle "$BUNDLE" --output "$ROOT/experiments/operations"
 ```
 
-这个检查工具虽然保留旧文件名，但已经按传入的模型工作。输出中：
+`--output` 必须是一个**已存在**的目录：工具不创建目录，每次调用在那里写一个 `<UTC时间戳>-<命令>.json`，失败记录同样保留，也不覆盖同名报告。本节的命令只适用于新入口写入的 `service/current-run.json`（schema `wla.deploy.thor_model_service_launch.v1`）；现场旧 r2 服务的指针是另一个 schema，会得到明确的拒绝而不是猜测结果。
+
+这个检查工具按传入的模型工作。输出中：
 
 - `selection` 和 `receipt` 给出本次实际模型身份和训练来源。
 - `model_loaded: true`、`interface_ready: true` 表示模型加载完成且接口可用。
@@ -64,8 +66,9 @@ ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
 BUNDLE=/absolute/path/to/model-A/bundle
 REQUEST="$ROOT/experiments/inputs/recorded-request.json"
 
-/usr/bin/python3 -I -B "$ROOT/tools/job61877_thor_ops.py" recorded-smoke \
-  --root "$ROOT" --bundle "$BUNDLE" --request "$REQUEST"
+/usr/bin/python3 -I -B "$ROOT/tools/md_wla_thor_ops.py" recorded-smoke \
+  --root "$ROOT" --bundle "$BUNDLE" --request "$REQUEST" \
+  --output "$ROOT/experiments/operations"
 ```
 
 检查使用原始图像、状态、任务文字和噪声设置构造所选模型的请求。模型身份按新选择填写，原始文件不改写；录制输入的时间平移仅用于本次诊断。程序保存本次请求和响应，只捕获动作数据，不发送机器人动作。
@@ -85,8 +88,8 @@ REQUEST="$ROOT/experiments/inputs/recorded-request.json"
 停止由新入口启动的模型服务：
 
 ```bash
-/usr/bin/python3 -I -B "$ROOT/tools/job61877_thor_ops.py" stop \
-  --root "$ROOT" --bundle "$BUNDLE"
+/usr/bin/python3 -I -B "$ROOT/tools/md_wla_thor_ops.py" stop \
+  --root "$ROOT" --bundle "$BUNDLE" --output "$ROOT/experiments/operations"
 ```
 
 停止指令绑定记录中的进程身份，只向该模型进程请求正常退出。它不是身体或双手的停止指令。前台启动时，也可以在该终端按 `Ctrl+C` 请求退出。
@@ -97,10 +100,10 @@ REQUEST="$ROOT/experiments/inputs/recorded-request.json"
 
 ## 客户端与常驻配置
 
-`job61877_plan_bridge.py`、`job61877_stream_runtime.py`、`job61877_live_control.py` 的模型检查入口都需要显式 `--bundle`。使用 site 配置的入口同时检查 site 内的 bundle 与这个选择一致。Thor 实时观测入口 `job61877_thor_start.py` 也使用 `--bundle`，不再固定读取旧模型目录；它仍默认只观察和推理，不发送动作。
+`md_wla_plan_bridge.py`、`md_wla_stream_runtime.py`、`md_wla_live_control.py` 的模型检查入口都需要显式 `--bundle`。使用 site 配置的入口同时检查 site 内的 bundle 与这个选择一致。Thor 实时观测入口 `md_wla_thor_start.py` 也使用 `--bundle`，不再固定读取旧模型目录；它仍默认只观察和推理，不发送动作。
 
 各程序沿用原来的其他参数和现场运行要求，`--help` 可查看完整命令。所有使用本机模型服务的客户端应与服务选择同一个模型包，避免用模型 A 的归一化资产构造模型 B 的输入。
 
-仓库提供 `scripts/thor-model.service.example`，需要常驻运行时可按实际路径填写。它只是模板，本次没有安装或启用。配置模型路径后，普通切换只需更改路径并重启模型服务；身体、双手、相机和 ZMQ 接口不随之改动。
+仓库提供 `scripts/thor-model.service.example`，需要常驻运行时可按实际路径填写。现场已按该模板创建并 enable 了 `md-wla-brainco-approved-r2.service`（`ExecStart` 指向 `.venv-md_wla-thor` 与 `tools/launch_thor_model_service.py`），但它**尚未启动**：18077 上仍是旧 r2 进程，切换要先停旧服务（见 [双机启动说明](md_wla_thor_robot_startup.md) §4）。配置模型路径后，普通切换只需更改路径并重启模型服务；身体、双手、相机和 ZMQ 接口不随之改动。
 
-本次服务记录和日志位于 `experiments/service/<运行ID>/`，操作及推理检查报告位于 `experiments/operations/<运行ID>/`。`service/current-run.json` 是当前启动记录的指针，不是推理成功标志。
+本次服务记录和日志位于 `experiments/service/<运行ID>/`，操作及推理检查报告按 `--output` 写到操作者指定的目录（每次一个 `<UTC时间戳>-<命令>.json`）。`service/current-run.json` 是当前启动记录的指针，不是推理成功标志。

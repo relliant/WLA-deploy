@@ -4,8 +4,8 @@
 Example (replace every path explicitly):
   python scripts/launch_thor_model_service.py --root /deployment \
     --bundle /models/A/bundle --model-path /models/A/backbone \
-    --python /deployment/.venv-job61877-thor/bin/python
-Then use job61877_thor_ops.py status/stop --root /deployment --bundle /models/A/bundle.
+    --python /deployment/.venv-md_wla-thor/bin/python
+Then use md_wla_thor_ops.py status/stop --root /deployment --bundle /models/A/bundle.
 No robot transports, service installation, historical evidence or parity gates.
 """
 import argparse
@@ -194,7 +194,7 @@ def launch(root, bundle, model_path, python=None):
     model_path = Path(model_path).resolve(strict=True)
     if not model_path.is_dir():
         raise ValueError('model-path must be a local backbone directory')
-    python = Path(python or root / '.venv-job61877-thor/bin/python').absolute()
+    python = Path(python or root / '.venv-md_wla-thor/bin/python').absolute()
     python_parent = open_directory(python.parent)
     os.close(python_parent)
     if not python.is_file() or not os.access(python, os.X_OK):
@@ -260,7 +260,7 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--model-path', type=Path, required=True)
-    parser.add_argument('--python', type=Path, help='Existing runtime; default ROOT/.venv-job61877-thor/bin/python')
+    parser.add_argument('--python', type=Path, help='Existing runtime; default ROOT/.venv-md_wla-thor/bin/python')
     args = parser.parse_args(argv)
     try:
         launch(args.root, args.bundle, args.model_path, args.python)

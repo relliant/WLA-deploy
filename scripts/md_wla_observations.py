@@ -13,12 +13,12 @@ import time
 
 import numpy as np
 
-from job61877_plan_bridge import BridgeError, read_json
-from job61877_live_control import session_identity
+from md_wla_plan_bridge import BridgeError, read_json
+from md_wla_live_control import session_identity
 
-BODY_SCHEMA='job61877.body_observation.v1'
-BINDING_SCHEMA='job61877.observation_binding.v1'
-FIXED_BINDING_SCHEMA='job61877.observation_binding.v2'
+BODY_SCHEMA='md_wla.body_observation.v1'
+BINDING_SCHEMA='md_wla.observation_binding.v1'
+FIXED_BINDING_SCHEMA='md_wla.observation_binding.v2'
 MAX_AGE_NS=200_000_000
 
 

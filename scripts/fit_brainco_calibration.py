@@ -312,7 +312,7 @@ def main(argv=None):
         calibration_id = _digest(_canonical_json(manifest).encode())
 
         report = dict(
-            schema="job61877.hand_calibration_fit.v1",
+            schema="md_wla_brainco.hand_calibration_fit.v1",
             status=args.status,
             calibration_id=calibration_id,
             measurement_record_sha256=record["_sha256"],
@@ -336,7 +336,7 @@ def main(argv=None):
         (output / "fit_report.json").write_text(
             json.dumps(report, indent=2, allow_nan=False) + "\n")
     except (FitError, OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
-        report = dict(schema="job61877.hand_calibration_fit.v1",
+        report = dict(schema="md_wla_brainco.hand_calibration_fit.v1",
                       status=args.status, ok=False,
                       physical_control_ready=False, robot_commands_sent=0,
                       devices_opened=False, services_changed=False,

@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace job61877 {
+namespace md_wla {
 
 // Isolated ownership adapter for the two controller body subscriptions. The
 // stock ChannelSubscriber keeps its ChannelPtr private and CloseChannel() only
@@ -37,4 +37,4 @@ class OwnedDdsSubscriber {
   unitree::robot::ChannelPtr<Message> channel_;
 };
 
-}  // namespace job61877
+}  // namespace md_wla

@@ -2,12 +2,22 @@
 """Selected-model status, safe stop and explicit recorded-input smoke (no robot).
 
 Examples:
-  python scripts/job61877_thor_ops.py status --root /deployment --bundle /models/A/bundle
-  python scripts/job61877_thor_ops.py stop --root /deployment --bundle /models/A/bundle
-  python scripts/job61877_thor_ops.py recorded-smoke --root /deployment \
-    --bundle /models/A/bundle --request /deployment/experiments/inputs/request.json
+  python scripts/md_wla_thor_ops.py status --root /deployment --bundle /models/A/bundle \
+    --output /deployment/experiments/operations
+  python scripts/md_wla_thor_ops.py stop --root /deployment --bundle /models/A/bundle \
+    --output /deployment/experiments/operations
+  python scripts/md_wla_thor_ops.py recorded-smoke --root /deployment \
+    --bundle /models/A/bundle --request /deployment/experiments/inputs/request.json \
+    --output /deployment/experiments/operations
+
 Status proves a loaded interface only. Smoke is recorded inference, never parity
 or physical-control acceptance. No systemd installation/control is performed.
+
+--output is explicit and must already exist: this tool never creates a directory
+of its own. Every invocation writes one <UTC stamp>-<command>.json there, keeps
+it on failure, and refuses to overwrite an existing report, so an operator
+decides where evidence accumulates instead of the tool inventing a new
+per-run directory under the deployment root.
 """
 import argparse
 from datetime import datetime, timezone
@@ -22,14 +32,30 @@ import signal
 import subprocess
 import sys
 import urllib.request
-import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from brainco_model_selection import DEFAULT_MODEL_URL, load_selection
 from launch_thor_model_service import (
-    AUTHORIZATION, HOST, PORT, SCHEMA, ensure_directory, open_directory,
+    AUTHORIZATION, HOST, PORT, SCHEMA, open_directory,
     process_identity, publish, read_regular,
 )
+
+
+def prepare_output(path):
+    """Accept only an existing, non-symlinked directory owned by this user.
+
+    The operator decides where reports accumulate: this tool never creates the
+    directory and never requires the deployment root's experiments/ directory to
+    be non-group-writable, so evidence can be written beside other records.
+    """
+    path = Path(path)
+    if not path.is_absolute() or '..' in path.parts:
+        raise SystemExit('--output must be an absolute path without traversal')
+    if path.is_symlink() or not path.is_dir():
+        raise SystemExit('--output must be an existing directory, not a symlink: ' + str(path))
+    if os.stat(path).st_uid != os.geteuid():
+        raise SystemExit('--output must be owned by this user: ' + str(path))
+    return path
 
 
 def checked_run(root, pointer, selection):
@@ -246,7 +272,7 @@ def execute(argv, timeout):
     return result.stdout
 
 
-def recorded_smoke(root, selection, request, output, bridge_python=None):
+def recorded_smoke(root, selection, request, output, stamp, bridge_python=None):
     request = Path(request).resolve(strict=True)
     if not request.is_relative_to(root / 'experiments'):
         raise ValueError('Recorded request must be under ROOT/experiments')
@@ -259,13 +285,14 @@ def recorded_smoke(root, selection, request, output, bridge_python=None):
     if type(base) is not dict or re.fullmatch(r'[0-9a-f]{64}', str(base.get('bundle_id'))) is None:
         raise ValueError('Recorded request bundle_id must be a hexadecimal SHA-256')
     initial = status(root, selection)
-    python = Path(bridge_python or root / '.venv-job61877-bridge/bin/python').absolute()
-    bridge = Path(__file__).resolve().with_name('job61877_plan_bridge.py')
+    python = Path(bridge_python or root / '.venv-md_wla-bridge/bin/python').absolute()
+    bridge = Path(__file__).resolve().with_name('md_wla_plan_bridge.py')
+    capture = output / f'{stamp}-recorded-input'
     stdout = execute([str(python), '-I', '-B', str(bridge), 'recorded-smoke',
                       '--bundle', str(selection.bundle_path), '--request', str(request),
-                      '--output', str(output / 'recorded-input')], 120)
-    (output / 'recorded-smoke.stdout').write_text(stdout)
-    smoke = json.loads(read_regular(output / 'recorded-input/report.json'))
+                      '--output', str(capture)], 120)
+    (output / f'{stamp}-recorded-smoke.stdout').write_text(stdout)
+    smoke = json.loads(read_regular(capture / 'report.json'))
     if (smoke.get('passed') is not True or smoke.get('model_selection') != selection.as_record()
             or smoke.get('input_sha256') != request_sha256
             or smoke.get('current_robot_observations') is not False
@@ -281,7 +308,7 @@ def recorded_smoke(root, selection, request, output, bridge_python=None):
         raise RuntimeError('Service restarted during recorded smoke')
     marker = {'passed': True, 'run_id': initial['run_id'], 'selection': selection.as_record(),
               'request': str(request), 'input_sha256': smoke.get('input_sha256'),
-              'report': str(output / 'recorded-input/report.json'),
+              'report': str(capture / 'report.json'),
               'robot_command_sockets': 0, 'robot_commands_sent': 0,
               'strict_numerical_parity_passed': False, 'physical_control_ready': False}
     fd = open_directory(Path(initial['output']))
@@ -298,6 +325,8 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--request', type=Path, help='Required for recorded-smoke; no historical default')
+    parser.add_argument('--output', type=Path, required=True,
+                        help='Existing directory that receives this run\'s report; never created here')
     parser.add_argument('--bridge-python', type=Path)
     parser.add_argument('--timeout', type=float, default=60, help='Graceful stop wait seconds; never force kill')
     args = parser.parse_args(argv)
@@ -306,15 +335,14 @@ def main(argv=None):
     if not 0 < args.timeout <= 300:
         parser.error('--timeout must be greater than zero and at most 300 seconds')
     root = args.root.absolute()
-    # Keep every invocation's report, including failures, in a unique experiment.
-    for directory in (root / 'experiments', root / 'experiments/operations'):
-        fd = ensure_directory(directory)
-        os.close(fd)
-    run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ') + '-' + uuid.uuid4().hex
-    output = root / 'experiments/operations' / run_id
-    output.mkdir(mode=0o700)
+    output = prepare_output(args.output)
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+    report_path = output / f'{stamp}-{args.command}.json'
+    if report_path.exists() or report_path.is_symlink():
+        raise SystemExit('Refusing to overwrite an existing report: ' + str(report_path))
     report = {'command': args.command, 'created_at': datetime.now(timezone.utc).isoformat(),
-              'artifact_directory': str(output), 'passed': False, 'robot_commands_sent': 0,
+              'run_stamp': stamp, 'artifact_directory': str(output), 'report_path': str(report_path),
+              'passed': False, 'robot_commands_sent': 0,
               'physical_control_ready': False, 'strict_numerical_parity_passed': False}
     try:
         selection = load_selection(args.bundle)
@@ -323,10 +351,11 @@ def main(argv=None):
         elif args.command == 'stop':
             report.update(stop(root, selection, args.timeout))
         else:
-            report.update(recorded_smoke(root, selection, args.request, output, args.bridge_python))
+            report.update(recorded_smoke(root, selection, args.request, output, stamp, args.bridge_python))
     except Exception as exc:
         report.update(passed=False, error=f'{type(exc).__name__}: {exc}')
-    (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+    # Failures are kept, never rewritten: one report file per invocation.
+    report_path.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
     return 0 if report['passed'] else 1
 

@@ -1,4 +1,4 @@
-# Job61877 身体软件停止快捷入口
+# md_wla 身体软件停止快捷入口
 
 项目根目录的 `estop.sh` 请求停止当前部署的 SONIC 身体控制器。**它不是整机硬件急停，当前不覆盖 BrainCo 双手。** 使用前先运行 `--check` 只读检查；本地测试、远端检查和真实停止验收是不同层次。最新执行记录见文末 `experiments` 链接；网络可达或检查程序可运行均不能代替真机停止验收。
 
@@ -82,7 +82,7 @@ BrainCo 手部当前缺少与实际运行版本绑定、已验收的独立停止
 
 - [本次二进制构建身份](../experiments/job61877-resume-20261012-r1/sonic-build-final-receipt.json)。
 - [本次构建收集的主循环片段](../experiments/job61877-resume-20261012-r1/sonic-build-sdk.txt)。
-- [双机启动边界](job61877_thor_robot_startup.md)。
+- [双机启动边界](md_wla_thor_robot_startup.md)。
 
 本地检查，不连接机器人。真实信号只发送给测试自己创建、位于独立临时目录的 dummy 子进程；关闭这些子进程使用其私有 stdin，不强杀：
 

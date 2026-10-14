@@ -1,5 +1,5 @@
-#ifndef JOB61877_LEASE_GUARD_HPP
-#define JOB61877_LEASE_GUARD_HPP
+#ifndef MD_WLA_LEASE_GUARD_HPP
+#define MD_WLA_LEASE_GUARD_HPP
 
 // No DDS, motor SDK, inference runtime, or device I/O. All times are robot
 // CLOCK_MONOTONIC nanoseconds. This is an opt-in software publication guard,
@@ -20,7 +20,7 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
-namespace job61877 {
+namespace md_wla {
 using Ns = std::int64_t;
 constexpr Ns kSecond = 1000000000;
 constexpr Ns kTransport = 500000000;  // relaxed from 100ms for first end-to-end verification
@@ -40,7 +40,7 @@ inline Ns NowNs() {
   timespec ts{};
   if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0 ||
       ts.tv_sec > (std::numeric_limits<Ns>::max() - ts.tv_nsec) / kSecond)
-    throw std::runtime_error("job61877_monotonic_clock_failed");
+    throw std::runtime_error("md_wla_monotonic_clock_failed");
   return static_cast<Ns>(ts.tv_sec) * kSecond + ts.tv_nsec;
 }
 inline bool ValidSession(const std::string& s) {
@@ -157,7 +157,7 @@ inline Row ParsePacket(const void* data, std::size_t size) {
       throw std::invalid_argument("field_contract");
   }
   const auto& w = j.at("wla");
-  if (!w.is_object() || w.size() != 11 || w.at("schema") != "job61877.lease.v1" ||
+  if (!w.is_object() || w.size() != 11 || w.at("schema") != "md_wla.lease.v1" ||
       !w.at("stop").is_boolean()) throw std::invalid_argument("wla_contract");
   Row r;
   r.session = w.at("session").get<std::string>();
@@ -222,13 +222,13 @@ class Guard {
     // Copy before the commit lock: published tickets never refer to caller memory.
     Ticket candidate;
     try { ValidateRow(row); candidate = Ticket(new AcceptedRow(row, this)); }
-    catch (...) { Fault("job61877_invalid_row"); return Result::Fault; }
+    catch (...) { Fault("md_wla_invalid_row"); return Result::Fault; }
     std::lock_guard<std::mutex> lock(mutex_);
     if (!fault_.empty()) return Result::Fault;
     if ((RequiresSession() && row.session != session_) || row.frame <= last_frame_)
       return RejectLocked("session_or_replay");
     // A structurally valid stop bypasses every plan/row/current-time test.
-    if (row.stop) { FaultLocked("job61877_sender_stop"); return Result::Fault; }
+    if (row.stop) { FaultLocked("md_wla_sender_stop"); return Result::Fault; }
     const Ns now = TimeLocked();
     PollLocked(now); // expired session cannot be revived by a newly arrived plan
     if (!fault_.empty()) return Result::Fault;
@@ -251,7 +251,7 @@ class Guard {
     if (!row.Applicable(now)) return RejectLocked("no_applicable_row");
     // Keep the anti-replay set bounded by closing, never evicting old plan IDs.
     if (!seen_plans_.count(row.plan) && seen_plans_.size() >= 65536) {
-      FaultLocked("job61877_plan_capacity"); return Result::Fault;
+      FaultLocked("md_wla_plan_capacity"); return Result::Fault;
     }
     seen_plans_.insert(row.plan);
     last_frame_ = row.frame;
@@ -286,30 +286,30 @@ class Guard {
     const Ns now = TimeLocked(); PollLocked(now);
     if (!AllowedLocked(ticket, now)) return false;
     try { publish(); }
-    catch (...) { FaultLocked("job61877_publish_exception"); return false; }
+    catch (...) { FaultLocked("md_wla_publish_exception"); return false; }
     return true;
   }
  private:
   Ns TimeLocked() {
     try {
       const Ns now = clock_();
-      if (now < 0 || now < observed_) { FaultLocked("job61877_clock_regression"); return observed_; }
+      if (now < 0 || now < observed_) { FaultLocked("md_wla_clock_regression"); return observed_; }
       observed_ = now; return now;
-    } catch (...) { FaultLocked("job61877_clock_exception"); return observed_; }
+    } catch (...) { FaultLocked("md_wla_clock_exception"); return observed_; }
   }
   void FaultLocked(const std::string& reason) {
-    if (fault_.empty()) fault_ = reason.empty() ? "job61877_unspecified_fault" : reason;
+    if (fault_.empty()) fault_ = reason.empty() ? "md_wla_unspecified_fault" : reason;
   }
   Result RejectLocked(const char* reason) { rejection_ = reason; return Result::Rejected; }
   void PollLocked(Ns now) {
     if (!fault_.empty() || !started_) return;
     if (!latest_) {
       if (now - start_ >= kInitialObservationWait)
-        FaultLocked("job61877_initial_observation_wait_timeout");
-    } else if (now >= latest_->clock_until) FaultLocked("job61877_clock_mapping_expired");
-    else if (now >= latest_->expires) FaultLocked("job61877_plan_expired");
+        FaultLocked("md_wla_initial_observation_wait_timeout");
+    } else if (now >= latest_->clock_until) FaultLocked("md_wla_clock_mapping_expired");
+    else if (now >= latest_->expires) FaultLocked("md_wla_plan_expired");
     else if (now >= latest_->TransportEnd() || now - last_accepted_ >= kTransport)
-      FaultLocked("job61877_transport_timeout");
+      FaultLocked("md_wla_transport_timeout");
   }
   bool AllowedLocked(const Ticket& t, Ns now) const {
     return fault_.empty() && started_ && t && t->owner_ == this && latest_ &&
@@ -327,5 +327,5 @@ class Guard {
   std::set<std::string> seen_plans_;
   std::string fault_, rejection_;
 };
-}  // namespace job61877
+}  // namespace md_wla
 #endif

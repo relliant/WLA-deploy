@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# G1 Job61877 software stop REQUEST. This is NOT a hardware emergency stop.
+# G1 md_wla software stop REQUEST. This is NOT a hardware emergency stop.
 # Offline preview: bash estop.sh --dry-run
 # Read-only check: bash estop.sh --check (SSH, no signal syscall)
 # Request stop:    bash estop.sh
 # Scope: the single unitree-owned, hash-pinned SONIC body controller only.
 # BrainCo hands, command publishers, supervisors and Thor model are NOT stopped.
-# Never run unattended as a safety interlock. See docs/job61877_software_stop.md.
+# Never run unattended as a safety interlock. See docs/md_wla_software_stop.md.
 set -euo pipefail
 
 usage() {

@@ -6,7 +6,7 @@ of host-observed diagnostic timestamps and a CONDITIONAL 100 ppm drift bound.
 Uses an explicitly selected compatible BrainCo model; never starts a model/controller,
 changes services, opens serial devices, sends hand commands or automatically arms.
 The robot controller must already advertise action_session_matching=false.
-Deploy hand_mapping.json beside this script, retaining its user confirmation.
+Deploy md_wla_brainco_hand_mapping.json beside this script, retaining its user confirmation.
 All inputs, clock evidence and reports are new files below experiments.
 """
 from __future__ import annotations
@@ -21,19 +21,19 @@ import uuid
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import job61877_body_control as body
-import job61877_clock_probe as probe
-import job61877_stream_runtime as runtime
-from job61877_confirmed_mapping import ConfirmedIdentityMapping
-from job61877_live_control import load_clock
-from job61877_observations import (
+import md_wla_body_control as body
+import md_wla_clock_probe as probe
+import md_wla_stream_runtime as runtime
+from md_wla_brainco_confirmed_mapping import ConfirmedIdentityMapping
+from md_wla_live_control import load_clock
+from md_wla_observations import (
     FIXED_BINDING_SCHEMA, MAX_AGE_NS, body_snapshot, camera_snapshot, validate_binding,
 )
 from brainco_model_selection import ModelSelection, load_selection
-from job61877_plan_bridge import MODEL_URL, BridgeError, http_call, read_json, save_json, validate_receipt
+from md_wla_plan_bridge import MODEL_URL, BridgeError, http_call, read_json, save_json, validate_receipt
 
 ROOT = Path('/home/nvidia/lsy/md_wla_depoly/g1_brainco')
-HAND_MAPPING = Path(__file__).with_name('hand_mapping.json')
+HAND_MAPPING = Path(__file__).with_name('md_wla_brainco_hand_mapping.json')
 SOURCES = {'camera': ('tcp://192.168.103.74:5555', b''),
            'body': ('tcp://192.168.103.74:5557', b'g1_debug'),
            'hands': ('tcp://192.168.103.74:5561', b'')}
@@ -138,9 +138,9 @@ def run(args, *, selection: ModelSelection | None = None):
     check_options(args)  # even direct Namespace callers must acknowledge before any connection
     selection = selection if selection is not None else load_selection(args.bundle)
     run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')+'-'+uuid.uuid4().hex[:8]
-    output = ROOT/'experiments'/('job61877-thor-fixed-'+run_id)
+    output = ROOT/'experiments'/('md_wla-thor-fixed-'+run_id)
     output.mkdir(parents=True, exist_ok=False)
-    report = dict(schema='job61877.thor_start.v1', completed=False,
+    report = dict(schema='md_wla.thor_start.v1', completed=False,
                   mode='body_only' if args.permit_body_actuation else 'SHADOW',
                   model_selection=selection.as_record(), bundle_id=selection.bundle_id,
                   instruction=args.instruction, duration_s=args.duration_s,
@@ -154,7 +154,7 @@ def run(args, *, selection: ModelSelection | None = None):
     try:
         calibration_bytes = HAND_MAPPING.read_bytes()
         mapping = ConfirmedIdentityMapping(json.loads(calibration_bytes))
-        mapping_path = output/'hand_mapping.json'
+        mapping_path = output/'md_wla_brainco_hand_mapping.json'
         with mapping_path.open('xb') as stream:
             stream.write(calibration_bytes)  # preserve original confirmation bytes
         report['hand_mapping_status'] = mapping.status

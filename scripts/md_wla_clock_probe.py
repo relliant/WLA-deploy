@@ -46,15 +46,15 @@ MAX_UNCERTAINTY_NS = 20_000_000
 MAX_VALIDITY_NS = 120 * SECOND_NS
 ROBOT = 'unitree@192.168.103.74'
 BOOT_PATH = Path('/proc/sys/kernel/random/boot_id')
-MAPPING_SCHEMA = 'job61877.clock_mapping.v1'
-PROBE_SCHEMA = 'job61877.clock_probe.echo.v1'
+MAPPING_SCHEMA = 'md_wla.clock_mapping.v1'
+PROBE_SCHEMA = 'md_wla.clock_probe.echo.v1'
 
 # This reader never writes remote files. It expires even if its caller vanishes.
 REMOTE_READER = r'''
 import json, math, select, sys, time
 from pathlib import Path
 boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-print(json.dumps(dict(schema='job61877.clock_probe.ready.v1', robot_boot_id=boot,
+print(json.dumps(dict(schema='md_wla.clock_probe.ready.v1', robot_boot_id=boot,
     monotonic_resolution_ns=math.ceil(time.get_clock_info('monotonic').resolution*1e9),
     realtime_resolution_ns=math.ceil(time.get_clock_info('time').resolution*1e9))), flush=True)
 end = time.monotonic() + 60
@@ -72,7 +72,7 @@ for seq in range(256):
     before = time.monotonic_ns()
     realtime = time.time_ns()
     after = time.monotonic_ns()
-    print(json.dumps(dict(schema='job61877.clock_probe.echo.v1', seq=seq,
+    print(json.dumps(dict(schema='md_wla.clock_probe.echo.v1', seq=seq,
         t1_ns=req['t1_ns'], t2_ns=t2, robot_boot_id=boot,
         robot_realtime_ns=realtime, robot_realtime_before_ns=before,
         robot_realtime_after_ns=after)), flush=True)
@@ -389,7 +389,7 @@ def collect(args, output, evidence):
             ready, _ = reader.receive(min(deadline, time.monotonic_ns()+8*SECOND_NS))
             if set(ready) != {'schema', 'robot_boot_id', 'monotonic_resolution_ns', 'realtime_resolution_ns'}:
                 raise ProbeError('invalid SSH ready fields')
-            if ready['schema'] != 'job61877.clock_probe.ready.v1':
+            if ready['schema'] != 'md_wla.clock_probe.ready.v1':
                 raise ProbeError('invalid SSH ready schema')
             boot_id(ready['robot_boot_id'])
             if ready['robot_boot_id'] == thor:
@@ -421,7 +421,7 @@ def run(args):
     if 'experiments' not in output.parts:
         raise ProbeError('output must be under experiments')
     output.mkdir(parents=True, exist_ok=False)
-    evidence = dict(schema='job61877.clock_probe.evidence.v1', robot=ROBOT,
+    evidence = dict(schema='md_wla.clock_probe.evidence.v1', robot=ROBOT,
                     source_sha256=sha256(Path(__file__).read_bytes()),
                     remote_reader_sha256=sha256(REMOTE_READER.encode()),
                     configuration={key: str(value) if isinstance(value, Path) else value
@@ -460,7 +460,7 @@ def run(args):
     # Finalize evidence before binding its exact bytes in the strict sender schema.
     encoded = json_bytes(evidence)
     write_new(output/'evidence.json', encoded)
-    report = dict(schema='job61877.clock_probe.report.v1', passed=False, output=str(output),
+    report = dict(schema='md_wla.clock_probe.report.v1', passed=False, output=str(output),
                   evidence_sha256=sha256(encoded), robot_commands_sent=0,
                   hardware_capture_time_calibrated=False,
                   future_drift_guaranteed_by_probe=False)

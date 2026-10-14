@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in Job61877 BODY-ONLY live publisher candidate; never starts a controller.
+"""Opt-in md_wla BODY-ONLY live publisher candidate; never starts a controller.
 
 Requires live measured observations, an accepted hand observation mapping and
 an explicit, current Thor->robot clock map. WLA hand outputs are traced but never
@@ -26,10 +26,10 @@ import uuid
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from brainco_model_selection import ModelSelection, load_selection
-from job61877_plan_bridge import BridgeError, SECOND_NS, http_call, read_json, save_json, validate_receipt
-from job61877_live_control import ClockMapping, TOPIC, session_identity, load_clock
-from job61877_stream_runtime import InferencePump, ShadowSource
-from job61877_observations import FIXED_BINDING_SCHEMA, BINDING_SCHEMA
+from md_wla_plan_bridge import BridgeError, SECOND_NS, http_call, read_json, save_json, validate_receipt
+from md_wla_live_control import ClockMapping, TOPIC, session_identity, load_clock
+from md_wla_stream_runtime import InferencePump, ShadowSource
+from md_wla_observations import FIXED_BINDING_SCHEMA, BINDING_SCHEMA
 
 FIXED_BODY_BIND = 'tcp://192.168.103.188:5556'
 
@@ -125,7 +125,7 @@ def run(args, *, selection: ModelSelection | None = None):
     if 'experiments' not in output.parts:
         raise BridgeError('output must be under experiments')
     output.mkdir(parents=True, exist_ok=False)
-    report = dict(schema='job61877.body_live_candidate.v1', passed=False,
+    report = dict(schema='md_wla.body_live_candidate.v1', passed=False,
                   model_selection=selection.as_record(), bundle_id=selection.bundle_id,
                   scope='body_only', session_id=session, hands_sent=False,
                   body_transport_mode='fixed_endpoint' if fixed else 'strict_session',

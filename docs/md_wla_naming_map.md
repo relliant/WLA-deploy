@@ -1,0 +1,114 @@
+# md_wla 命名统一映射表
+
+单一真源，逐项列出旧名 → 新名。规则：`job61877` → `md_wla`（脚本、目录、
+schema、C++ 命名空间、fault 字符串、flag、服务名）；手部相关 → `md_wla_brainco`。
+
+## 脚本（scripts/）
+
+| 旧名 | 新名 |
+| --- | --- |
+| `job61877_thor_start.py` | `md_wla_thor_start.py` |
+| `job61877_body_control.py` | `md_wla_body_control.py` |
+| `job61877_stream_runtime.py` | `md_wla_stream_runtime.py` |
+| `job61877_plan_bridge.py` | `md_wla_plan_bridge.py` |
+| `job61877_live_control.py` | `md_wla_live_control.py` |
+| `job61877_observations.py` | `md_wla_observations.py` |
+| `job61877_clock_probe.py` | `md_wla_clock_probe.py` |
+| `job61877_robot_start.py` | `md_wla_robot_start.py` |
+| `job61877_thor_ops.py` | `md_wla_thor_ops.py` |
+| `job61877_confirmed_mapping.py` | `md_wla_brainco_confirmed_mapping.py` |
+| `inspect_job61877_run.py` | `inspect_md_wla_run.py` |
+| `compare_job61877_thor_evidence.py` | `compare_md_wla_thor_evidence.py` |
+| `job61877_passive_sensors_r1.py`（仅存在远端） | `md_wla_passive_sensors_r1.py` |
+| `prepare_job61877_native.py` | `prepare_md_wla_native.py` |
+| `build_job61877_native_remote.py` | `build_md_wla_native_remote.py` |
+| `stage_job61877_native_remote.py` | `stage_md_wla_native_remote.py` |
+| `observe_job61877_native_remote.py` | `observe_md_wla_native_remote.py` |
+| `launch_job61877_thor_service.py` | `launch_md_wla_thor_service.py` |
+| `job61877-thor.service.example` | `md_wla-thor.service.example` |
+
+## 原生控制器头文件（native/）
+
+| 旧路径 | 新路径 |
+| --- | --- |
+| `native/job61877/*.hpp` | `native/md_wla/*.hpp` |
+| `namespace job61877` | `namespace md_wla` |
+| `JOB61877_LEASE_GUARD_HPP` | `MD_WLA_LEASE_GUARD_HPP` |
+| `JOB61877_BODY_OBSERVATION_HPP` | `MD_WLA_BODY_OBSERVATION_HPP` |
+
+## 文档（docs/）
+
+| 旧名 | 新名 |
+| --- | --- |
+| `job61877_thor_robot_startup.md` | `md_wla_thor_robot_startup.md` |
+| `job61877_software_stop.md` | `md_wla_software_stop.md` |
+
+## schema / flag / fault 字符串
+
+| 旧 | 新 |
+| --- | --- |
+| `job61877.lease.v1` | `md_wla.lease.v1` |
+| `job61877.body_observation.v1` | `md_wla.body_observation.v1` |
+| `job61877.native_build_info.v1` | `md_wla.native_build_info.v1` |
+| `job61877.native_candidate.v1` | `md_wla.native_candidate.v1` |
+| `job61877.clock_mapping.v1` | `md_wla.clock_mapping.v1` |
+| `job61877.observation_binding.v1/.v2` | `md_wla.observation_binding.v1/.v2` |
+| `job61877.clock_probe.*` | `md_wla.clock_probe.*` |
+| `job61877.thor_start.v1` 等报告 schema | 对应 `md_wla.*` |
+| `--job61877-build-info` | `--md_wla-build-info` |
+| `job61877_*` fault 字符串（如 `job61877_invalid_row`） | `md_wla_*` |
+
+## 手部相关（→ `md_wla_brainco`）
+
+| 旧 | 新 |
+| --- | --- |
+| `job61877_confirmed_mapping.py` | `md_wla_brainco_confirmed_mapping.py` |
+| `hand_mapping.json` | `md_wla_brainco_hand_mapping.json` |
+| `job61877.user_confirmed_hand_mapping.v1` | `md_wla_brainco.user_confirmed_hand_mapping.v1` |
+
+## 服务与运行时环境
+
+| 旧 | 新 |
+| --- | --- |
+| `md-wla-job61877-brainco-approved-r2.service` | `md-wla-brainco-approved-r2.service` |
+| `.venv-job61877-thor` | `.venv-md_wla-thor` |
+| `.venv-job61877-bridge` | `.venv-md_wla-bridge` |
+| `.job61877-native-5557.lock` | `.md_wla-native-5557.lock` |
+
+## 部署副本与环境（2026-10-14 落地状态）
+
+- 每台主机只保留一份受管代码副本：Thor `$ROOT/tools/`、机器人 `/home/unitree/lsy/md_wla_deploy/tools/`。
+  由 `scripts/sync_deployment.py` 按 SHA-256 同步，落地端只有一个 `tools/source-receipt.json`（仓库 commit + 每文件哈希）。
+  `--check` 是“远端是否一致”的唯一判据；`experiments/` 只放运行/构建证据，不再放代码快照。
+- 环境用 uv 重建：`.venv-md_wla-thor`、`.venv-md_wla-bridge` 由本仓库 `deploy/thor-runtime.txt`、
+  `deploy/bridge-runtime.txt` 安装（清单即解析结果，用 `--no-deps`；本地与自建轮子在 `wheels-r1/`）。
+  旧名 `.venv-job61877-thor`、`.venv-job61877-bridge` 仍在，服务切到新入口后再删除。
+- systemd：新名 `md-wla-brainco-approved-r2.service` 已创建并 enable（未启动）；旧名
+  `md-wla-job61877-brainco-approved-r2.service` 仍 enabled 且正在运行，切换时再 disable。
+- `md_wla_passive_sensors_r1.py` 取自远端归档 `experiments/_archive-20261014/tools/job61877_passive_sensors_r1.py`，
+  内容未改（SHA-256 `7d997cefbfd142e5d3adcfaff3c4de856293e3906ed094fb4134071f9441991c`）。
+- `md_wla_brainco_hand_mapping.json` 的规范副本在仓库 `deploy/`（SHA-256
+  `1d6c8a6781d7fa259df1580894b6b608537e60e4f4544a5a3fc2a8ceba3ec508`），随代码同步到 `tools/`。
+
+## 保持不变（历史证据 / hash-pinned 模型 payload）
+
+- `experiments/job61877-*` 历史实验目录（本地保留原名）。远端/归档侧若仍有
+  `releases/job61877-step55000-r1/` 一类模型 bundle，同样保留原名，阶段 4 远端
+  归档时另行处理；本地 `releases/` 现无该目录，无法在此处核对。
+- `experiments/job61877-decoder-engine-20261012-r1/`（hash-pinned decoder 模型
+  payload，不得改名）。
+- 指向真实训练任务的叙述与数值身份：正文中的 `Job 61877`、证据回执里的
+  `"job": 61877`（`scripts/compare_md_wla_thor_evidence.py` 的期望值）、
+  `experiments/job61877_*` 一类历史引用。这些是任务本体身份而非本仓库命名，
+  改写会与已冻结的远端证据冲突，因此保持原值。
+- 注册 ID 示例 `brainco-job61877-step-<已核验步数>`（该 checkpoint 的训练血统名，
+  与 `brainco-b1-step5000` 同类）。
+- `experiments/*/` 内已归档的文档副本不做就地改写；旧名只随下一次重新打包更新。
+- `wla_pose` topic、`--wla-fixed-endpoint`、`--wla-session`（本身不含 job61877）。
+
+## 已知缺口（本次不改，记录在此）
+
+- `docs/md_wla_brainco_deployment_handoff.md` 有 4 个历史链接指向本地不存在的目标
+  （`../../experiments/job61877_inspection_20261009/…`、
+  `../docs_legacy/checkpoint_evaluation_runbook.md` 等）。它们在本次改名之前就
+  已失效，属旧仓库布局残留，需对应证据重新落盘后再修。

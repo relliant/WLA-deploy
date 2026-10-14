@@ -4,7 +4,7 @@
 #include <memory>
 #include <utility>
 
-namespace job61877 {
+namespace md_wla {
 
 // Owner-thread only, after producer threads have joined. Keep the native
 // reader's strong reference while close() disables and drains Cyclone callbacks.
@@ -45,4 +45,4 @@ class CleanupOnException {
   int exceptions_;
 };
 
-}  // namespace job61877
+}  // namespace md_wla

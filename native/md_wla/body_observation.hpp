@@ -1,8 +1,8 @@
-#ifndef JOB61877_BODY_OBSERVATION_HPP
-#define JOB61877_BODY_OBSERVATION_HPP
+#ifndef MD_WLA_BODY_OBSERVATION_HPP
+#define MD_WLA_BODY_OBSERVATION_HPP
 #include "lease_guard.hpp"
 
-namespace job61877 {
+namespace md_wla {
 // Hardware order, absolute radians. No policy-order permutation/default offset,
 // command targets, hand placeholders, or decoder-history updates enter this path.
 inline const std::array<std::string, 29>& BodyJointNames() {
@@ -38,7 +38,7 @@ class BodyObservation {
     if (!ValidSession(session) || controller_boot_id.empty())
       throw std::invalid_argument("body_observation_identity");
     last_received_ns_ = received_ns;
-    return {{"schema", "job61877.body_observation.v1"}, {"index", index_++},
+    return {{"schema", "md_wla.body_observation.v1"}, {"index", index_++},
             {"session_id", session}, {"controller_boot_id", controller_boot_id},
             {"body_q", q}, {"body_dq", dq}, {"body_joint_names", BodyJointNames()},
             {"body_q_unit", "radian"}, {"body_dq_unit", "radian_per_second"},
@@ -50,5 +50,5 @@ class BodyObservation {
   Ns last_received_ns_ = 0;
   std::uint64_t index_ = 0;
 };
-}  // namespace job61877
+}  // namespace md_wla
 #endif

@@ -3,7 +3,7 @@
 # @PYTHON@ is the existing isolated runtime, not a newly built environment.
 # Optional EnvironmentFile can set GPU/fast-kernel/cache paths, not model identity.
 # Run foreground manually first and verify selected-model status independently:
-# python @SCRIPTS@/job61877_thor_ops.py status --root @ROOT@ --bundle @BUNDLE@
+# python @SCRIPTS@/md_wla_thor_ops.py status --root @ROOT@ --bundle @BUNDLE@
 # recorded-smoke also requires an explicit --request under @ROOT@/experiments.
 # Type=simple asserts process ownership only, not inference or robot readiness.
 [Unit]

@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 import re
 import numpy as np
-from job61877_plan_bridge import BridgeError
+from md_wla_plan_bridge import BridgeError
 
-SCHEMA='job61877.user_confirmed_hand_mapping.v1'
+SCHEMA='md_wla_brainco.user_confirmed_hand_mapping.v1'
 CHANNELS=('thumb_flex','thumb_opposition','index','middle','ring','pinky')
 DEVICES={'left':'BCXTL1357J2500013','right':'BCXTR1357J2500010'}
 

@@ -13,7 +13,7 @@
 
 - 本次核验**未对集群做实时查询**（本工作站到 `ak.mondorobotics.com` 的出站代理返回 403，无法连到 Job 页面）。结论基于 2026-10-09 采集、已在 `experiments/` 内按 SHA-256 存证的快照，以及已认证训练源码。
 - 训练源码以提交 `95cfdf86194a148684fb8971d4c12a112b26c655` 为准，`source_dirty=false`、`source_branch=(archive)`；源码文件级 SHA 已在 `source_verification.json` 逐文件核验。
-- 全部原始证据在 `experiments/job61877-d2-local-20261009-r1/`，本文不复制权重、不复制大份数据，仅记录身份与字段。证据文件索引见 §12。
+- 本次核验的原始证据快照原先在 `experiments/job61877-d2-local-20261009-r1/`，该目录已于 2026-10-14 按清理决定整目录删除（见 `experiments/cleanup-20261014-r1/cleanup-record.md`）。本文记录的身份、字段与哈希是保留的结论；需要重新核验时按本文记录的身份从训练源重新取得，不复制权重与大份数据。当时逐项检查的文件清单见 §12。
 
 ## 2. Job 身份（已确认）
 
@@ -146,7 +146,7 @@ checkpoint `checkpoint.json` 元数据一致：`backbone_model=Qwen/Qwen3.5-4B`�
 
 本段是上一轮核验的结论，用于把“训练 config 已确认”与“部署输入一致”串起来。
 
-> **更正（2026-10-13）：手部关节名与单位已进一步修正。** 训练侧手关节为 `thumb_flex, thumb_opposition, index, middle, ring, pinky`，单位归一化 `0..1`，与 SDK 反馈/命令同名同序，标定为恒等映射（`feedback_matrix=I`、`feedback_bias=0`，不做弧度换算或顺序置换）。本节 §8.1/§8.3 中以 `thumb_1_joint / thumb_2_joint / middle_0_joint / middle_1_joint / index_0_joint / index_1_joint` 及 `radians` 描述手部的旧结论已被 [手部状态交接](job61877_hand_status_handoff.md) 取代；body/leg/arm/waist 关节的单位（弧度）与 State64 映射保持不变。
+> **更正（2026-10-13）：手部关节名与单位已进一步修正。** 训练侧手关节为 `thumb_flex, thumb_opposition, index, middle, ring, pinky`，单位归一化 `0..1`，与 SDK 反馈/命令同名同序，标定为恒等映射（`feedback_matrix=I`、`feedback_bias=0`，不做弧度换算或顺序置换）。本节 §8.1/§8.3 中以 `thumb_1_joint / thumb_2_joint / middle_0_joint / middle_1_joint / index_0_joint / index_1_joint` 及 `radians` 描述手部的旧结论已被 [手部状态交接](hand_status_handoff.md) 取代；body/leg/arm/waist 关节的单位（弧度）与 State64 映射保持不变。
 
 ### 8.1 两处修正（上一轮记录错误，此处为正确版本）
 
@@ -195,8 +195,8 @@ run manifest `garbage_collection`：
 
 - **字段一致性确认**：run manifest `resolved_config` = bundle `resolved_config` = 认证源码 YAML = checkpoint `assets/resolved_config.json`，四者逐字段一致；`fingerprints.data/source/split/statistics/effective_train` 五者与 `assets/fingerprints.json` 一致。
 - **checkpoint 完整性**：step-55000 含 `_SUCCESS`、`checkpoint.json`（`global_step=55000`、`saved_world_size=32`）、`.metadata`、32 个 `__*_0.distcp` 分片、32 份 `rng-rank-*.json`、`assets/`。注意：`job_observation.json` 里 `referenced_shards_verified=false`，历史记录中分片引用未做逐字节核验；本地 `inputs/dcp/step-55000/` 已落地，如需更强保证应补分片 SHA 逐项核验。
-- **严格跨设备数值一致性仍为失败**（见 `docs/job61877_thor_robot_startup.md` §2）：本确认不改变这一状态，也不把它当成数值验收通过。
-- 本文不覆盖：实机标定、双手双向标定、时钟映射、live_control 授权。这些仍按 `job61877_thor_robot_startup.md` 的门槛推进。
+- **严格跨设备数值一致性仍为失败**（见 `docs/md_wla_thor_robot_startup.md` §2）：本确认不改变这一状态，也不把它当成数值验收通过。
+- 本文不覆盖：实机标定、双手双向标定、时钟映射、live_control 授权。这些仍按 `md_wla_thor_robot_startup.md` 的门槛推进。
 
 ## 11. 开放项
 
@@ -204,7 +204,9 @@ run manifest `garbage_collection`：
 2. checkpoint 分片的逐字节引用核验（`referenced_shards_verified`）历史为 false，需时可补。
 3. 观察时点之后训练仍在推进（manifest 已到 step 60000）；若需更早/更新的 step，必须重新查询并固定，不得自动追随新发布的 checkpoint。
 
-## 12. 证据索引（全部在 `experiments/`，本文不重复存放）
+## 12. 证据索引（原快照 `experiments/job61877-d2-local-20261009-r1/` 已于 2026-10-14 删除）
+
+下面各条是当时逐项核验的文件；该本地快照已不存在，条目保留为“检查了哪些文件”的记录，其中的 `…/` 指原快照根目录，不是现存路径。
 
 - 认证训练源码与四类配置：`experiments/job61877-d2-local-20261009-r1/authenticated-source/configs/{train,data,clusters,model}/…`
 - run manifest（step 60000 快照）：`…/inputs/copied/inputs/run_manifest.json`

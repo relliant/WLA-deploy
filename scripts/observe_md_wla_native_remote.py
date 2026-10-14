@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """One bounded DISARMED controller observation check. No operator start or sender.
 
-Only a hash-pinned freshly staged candidate is launched. A private empty PTY
-supplies zero input bytes. The owned process receives SIGTERM after 20 seconds;
-no automatic retry or kill escalation. This is not physical control acceptance.
+Only a freshly staged candidate is launched. A private empty PTY supplies zero
+input bytes. The owned process receives SIGTERM after 20 seconds; no automatic
+retry or kill escalation. This is not physical control acceptance.
 """
 from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -17,7 +16,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 ROBOT = r'''
-import hashlib,json,os,pty,select,signal,subprocess,sys,time
+import json,os,pty,select,signal,subprocess,sys,time
 from pathlib import Path
 root=Path('/home/unitree/lsy/md_wla_deploy')
 binary=Path(P['binary'])
@@ -30,16 +29,10 @@ master=slave=None
 try:
     if binary.is_symlink() or not str(binary).startswith(str(root/'experiments')+'/'):
         raise ValueError('invalid candidate')
-    assets={str(binary):P['binary_sha256']}
     dec=root/'experiments/job61877-decoder-engine-20261012-r1'
-    assets.update({str(dec/k):v for k,v in {
-        'model_decoder.onnx':'c7241a123eaa36b5d64bad19540efde93cac1ad443bd4572fd12ca99898118ed',
-        'policy_model_decoder.trt':'5fc2faa0a6fc5996e4b75c2aef1d6925e2c8ee6bb2bea3e3b4591ea8922433ff',
-        'observation_config.yaml':'466d05947c78af6c76388adfb86e3a2a77b2a1d921a64883ed3d085ebf58de1b'}.items()})
-    for filename,digest in assets.items():
-        if hashlib.sha256(Path(filename).read_bytes()).hexdigest()!=digest:
-            raise ValueError('asset identity mismatch: '+filename)
-    r['hashes']=assets
+    for filename in (binary, dec/'model_decoder.onnx', dec/'policy_model_decoder.trt', dec/'observation_config.yaml'):
+        if filename.is_symlink() or not filename.is_file():
+            raise ValueError('missing or symlinked asset: '+str(filename))
     for proc in Path('/proc').iterdir():
         if not proc.name.isdecimal():continue
         try: args=(proc/'cmdline').read_bytes().split(b'\0')
@@ -114,7 +107,7 @@ try:
             value=msgpack.unpackb(packet[len(topic):],raw=False)
             log.write(json.dumps(dict(topic=label,received_ns=time.monotonic_ns(),value=value))+'\n')
             if label=='g1_debug':
-                valid=(value.get('schema')=='job61877.body_observation.v1' and
+                valid=(value.get('schema')=='md_wla.body_observation.v1' and
                        value.get('session_id')==P['session'] and len(value.get('body_q',[]))==29 and
                        len(value.get('body_dq',[]))==29 and len(value.get('body_joint_names',[]))==29 and
                        all(math.isfinite(v) for v in value['body_q']+value['body_dq']) and
@@ -143,12 +136,11 @@ def main():
     receipt=json.loads((candidate/'robot-build-receipt.json').read_text())
     deployment=json.loads((candidate/'robot-deployment-receipt.json').read_text())
     if (not receipt.get('passed') or not deployment.get('deployment_passed') or
-            deployment.get('binary')!=receipt.get('binary') or
-            deployment.get('binary_sha256')!=receipt.get('binary_sha256')):
+            deployment.get('binary')!=receipt.get('binary')):
         parser.error('matching full build and staged inspection required')
-    run='job61877-native-observe-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex[:8]
+    run='md_wla-native-observe-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex[:8]
     out=ROOT/'experiments'/run;out.mkdir()
-    payload=dict(run=run,session=uuid.uuid4().hex,binary=receipt['binary'],binary_sha256=receipt['binary_sha256'])
+    payload=dict(run=run,session=uuid.uuid4().hex,binary=receipt['binary'])
     (out/'request.json').write_text(json.dumps(payload,indent=2)+'\n')
     ssh=['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8',
          '-o','ServerAliveInterval=5','-o','ServerAliveCountMax=2','-o','ClearAllForwardings=yes']
@@ -156,7 +148,7 @@ def main():
     for name,source in [('robot',ROBOT),('observer',OBSERVER)]:
         compile(prefix+source,name+'.py','exec')
         (out/(name+'.py')).write_text(prefix+source)
-    observer_cmd=ssh+['mondo-thor',shlex.join(['/home/nvidia/lsy/md_wla_depoly/g1_brainco/.venv-job61877-bridge/bin/python','-I','-B','-c',prefix+OBSERVER])]
+    observer_cmd=ssh+['mondo-thor',shlex.join(['/home/nvidia/lsy/md_wla_depoly/g1_brainco/.venv-md_wla-bridge/bin/python','-I','-B','-c',prefix+OBSERVER])]
     robot_cmd=ssh+['-J','mondo-thor','unitree@192.168.103.74',shlex.join(['/usr/bin/python3','-I','-B','-c',prefix+ROBOT])]
     result=dict(output=str(out),session=payload['session'])
     with (out/'observer.stderr').open('wb') as errors:

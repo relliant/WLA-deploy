@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded, NumPy-only Job61877 Thor recorded-evidence verifier.
+"""Bounded, NumPy-only md_wla Thor recorded-evidence verifier.
 
 Usage: --protocol FILE --protocol-receipt FILE --trace DIR --local-parity DIR
        --thor-parity DIR --output NEW_DIR [--thor-sidecar FILE]

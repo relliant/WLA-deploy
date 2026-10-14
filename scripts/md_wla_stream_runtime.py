@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Overlapped inference and absolute-time token streaming for Job61877.
+"""Overlapped inference and absolute-time token streaming for md_wla.
 
 The reusable InferencePump owns the session and sender on ONE thread; only input
 encoding and HTTP run in its worker. The CLI offers recorded-smoke and live-shadow
@@ -22,12 +22,12 @@ import sys
 
 # Keep sibling tools importable under the documented -I -B entry.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from job61877_plan_bridge import (
+from md_wla_plan_bridge import (
     MODEL_URL, BridgeError, PlanSession, SECOND_NS, http_call, integer,
     prepare_recorded_request, read_json, save_json, validate_receipt,
 )
 from brainco_model_selection import ModelSelection, load_selection
-from job61877_live_control import BodyPlanStream, ClockMapping, MemorySink, PACKET_LEASE_NS, load_clock
+from md_wla_live_control import BodyPlanStream, ClockMapping, MemorySink, PACKET_LEASE_NS, load_clock
 
 
 class InferencePump:
@@ -50,7 +50,7 @@ class InferencePump:
         self.session = PlanSession(session_id, selection=selection)
         self.stream = BodyPlanStream(self.session, mapping, sink, robot_boot_id=robot_boot_id)
         self.infer = infer
-        self.executor = executor or ThreadPoolExecutor(max_workers=1, thread_name_prefix='job61877-http')
+        self.executor = executor or ThreadPoolExecutor(max_workers=1, thread_name_prefix='md_wla-http')
         self.owns_executor = executor is None
         self.future = None
         self.phase = None
@@ -176,10 +176,10 @@ class ShadowSource:
         if Path(self.profile['bundle']).resolve() != selection.bundle_path:
             raise BridgeError('site bundle differs from the immutable model selection')
         calibration = read_json(self.profile['calibration'])
-        if calibration.get('schema') == 'job61877.user_confirmed_hand_mapping.v1':
+        if calibration.get('schema') == 'md_wla_brainco.user_confirmed_hand_mapping.v1':
             if observation_binding is None:
                 raise BridgeError('confirmed identity hand mapping requires an explicit r3 binding')
-            from job61877_confirmed_mapping import ConfirmedIdentityMapping
+            from md_wla_brainco_confirmed_mapping import ConfirmedIdentityMapping
             mapping = ConfirmedIdentityMapping(calibration)
             self.hand_mapping_status = mapping.status
         else:
@@ -190,7 +190,7 @@ class ShadowSource:
         if observation_binding is not None:
             if clock is None:
                 raise BridgeError('r3 observations require a measured clock map')
-            from job61877_observations import make_r3_sensors
+            from md_wla_observations import make_r3_sensors
             self.sensors = make_r3_sensors(self.profile, mapping, observation_binding, clock)
         else:
             self.sensors = LiveSensors(self.profile, mapping)
@@ -213,7 +213,7 @@ class ShadowSource:
             return dict(schema='brainco.g1.request.v1', bundle_id=self.selection.bundle_id,
                         session_id=session_id, request_id=uuid.uuid4().hex,
                         seq=seq, reset=(seq == 0), anchor_ns=int(times[-1]),
-                        # This exact Job61877 API validates chronological times
+                        # This exact md_wla API validates chronological times
                         # but does not accept a history_order JSON extension.
                         history_times_ns=list(times),
                         history_valid=[True] * 4,
@@ -232,7 +232,7 @@ def run_capture(args, *, selection: ModelSelection | None = None):
     if 'experiments' not in output.parts:
         raise BridgeError('capture output must be under experiments')
     output.mkdir(parents=True, exist_ok=False)
-    report = dict(schema='job61877.stream_capture.v1', passed=False, mode=args.mode,
+    report = dict(schema='md_wla.stream_capture.v1', passed=False, mode=args.mode,
                   model_selection=selection.as_record(), bundle_id=selection.bundle_id,
                   robot_commands_sent=0, robot_command_sockets=0,
                   control_ticks=0, physical_control_ready=False, native_receiver_validated=False,
@@ -240,8 +240,8 @@ def run_capture(args, *, selection: ModelSelection | None = None):
                   current_robot_observations=args.mode == 'live-shadow',
                   clock_domain='thor_local_capture_only', measured_robot_clock_mapping=False,
                   sources_sha256={name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                                  for name in ('job61877_stream_runtime.py', 'job61877_live_control.py',
-                                               'job61877_plan_bridge.py')})
+                                  for name in ('md_wla_stream_runtime.py', 'md_wla_live_control.py',
+                                               'md_wla_plan_bridge.py')})
     source = pump = None
     sink = MemorySink()
     interrupted = threading.Event()
