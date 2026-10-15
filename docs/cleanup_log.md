@@ -113,7 +113,7 @@
 **保留**（第一轮未动，本轮也未动）：`brainco-g1/`（被 `config/thor_brainco_shadow.yaml` 引用）、
 `job61877-decoder-engine-20261012-r1/` 与 `md_wla-native-fullbuild-20261014-r1/`（被
 `scripts/md_wla_robot_start.py` 在运行时校验）、`job61877-preaction-stop-20261012-r1/`
-（被 `scripts/prepare_md_wla_native.py` 用作源码基线）、以及被文档或其它保留记录引用的
+（被 `src/md_wla_deploy_kit/prepare_md_wla_native.py` 用作源码基线）、以及被文档或其它保留记录引用的
 原生构建 r1–r4、shadow 运行、preflight、接口与观测记录，和本文件所在目录。
 
 同步的文档改动（因为原引用已失效）：
@@ -164,7 +164,7 @@
 `map_action` 形参由 `joint_radians` 改为 `joint_norm`）。该改动是该文件在 `releases/` 内唯一一份，
 不在 wheel 内（两个 wheel 里的 `hand_mapping.py` 均为上游版 `b909546cef2f`）。
 恒等语义的记录仍在 `experiments/job61877-confirmed-deployment-20261013-r1/hand_mapping.json`
-与 `scripts/fit_brainco_calibration.py:60`；被删掉的是该模块文件本身的这一份副本。
+与 `src/md_wla_deploy_kit/fit_brainco_calibration.py:60`；被删掉的是该模块文件本身的这一份副本。
 
 ### 3 已删除：保留目录内的构建残渣（9.9 MB）
 
@@ -210,13 +210,13 @@
 - 资产提升到 `assets/`（每个目录带 `promotion.json`：来源、时间、逐文件 SHA-256）：
   - 工作站 `assets/agx-sonic-source-20261012-r1/`（取自 `experiments/job61877-preaction-stop-20261012-r1/robot-inspect_remote/sources`，
     67 个文件，tree digest `de0ab8fc741aaa92d7896035cabfcdfeea95607cc575a95e317ec38a1615dd05`）；
-    `scripts/prepare_md_wla_native.py` 改为指向该路径。
+    `src/md_wla_deploy_kit/prepare_md_wla_native.py` 改为指向该路径。
   - 机器人 `assets/native-controller-20261014-r1/g1_deploy_onnx_ref`（SHA-256 `2598bb85…`）与
     `assets/decoder-engine-20261012-r1/{model_decoder.onnx, policy_model_decoder.trt, observation_config.yaml}`
     （`c7241a12…`、`5fc2faa0…`、`466d0594…`）；`tools/md_wla_robot_start.py` 与
-    `scripts/observe_md_wla_native_remote.py` 改为指向 `assets/`。
+    `src/md_wla_deploy_kit/observe_md_wla_native_remote.py` 改为指向 `assets/`。
 - 代码移出 `experiments/`：新增仓库 `scripts/stop_native.py`（沿用同一进程匹配逻辑，改为必须显式 `--binary`），
-  由 `scripts/sync_deployment.py` 落到机器人 `tools/stop_native.py`；stage 流程不再向候选目录写 stop 副本，
+  由 `src/md_wla_deploy_kit/sync_deployment.py` 落到机器人 `tools/stop_native.py`；stage 流程不再向候选目录写 stop 副本，
   改为校验宿主上那份持久副本。
 - 可变状态与目录创建：机器人启动锁由 `experiments/.md_wla-native-5557.lock` 改为
   `service/.md_wla-native-5557.lock`；各入口创建输出目录改为 `parents=True`，`experiments/` 不存在时也不再失败。
@@ -232,3 +232,30 @@
   按要求未改动），已就地加注释说明复用前需提升到 `$ROOT/assets/`。
 - 同步结果：Thor 与机器人 `tools/` 均已按新清单同步（含 `stop_native.py`），机器人侧 `--dry-run` 退出 0 且
   argv 指向新 `assets/`；`stop_native.py check` 返回 4（当前无控制器进程），符合预期。
+
+---
+
+## 追加（2026-10-15，机器人侧 `/home/unitree/lsy/md_wla_deploy`）
+
+本节只追加。范围：机器人主机（Thor 侧另见 `DEPLOYMENT_STATUS.md`）。
+
+- **相机发布脚本提升出 `experiments/`**：运行中的 `composed_camera_server.service` 原先执行
+  `experiments/job61877-camera-service-20261013-r1/realsense_ego_server.py`。脚本已提升到
+  `tools/realsense_ego_server.py`（SHA-256 `8cedbc20124ae81b9979bf9480eac4b68b3829a30bdd4f32d43d6e4b8d39ae4a`，
+  与原文件一致；脚本只读 `/proc/sys/kernel/random/boot_id`，无 cwd 依赖）。提升回执写在
+  `assets/camera-publisher-20261013-r1/promotion.json`（原 `staging-receipt.json` 一并归档）。
+  待替换 unit 预置为 `service/composed_camera_server.service.new`；用户于 2026-10-15 用 sudo 应用并
+  `daemon-reload`（**未重启服务**：进程仍是 PID 954，端口 5555 属主不变）。
+- **`experiments/` 清理**：从 35 个目录 / 1.1 G 降到 2 个目录 / 140 M。删除：`_archive-20261014/`（977 M
+  归档代码快照，已被 `tools/` 与 `assets/` 的提升取代）、24 个 `native-fixed-*` 运行目录、
+  `job61877-camera-service-20261013-r1/`、`job61877-controller-start-*`、`job61877-live-inputs-*`、
+  `job61877-resume-20261012-r1/`、`resume-20261012-r1/`、`revo2-path-update-20261013T162720126386/`、
+  `job61877-sonic-disarmed-20261012-r2/`。删除前确认没有 systemd 单元或根目录脚本再引用这些路径。
+  **保留**：`md_wla-native-fullbuild-20261014-r1/`（提升二进制的构建证据）与
+  `job61877-decoder-engine-20261012-r1/`（decoder 构建与验证证据，payload 已提升到 `assets/`）。
+- **清理后验证**：相机服务仍 active（PID 954、5555 在听）、入口 `--dry-run` 通过、三个提升资产目录齐全、
+  `tools/` 为 `md_wla_robot_start.py`、`stop_native.py`、`realsense_ego_server.py`、`source-receipt.json`。
+- **Revo2 前置核对**：手部代理 `revo2-physical-agent.service` 的 ExecStart 指向部署根
+  `revo2_physical_agent_launcher.py`（持久目录，非 experiments），unit 处于 disabled（按文档现场手动 start）；
+  机器人 decoder `assets/decoder-engine-20261012-r1/model_decoder.onnx` 的 SHA-256 `c7241a123eaa36b5d64bad19…`
+  与两个新 checkpoint（job65887 / job65921）的 `decoder_sha256` 完全一致。

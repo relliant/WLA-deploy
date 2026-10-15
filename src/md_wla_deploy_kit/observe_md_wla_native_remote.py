@@ -14,7 +14,7 @@ import shlex
 import subprocess
 import uuid
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 ROBOT = r'''
 import json,os,pty,select,signal,subprocess,sys,time
 from pathlib import Path

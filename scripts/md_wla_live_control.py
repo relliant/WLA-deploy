@@ -19,7 +19,7 @@ import time
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from brainco_model_selection import load_selection
+from wla_model_selection import load_selection
 from md_wla_plan_bridge import (
     BridgeError, CONTROL_PERIOD_NS, INT64_MAX, PlanSession, SECOND_NS,
     SimulatedClock, finite_f32, identity, integer, read_json, save_json,

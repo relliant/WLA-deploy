@@ -22,7 +22,7 @@ import sys
 
 # Isolated Python excludes the script directory; only add these shared tools.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from brainco_model_selection import DEFAULT_MODEL_URL, ModelSelection, load_selection
+from wla_model_selection import DEFAULT_MODEL_URL, ModelSelection, load_selection
 SECOND_NS = 1_000_000_000
 CONTROL_PERIOD_NS = 20_000_000
 INT64_MAX = (1 << 63) - 1
@@ -86,7 +86,8 @@ class RequestBinding:
 
     @classmethod
     def from_request(cls, request, selection: ModelSelection):
-        if not isinstance(request, dict) or request.get("schema") != "brainco.g1.request.v1":
+        if (not isinstance(request, dict)
+                or request.get("schema") != selection.contract.request_schema):
             raise BridgeError("invalid request schema")
         if request.get("bundle_id") != selection.bundle_id:
             raise BridgeError("request bundle differs from selected model")
@@ -200,7 +201,8 @@ class PlanSession:
                 raise BridgeError("response has no outstanding request")
             if not isinstance(response, dict) or response.get("status") != "ok":
                 raise BridgeError("model rejected or failed the request")
-            expected = dict(schema="brainco.g1.response.v1", bundle_id=self.selection.bundle_id,
+            expected = dict(schema=self.selection.contract.response_schema,
+                            bundle_id=self.selection.bundle_id,
                             session_id=binding.session_id, plan_id=binding.request_id,
                             history_id=binding.history_id, anchor_ns=binding.anchor_ns)
             if any(type(response.get(k)) is not type(v) or response[k] != v
@@ -364,17 +366,19 @@ def prepare_recorded_request(base, session_id, anchor_ns=None, *, selection: Mod
     and noise remain unchanged. Translation and the old anchor are recorded.
     """
     import numpy as np
-    from md_wla.deploy.brainco.observation import history_identity
     from md_wla.deploy.brainco.wire import decode_frames
+
+    history_identity = selection.observation_module().history_identity
 
     # A recorded sensor history may be reused for another explicitly selected
     # model. Validate its original identity syntax and sensor hash, then rebuild
     # ONLY the bundle/session/time identity; offline matching never does this.
     identity(base.get("bundle_id"), "recorded bundle_id", digest=True)
     RequestBinding.from_request(dict(base, bundle_id=selection.bundle_id), selection)
-    matrix(base.get("raw_state43"), 4, 43, "raw_state43")
+    state_field = selection.contract.state_field
+    matrix(base.get(state_field), 4, selection.contract.state_width, state_field)
     frames = decode_frames(base["frames_rgb"])
-    states = np.asarray(base["raw_state43"], dtype=np.float32)
+    states = np.asarray(base[state_field], dtype=np.float32)
     original_id = history_identity(frames, states, base["history_times_ns"], base["description"])
     if original_id != base["history_id"]:
         raise BridgeError("recorded input history hash mismatch")

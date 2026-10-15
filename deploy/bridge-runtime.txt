@@ -2,6 +2,9 @@
 # install: UV_HTTP_TIMEOUT=180 uv pip install --python <venv>/bin/python -r deploy/bridge-runtime.txt \
 #   --find-links wheels-r1 --extra-index-url https://download.pytorch.org/whl/cpu \
 #   --index-strategy unsafe-best-match
+# md_wla 0.1.1 (2026-10-15) adds the Revo2 native deployment contract under
+# md_wla/deploy/revo2/ plus the md_wla.deploy.serving dispatch, so one wheel serves both
+# bundle contracts. Install it over 0.1.0 with --no-index --find-links wheels-r1.
 # local wheels in wheels-r1/: av, gear_sonic, md_wla, revo2_control (built 2026-10-14
 # from the archived revo2 project source by uv build, so the source tree is no longer needed)
 revo2-control==0.0.1
@@ -16,7 +19,7 @@ fsspec==2026.7.0
 gear-sonic==0.1.0
 jinja2==3.1.6
 markupsafe==3.0.3
-md-wla==0.1.0
+md-wla==0.1.1
 mpmath==1.3.0
 msgpack==1.2.1
 msgpack-numpy==0.4.8

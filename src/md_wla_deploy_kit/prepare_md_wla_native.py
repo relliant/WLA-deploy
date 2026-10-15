@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import shutil
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / "assets/agx-sonic-source-20261012-r1/sonic-controller/src/g1/g1_deploy_onnx_ref"
 PATCHED = [
     "include/input_interface/zmq_packed_message_subscriber.hpp",

@@ -2,6 +2,9 @@
 # install: UV_HTTP_TIMEOUT=180 uv pip install --python <venv>/bin/python -r deploy/thor-runtime.txt \
 #   --find-links wheels-r1 --extra-index-url https://download.pytorch.org/whl/cu130 \
 #   --index-strategy unsafe-best-match
+# md_wla 0.1.1 (2026-10-15) adds the Revo2 native deployment contract under
+# md_wla/deploy/revo2/ plus the md_wla.deploy.serving dispatch, so one wheel serves both
+# bundle contracts. Install it over 0.1.0 with --no-index --find-links wheels-r1.
 # local wheels in wheels-r1/: av, causal_conv1d, fla_core, flash_linear_attention, md_wla, md_wla_deploy, triton
 # The frozen set is authoritative and intentionally overrides the wheels'
 # declared pins (for example md-wla declares torch==2.8.0 while the deployed model
@@ -45,7 +48,7 @@ lz4==4.4.5
 markdown-it-py==4.0.0
 MarkupSafe==3.0.3
 mcap==1.4.0
-md-wla==0.1.0
+md-wla==0.1.1
 md-wla-deploy==0.1.0
 mdurl==0.1.2
 mpmath==1.3.0

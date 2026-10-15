@@ -26,7 +26,7 @@ from md_wla_plan_bridge import (
     MODEL_URL, BridgeError, PlanSession, SECOND_NS, http_call, integer,
     prepare_recorded_request, read_json, save_json, validate_receipt,
 )
-from brainco_model_selection import ModelSelection, load_selection
+from wla_model_selection import ModelSelection, load_selection
 from md_wla_live_control import BodyPlanStream, ClockMapping, MemorySink, PACKET_LEASE_NS, load_clock
 
 
@@ -164,6 +164,11 @@ class ShadowSource:
     """Reuse installed training-history and measured-state helpers, SUB only."""
     def __init__(self, path, *, selection: ModelSelection, observation_binding=None, clock=None):
         self.selection = selection
+        if selection.contract.hand_mapping_module is None:
+            raise BridgeError(
+                'live shadow is implemented for the brainco hand contract only: the '
+                f'{selection.contract.name} contract needs a raw_state{selection.contract.state_width} '
+                'assembly from Revo2 SDK feedback and its own site semantics, which are not implemented yet')
         from md_wla.deploy.brainco.site import validate_site_profile
         from md_wla.deploy.brainco.hand_mapping import HandMapping
         from md_wla.deploy.brainco.live import LiveSensors
@@ -205,12 +210,13 @@ class ShadowSource:
         raise RuntimeError('use frozen_prepare for live observations')
 
     def frozen_prepare(self, now):
-        from md_wla.deploy.brainco.observation import history_identity
         from md_wla.deploy.brainco.wire import encode_frames
+        history_identity = self.selection.observation_module().history_identity
         frames, states, times = self.sensors.snapshot(now)
         description = self.profile['description']
+        contract = self.selection.contract
         def encode(session_id, seq):
-            return dict(schema='brainco.g1.request.v1', bundle_id=self.selection.bundle_id,
+            return dict(schema=contract.request_schema, bundle_id=self.selection.bundle_id,
                         session_id=session_id, request_id=uuid.uuid4().hex,
                         seq=seq, reset=(seq == 0), anchor_ns=int(times[-1]),
                         # This exact md_wla API validates chronological times
@@ -218,7 +224,7 @@ class ShadowSource:
                         history_times_ns=list(times),
                         history_valid=[True] * 4,
                         history_id=history_identity(frames, states, times, description),
-                        frames_rgb=encode_frames(frames), raw_state43=states.tolist(),
+                        frames_rgb=encode_frames(frames), **{contract.state_field: states.tolist()},
                         description=description, noise_seed=0)
         return encode
 
@@ -291,7 +297,7 @@ def run_capture(args, *, selection: ModelSelection | None = None):
             now = time.monotonic_ns()
             if pump.future is None and (not pump.requests or now >= pump.requests[-1]['anchor_ns'] + 400_000_000):
                 if isinstance(source, ShadowSource):
-                    from md_wla.deploy.brainco.observation import HistoryNotReady
+                    HistoryNotReady = source.selection.observation_module().HistoryNotReady
                     try:
                         prepare = source.frozen_prepare(now)
                     except HistoryNotReady:

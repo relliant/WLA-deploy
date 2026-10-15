@@ -10,9 +10,9 @@ code is running" is answerable without creating another directory.
 
 Usage (host and root are always explicit; nothing is inferred):
 
-    scripts/sync_deployment.py --host thor --target-root /deployment/root --check
-    scripts/sync_deployment.py --host thor --target-root /deployment/root
-    scripts/sync_deployment.py --host robot --target-root /robot/root --jump mondo-thor
+    src/md_wla_deploy_kit/sync_deployment.py --host thor --target-root /deployment/root --check
+    src/md_wla_deploy_kit/sync_deployment.py --host thor --target-root /deployment/root
+    src/md_wla_deploy_kit/sync_deployment.py --host robot --target-root /robot/root --jump mondo-thor
 
 Only <target-root>/tools/ is written. This tool never creates an experiment
 directory, never installs or touches a systemd unit, never starts or stops a
@@ -29,7 +29,7 @@ import shlex
 import subprocess
 import sys
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 LOCAL_DIR = REPO / 'scripts'
 ASSET_DIR = REPO / 'deploy'
 SCHEMA = 'md_wla.deployment.sync_receipt.v1'
@@ -49,9 +49,10 @@ THOR_FILES = (
     'md_wla_plan_bridge.py',
     'md_wla_thor_ops.py',
     'md_wla_passive_sensors_r1.py',
+    'build_revo2_recorded_request.py',
     'launch_thor_model_service.py',
     'thor_model_service.py',
-    'brainco_model_selection.py',
+    'wla_model_selection.py',
 )
 ROBOT_FILES = ('md_wla_robot_start.py', 'stop_native.py')
 # Deployment assets are data, not code, but they are still exactly one copy per

@@ -83,8 +83,8 @@ Thor 出现 `BODY_STREAM_PUBLISHING` 后，在机器人终端 A 按 `]` 请求�
 从工作站同步（只写目标 `tools/`，不创建任何目录，不触碰单元或服务）：
 
 ```bash
-python3 scripts/sync_deployment.py --host thor  --target-root /home/nvidia/lsy/md_wla_depoly/g1_brainco
-python3 scripts/sync_deployment.py --host robot --target-root /home/unitree/lsy/md_wla_deploy --jump mondo-thor
+python3 src/md_wla_deploy_kit/sync_deployment.py --host thor  --target-root /home/nvidia/lsy/md_wla_depoly/g1_brainco
+python3 src/md_wla_deploy_kit/sync_deployment.py --host robot --target-root /home/unitree/lsy/md_wla_deploy --jump mondo-thor
 ```
 
 `--check` 只做只读核对：逐文件报告 `match`/`differs`/`missing` 并以退出码 1 表示存在差异；目标内容不同时默认拒绝覆盖，需显式 `--replace`。这是“远端代码是否与仓库一致”的唯一判据，不要靠人工比对目录。
@@ -102,10 +102,15 @@ uv pip install --python .venv-md_wla-thor/bin/python --no-deps -r deploy/thor-ru
 
 另外两类内容也各有固定位置，`experiments/` 因此可以在两次运行之间直接整目录删除：
 
-- `assets/`：被代码引用的不可变载荷，每个目录带一个 `promotion.json`（来源路径、提升时间、逐文件 SHA-256、`content_unchanged`）。机器人上是 `assets/native-controller-20261014-r1/g1_deploy_onnx_ref`（r4 身体控制器二进制）与 `assets/decoder-engine-20261012-r1/{model_decoder.onnx,policy_model_decoder.trt,observation_config.yaml}`；工作站上是 `assets/agx-sonic-source-20261012-r1/`（`scripts/prepare_md_wla_native.py` 的源码基线）。
+- `assets/`：被代码引用的不可变载荷，每个目录带一个 `promotion.json`（来源路径、提升时间、逐文件 SHA-256、`content_unchanged`）。机器人上是 `assets/native-controller-20261014-r1/g1_deploy_onnx_ref`（r4 身体控制器二进制）与 `assets/decoder-engine-20261012-r1/{model_decoder.onnx,policy_model_decoder.trt,observation_config.yaml}`；工作站上是 `assets/agx-sonic-source-20261012-r1/`（`src/md_wla_deploy_kit/prepare_md_wla_native.py` 的源码基线）。
 - `service/`：可变运行状态。机器人侧只放启动锁 `service/.md_wla-native-5557.lock`；Thor 侧是 `service/current-run.json` 与 `service/launcher.lock`。
 
 各入口写自己的输出目录时按需创建父目录，不会因为 `experiments/` 不存在而失败。
+
+部署支持两个训练契约：`brainco.g1.bundle.v1`（BrainCo psi/sonic10）与 `g1.revo2.bundle.v1`
+（Revo2 native）。服务实现、请求/响应 schema 与观测宽度（43 / 41）都由所选 bundle 的清单决定
+（契约表见 `scripts/wla_model_selection.py`）；live-shadow 路径目前只实现 brainco 契约，
+Revo2 的现场状态装配尚未实现，入口会明确拒绝而不是套用 BrainCo 语义。
 
 **本机工作区不再保留 `experiments/`。** 一次性产物（本地候选目录、采集、诊断输出）直接写到 `/tmp` 或任何工作区之外的新目录；被代码引用的东西放在 `tools/`、`assets/`、`deploy/`、`runtime-deps/`、`releases/`。相关脚本不再要求输出位于 `experiments/` 下，只要求目录是新的、命名符合约定。两台部署主机仍各自保留自己的 `experiments/` 作为运行证据，同样可以随时整目录删除。
 
@@ -246,9 +251,9 @@ fuser /dev/ttyUSB0 /dev/ttyUSB1
 
 以下工具从本工作站使用，依次完成源码生成、机器人本机完整构建和无设备信息检查：
 
-- `scripts/prepare_md_wla_native.py --output <新的本地候选目录>`：基于仓库 `assets/agx-sonic-source-20261012-r1/` 里的固定源码快照生成候选，不连接机器人；目录名必须是 `md_wla-native-*`，建议放在 `/tmp` 下。
-- `scripts/build_md_wla_native_remote.py --candidate <该本地候选目录>`：经 Thor 的 SSH 管理跳转，在机器人同名实验目录中完整编译；不运行控制器，不下载 planner，不重建 decoder。
-- `scripts/stage_md_wla_native_remote.py --candidate <该本地候选目录>`：校验完整构建回执，仅执行新二进制的 `--md_wla-build-info` 提前返回分支；并用机器人 `tools/stop_native.py check --binary <该二进制>` 做无信号的进程身份检查（不再往候选目录里安装代码副本）。
+- `src/md_wla_deploy_kit/prepare_md_wla_native.py --output <新的本地候选目录>`：基于仓库 `assets/agx-sonic-source-20261012-r1/` 里的固定源码快照生成候选，不连接机器人；目录名必须是 `md_wla-native-*`，建议放在 `/tmp` 下。
+- `src/md_wla_deploy_kit/build_md_wla_native_remote.py --candidate <该本地候选目录>`：经 Thor 的 SSH 管理跳转，在机器人同名实验目录中完整编译；不运行控制器，不下载 planner，不重建 decoder。
+- `src/md_wla_deploy_kit/stage_md_wla_native_remote.py --candidate <该本地候选目录>`：校验完整构建回执，仅执行新二进制的 `--md_wla-build-info` 提前返回分支；并用机器人 `tools/stop_native.py check --binary <该二进制>` 做无信号的进程身份检查（不再往候选目录里安装代码副本）。
 
 这些步骤完成的是候选文件部署。`--md_wla-build-info` 不构造控制器，与普通启动分开；不得把旧二进制当作支持该参数。
 
@@ -264,7 +269,7 @@ r3 在未使能阶段即可从真实 LowState 发布 29 关节位置和速度，
 
 r3 的 `live-shadow` 入口使用 `--observation-binding`、`--clock-map`、`--clock-evidence`；身体发送入口检查 binding/session 和时钟证据一致。现场配置仍需引用实际物理标定文件、当前相机/手部/身体进程身份及明确任务描述。相机流、手部实例或机器人 boot 改变时重新生成绑定和新会话，不能自动接受新身份续跑。已失效的时钟文件不能复用或延长。
 
-获准进行有界未使能检查时，可从工作站运行 `scripts/observe_md_wla_native_remote.py --candidate <已构建并 staged 的本地候选目录>`。工具只启动一份精确匹配的控制器，使用不写入按键的私有终端，20 秒后向其自有进程发送 SIGTERM；不会启动 Thor 动作发送端、自动重试或强杀。成功退出后身体反馈停止，这是一次检查，不是常驻控制服务。
+获准进行有界未使能检查时，可从工作站运行 `src/md_wla_deploy_kit/observe_md_wla_native_remote.py --candidate <已构建并 staged 的本地候选目录>`。工具只启动一份精确匹配的控制器，使用不写入按键的私有终端，20 秒后向其自有进程发送 SIGTERM；不会启动 Thor 动作发送端、自动重试或强杀。成功退出后身体反馈停止，这是一次检查，不是常驻控制服务。
 
 ## 7. 从被动检查到 live_shadow 的前置条件
 

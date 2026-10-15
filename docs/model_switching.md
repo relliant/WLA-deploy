@@ -35,6 +35,14 @@ BACKBONE=/absolute/path/to/shared/backbone
 
 服务只加载模型和提供推理接口，不连接机器人命令端口，也不启动身体或双手服务。
 
+服务实现由所选 bundle 的清单决定：`brainco.g1.bundle.v1` 走 BrainCo psi/sonic10 契约，
+`g1.revo2.bundle.v1` 走 Revo2 native 契约（SDK 归一化六通道手部）。两者共用同一套身体与手部件线路、
+同一 Euler4/FP32 噪声推理与同一 30 步计划窗口，因此客户端只需按契约使用对应的请求/响应 schema 与
+观测宽度（43 或 41）——这些字段由 `tools/wla_model_selection.py` 的契约表给出，不要在客户端写死。
+
+边界：live-shadow/动作路径目前只实现 brainco 契约；Revo2 的 `raw_state41` 现场装配与 site 语义尚未实现，
+相关入口会明确拒绝。
+
 ## 查看实际加载的模型
 
 在另一个 Thor 终端中执行，`BUNDLE` 使用正在运行的模型路径：
@@ -104,6 +112,6 @@ REQUEST="$ROOT/assets/inputs/recorded-request.json"
 
 各程序沿用原来的其他参数和现场运行要求，`--help` 可查看完整命令。所有使用本机模型服务的客户端应与服务选择同一个模型包，避免用模型 A 的归一化资产构造模型 B 的输入。
 
-仓库提供 `scripts/thor-model.service.example`，需要常驻运行时可按实际路径填写。现场已按该模板创建并 enable 了 `md-wla-brainco-approved-r2.service`（`ExecStart` 指向 `.venv-md_wla-thor` 与 `tools/launch_thor_model_service.py`），但它**尚未启动**：18077 上仍是旧 r2 进程，切换要先停旧服务（见 [双机启动说明](md_wla_thor_robot_startup.md) §4）。配置模型路径后，普通切换只需更改路径并重启模型服务；身体、双手、相机和 ZMQ 接口不随之改动。
+仓库提供 `src/md_wla_deploy_kit/thor-model.service.example`，需要常驻运行时可按实际路径填写。现场已按该模板创建并 enable 了 `md-wla-brainco-approved-r2.service`（`ExecStart` 指向 `.venv-md_wla-thor` 与 `tools/launch_thor_model_service.py`），但它**尚未启动**：18077 上仍是旧 r2 进程，切换要先停旧服务（见 [双机启动说明](md_wla_thor_robot_startup.md) §4）。配置模型路径后，普通切换只需更改路径并重启模型服务；身体、双手、相机和 ZMQ 接口不随之改动。
 
 本次服务记录和日志位于 `experiments/service/<运行ID>/`，操作及推理检查报告按 `--output` 写到操作者指定的目录（每次一个 `<UTC时间戳>-<命令>.json`）。`service/current-run.json` 是当前启动记录的指针，不是推理成功标志。

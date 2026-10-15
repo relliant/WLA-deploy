@@ -34,7 +34,7 @@ import sys
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from brainco_model_selection import DEFAULT_MODEL_URL, load_selection
+from wla_model_selection import DEFAULT_MODEL_URL, load_selection
 from launch_thor_model_service import (
     AUTHORIZATION, HOST, PORT, SCHEMA, open_directory,
     process_identity, publish, read_regular,

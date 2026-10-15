@@ -22,7 +22,7 @@ import uuid
 # -I excludes the script directory. Only our explicitly located sibling scripts
 # are added; installed md_wla remains the sole source of model implementation.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from brainco_model_selection import load_selection
+from wla_model_selection import load_selection
 
 HOST = '127.0.0.1'
 PORT = 18077

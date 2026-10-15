@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 # Self-contained robot-side build program. It copies the baseline source into an
 # isolated experiment tree, applies the transmitted patched files, and runs the

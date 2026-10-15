@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Thin foreground owner for the installed md_wla BrainCo loader and HTTP server.
+"""Thin foreground owner for the installed md_wla serving loader and HTTP server.
 
-Internal launcher entry: explicit bundle/backbone, loopback:18077, no robot.
+Internal launcher entry: explicit bundle/backbone, loopback:18077, no robot. The
+training contract (BrainCo psi/sonic10 or Revo2 native) is selected from the bundle
+manifest through md_wla.deploy.serving, so this owner hardcodes neither.
 No imports from the removed md_wla_deploy package and no source-tree recovery.
 Model loading/interface readiness and recorded inference are separate facts.
 """
@@ -14,7 +16,7 @@ import sys
 import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from brainco_model_selection import load_selection
+from wla_model_selection import load_selection
 from launch_thor_model_service import (
     AUTHORIZATION, HOST, PORT, SCHEMA, architecture_environment,
     check_port_available, open_directory, process_identity, publish, read_regular,
@@ -36,13 +38,19 @@ class PendingPolicy:
         return self.target.handle(request)
 
 
-def load_runtime():
+def load_runtime(bundle_dir):
     # Bundle environment is applied BEFORE these model imports. The installed
     # loader rehashes the complete bundle, strictly loads raw model weights,
     # builds checkpoint-owned config/processor, and uses BF16/no-autocast.
-    from md_wla.deploy.brainco.model import load_model
-    from md_wla.deploy.brainco.policy_server import BrainCoPolicyServer, make_http_server
-    return load_model, BrainCoPolicyServer, make_http_server
+    # The contract is read from the bundle manifest, never assumed.
+    from md_wla.deploy.serving import make_http_server, serving_contract
+
+    serving = serving_contract(bundle_dir)
+
+    def server_factory(policy, host, port):
+        return make_http_server(policy, serving, host=host, port=port)
+
+    return serving.model_loader, serving.policy_server_class, server_factory
 
 
 def require_runtime(record):
@@ -123,7 +131,7 @@ def run(root, bundle, model_path, output, lock_fd, *, runtime_loader=None):
         environment = architecture_environment(selection, os.environ)
         os.environ.update(environment)
         check_port_available()
-        loader, policy_type, server_factory = (runtime_loader or load_runtime)()
+        loader, policy_type, server_factory = (runtime_loader or load_runtime)(selection.bundle_path)
         if stop.is_set():
             update(state='stopped', stop_requested=True)
             return 0
@@ -158,7 +166,7 @@ def run(root, bundle, model_path, output, lock_fd, *, runtime_loader=None):
             finally:
                 stop.set()
 
-        worker = threading.Thread(target=serve, name='brainco-http', daemon=True)
+        worker = threading.Thread(target=serve, name='model-http', daemon=True)
         worker.start()
         update(state='model_loaded', model_loaded=True, interface_ready=True,
                receipt=receipt, integrity_verification='installed_load_model_full_bundle',

@@ -25,7 +25,7 @@ import uuid
 # Isolated Python excludes sibling tools from its initial import path.
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from brainco_model_selection import ModelSelection, load_selection
+from wla_model_selection import ModelSelection, load_selection
 from md_wla_plan_bridge import BridgeError, SECOND_NS, http_call, read_json, save_json, validate_receipt
 from md_wla_live_control import ClockMapping, TOPIC, session_identity, load_clock
 from md_wla_stream_runtime import InferencePump, ShadowSource
@@ -182,7 +182,7 @@ def run(args, *, selection: ModelSelection | None = None):
                              warmup_responses=2)
         deadline = time.monotonic_ns()+int(args.duration_s*SECOND_NS)
         stream_announced = False
-        from md_wla.deploy.brainco.observation import HistoryNotReady
+        HistoryNotReady = selection.observation_module().HistoryNotReady
         while time.monotonic_ns() < deadline and not stopped.is_set():
             source.poll()
             now = time.monotonic_ns()

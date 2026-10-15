@@ -29,7 +29,7 @@ from md_wla_live_control import load_clock
 from md_wla_observations import (
     FIXED_BINDING_SCHEMA, MAX_AGE_NS, body_snapshot, camera_snapshot, validate_binding,
 )
-from brainco_model_selection import ModelSelection, load_selection
+from wla_model_selection import ModelSelection, load_selection
 from md_wla_plan_bridge import MODEL_URL, BridgeError, http_call, read_json, save_json, validate_receipt
 
 ROOT = Path('/home/nvidia/lsy/md_wla_depoly/g1_brainco')

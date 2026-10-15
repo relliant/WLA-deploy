@@ -78,7 +78,7 @@ schema、C++ 命名空间、fault 字符串、flag、服务名）；手部相关
 ## 部署副本与环境（2026-10-14 落地状态）
 
 - 每台主机只保留一份受管代码副本：Thor `$ROOT/tools/`、机器人 `/home/unitree/lsy/md_wla_deploy/tools/`。
-  由 `scripts/sync_deployment.py` 按 SHA-256 同步，落地端只有一个 `tools/source-receipt.json`（仓库 commit + 每文件哈希）。
+  由 `src/md_wla_deploy_kit/sync_deployment.py` 按 SHA-256 同步，落地端只有一个 `tools/source-receipt.json`（仓库 commit + 每文件哈希）。
   `--check` 是“远端是否一致”的唯一判据；`experiments/` 只放运行/构建证据，不再放代码快照。
 - 工作站本机环境（2026-10-14 重建）：`.venv-job61877-reference` → `.venv-md_wla-reference`
   （uv 管理的 CPython 3.11，74 个包的版本清单在 `deploy/local-reference-runtime.txt`），
@@ -94,6 +94,13 @@ schema、C++ 命名空间、fault 字符串、flag、服务名）；手部相关
   `service/` 放可变运行状态（机器人启动锁、Thor 的 `current-run.json` 与 `launcher.lock`），
   `experiments/` 只放可弃证据（入口按需创建父目录，可随时整目录删除）。
   录制输入放 Thor `assets/inputs/`；代码与脚本不再随候选目录写进 `experiments/`。
+- 选包模块按契约泛化后改名：`brainco_model_selection.py` → `wla_model_selection.py`
+  （同一 `load_selection` 接口；内部按 bundle schema 选择 BrainCo 或 Revo2 契约表）。
+- 工作站工具迁到 `src/md_wla_deploy_kit/`（`sync_deployment.py`、四个原生候选工具、`compare_md_wla_thor_evidence.py`、
+  `inspect_md_wla_run.py`、`fit_brainco_calibration.py`、`portable_deployment.py`、`recover_dependency_wheels.py`
+  以及三组测试与三个 systemd 模板）；`scripts/` 只保留人执行入口与必须扁平发布的运行时模块。
+- 训练仓库新增 Revo2 部署契约包 `mondo_wla/src/md_wla/deploy/revo2/`（与 `deploy/brainco/` 同构）与
+  统一分派 `md_wla/deploy/serving.py`；本仓库通过它按 bundle 选择服务实现。`md_wla` wheel 随之升到 0.1.1。
 - 本机工作区（`/home/sia_luo/Project/md_wla_brainco`）**不保留 `experiments/`**：一次性产物写 `/tmp`，
   相关脚本只要求输出目录是新的；历史三轮清理记录移到受 git 跟踪的 `docs/cleanup_log.md`，不会再随一次性目录丢失。
   两台部署主机仍各自持有自己的 `experiments/`（纯运行证据，可随时整目录删除）。文档中 `experiments/…` 的
@@ -116,7 +123,7 @@ schema、C++ 命名空间、fault 字符串、flag、服务名）；手部相关
 - `experiments/job61877-decoder-engine-20261012-r1/`（hash-pinned decoder 模型
   payload，不得改名）。
 - 指向真实训练任务的叙述与数值身份：正文中的 `Job 61877`、证据回执里的
-  `"job": 61877`（`scripts/compare_md_wla_thor_evidence.py` 的期望值）、
+  `"job": 61877`（`src/md_wla_deploy_kit/compare_md_wla_thor_evidence.py` 的期望值）、
   `experiments/job61877_*` 一类历史引用。这些是任务本体身份而非本仓库命名，
   改写会与已冻结的远端证据冲突，因此保持原值。
 - 注册 ID 示例 `brainco-job61877-step-<已核验步数>`（该 checkpoint 的训练血统名，
