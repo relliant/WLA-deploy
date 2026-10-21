@@ -59,6 +59,9 @@ THOR_FILES = (
     'md_wla_passive_sensors_r1.py',
     'build_revo2_recorded_request.py',
     'launch_thor_model_service.py',
+    # Referenced by md_wla-thor.service.example's ExecStart. It was missing from
+    # this list, so the template shipped but the launcher it points at never did.
+    'launch_md_wla_thor_service.py',
     'thor_model_service.py',
     'wla_model_selection.py',
 )

@@ -4,7 +4,7 @@
 
 > **当前部署状态（2026-10-19）：** r13 的站立保持、实测关节门、平滑交权与手部执行确认修复已激活。
 > 重启后的双手与 r13 联合零按键运行通过；尚未做物理站立/交权验收。
-> 按 [r13 修复说明](md_wla_r13_standing_and_hand_fix.md) 分阶段验收，不能把状态提示当作平衡证明。
+> 按 [正式控制器说明](md_wla_native_v4_controller.md) 分阶段验收，不能把状态提示当作平衡证明。
 
 本文提供可重复的操作步骤。双机部署记录见 2026-10-12 实验交接（`../experiments/job61877-resume-20261012-r1/handoff_status.md`）；后续验证分别见 TensorRT decoder 与零控制 tick 交付（`../experiments/job61877-decoder-engine-20261012-r1/report.md`） 和 请求绑定的 Thor 无动作计划捕获（`../experiments/job61877-plan-bridge-20261012-r1/README.md`）。这些证据的范围不同，应分别核对。本文不授权实机动作，也不代表全部启动门槛已经通过。
 

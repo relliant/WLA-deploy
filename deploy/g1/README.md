@@ -22,7 +22,7 @@
 | `components/revo2-source.bundle` | 手部代理源码 bundle（restore 会校验其 HEAD 与钉住值一致） |
 | `source/controller-overlay.tar.gz` | 与最终编译对应的生成源码及头文件 |
 | `source/frozen-standing/` | 原 r17d 二进制、源码覆盖包、物理站立验收及冻结证据 |
-| `evidence/` | 编译、部署和验证回执，以及 Thor 模型身份 |
+| `evidence/` | `native-v4/`（验收记录、构建回执、迭代史）与 `thor-status.json`（Thor 模型身份） |
 | `snapshots/` | 改造前的可回退快照；索引见 [SNAPSHOTS.md](SNAPSHOTS.md) |
 | `restore.py` | 结构检查 + 恢复到新目录；不比对摘要 |
 | `install-native-v4.sh` | 在机器人上安装新构建：校验 RUNPATH/库/build-info/引擎后原子替换，并保留可回滚备份 |
@@ -38,8 +38,8 @@
 
 **未验证**：双手动作、断流回退、`o`/`O` 停止、长时间运行、跨机器人迁移。
 
-本包不含 SSH 私钥、完整运行目录、触觉 WAL 或 Thor 大模型权重；`evidence/` 保留必要的故障
-片段和测试记录。Thor 模型身份与权重来源见 `evidence/thor-status.json`。
+本包不含 SSH 私钥、完整运行目录、触觉 WAL 或 Thor 大模型权重。`evidence/` 只保留当前发布
+所需的验收记录与构建回执；r13–r18 迭代期的一次性回执与报文抓包已清理（快照里另有冻结副本）。
 
 ## 线路协议
 
@@ -84,7 +84,7 @@ OPERATION.md 操作。
 原始 SONIC 树和构建依赖位于 `components/robot-runtime.tar.gz` 的
 `home/unitree/lsy/md_wla_deploy/{sonic-controller,sonic-build-deps}`。
 将 `source/controller-overlay.tar.gz` 覆盖到 SONIC 树的 `src/g1/g1_deploy_onnx_ref/`，
-按 `evidence/robot-build-receipt.json` 重定位 CMake 配置后编译。
+按 `evidence/native-v4/robot-build-receipt.json` 重定位 CMake 配置后编译。
 运行 ELF 使用 `$ORIGIN/lib` 查找随包库，代码段与构建产物相同，仅调整库查找路径。
 
 新构建不要原地覆盖 `assets/native-controller/`：先落到独立目录，验证通过后再 rename。
