@@ -35,13 +35,21 @@ ASSET_DIR = REPO / 'deploy'
 SCHEMA = 'md_wla.deployment.sync_receipt.v1'
 DIRECTORY = 'tools'
 
+# Standard-library modules shared by both hosts: address validation and site settings.
+SHARED_FILES = ('md_wla_addresses.py', 'md_wla_site.py')
+
 # Entry scripts for the Thor model/bridge hosts. Order is significant only for
 # reading the receipt; every file is verified independently.
 THOR_FILES = (
     'run_entry.py',
+    'md_wla_thor_live.sh',
+    'md_wla_addresses.py',
+    'md_wla_site.py',
     'md_wla_thor_start.py',
     'md_wla_body_control.py',
+    'md_wla_continuous_control.py',
     'md_wla_stream_runtime.py',
+    'md_wla_revo2_live.py',
     'md_wla_observations.py',
     'md_wla_brainco_confirmed_mapping.py',
     'md_wla_clock_probe.py',
@@ -54,7 +62,9 @@ THOR_FILES = (
     'thor_model_service.py',
     'wla_model_selection.py',
 )
-ROBOT_FILES = ('md_wla_robot_start.py', 'stop_native.py')
+ROBOT_FILES = ('md_wla_addresses.py', 'md_wla_site.py', 'md_wla_controller.py', 'md_wla_robot_start.py', 'md_wla_robot_session.py',
+               'stop_native.py', 'revo2_physical_agent_launcher.py', 'md_wla_robot_mode.py',
+               'md_wla_local_stand.py', 'md_wla_thor_follow.py')
 # Deployment assets are data, not code, but they are still exactly one copy per
 # host and are verified the same way.
 ASSETS = {'thor': ('md_wla_brainco_hand_mapping.json',), 'robot': ()}

@@ -138,7 +138,8 @@ class PlanSession:
     clock permanently aborts this session; a new session is required to recover.
     This is local plan invalidation, NOT a physical stop or receiver lease.
     """
-    def __init__(self, session_id, *, selection: ModelSelection):
+    def __init__(self, session_id, *, selection: ModelSelection, continuous=False):
+        self.continuous = continuous
         self.selection = selection
         self.session_id = identity(session_id, "session_id")
         self.pending = None
@@ -233,7 +234,10 @@ class PlanSession:
             plan = self.active_plan
             if plan is None:
                 return None
-            if now >= plan.binding.anchor_ns + 3 * SECOND_NS:
+            # Continuous deployment permits at most one extra second of the
+            # final row. Keep the original anchor and one-second model horizon;
+            # this is explicit tail holding, not a new prediction or replay.
+            if now >= plan.binding.anchor_ns + (2 if self.continuous else 3) * SECOND_NS:
                 self.active_plan = None
                 return None
             index = (now - plan.binding.anchor_ns) * 30 // SECOND_NS

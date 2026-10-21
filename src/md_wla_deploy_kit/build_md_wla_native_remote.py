@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a generated md_wla native candidate on G1 in its own experiment.
+"""Build a generated md_wla native candidate on G1 under /tmp.
 
 Uses the previously exercised build-only workflow, never launches G1Deploy.
 Requires a new local generated candidate and a not-yet-existing remote directory.
@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path('/home/unitree/lsy/md_wla_deploy')
 BASE = ROOT / 'sonic-controller'
-OUT = ROOT / 'experiments' / PAYLOAD['run_name']
+OUT = Path('/tmp') / PAYLOAD['run_name']
 SOURCE = OUT / 'sonic-controller'
 G1 = Path('src/g1/g1_deploy_onnx_ref')
 
@@ -36,7 +36,7 @@ def utc():
 if OUT.exists():
     raise RuntimeError('Refusing to overwrite existing experiment: ' + str(OUT))
 manifest = PAYLOAD['manifest']
-if shutil.disk_usage(ROOT).free < 8 * 1024 ** 3:
+if shutil.disk_usage(OUT.parent).free < 8 * 1024 ** 3:
     raise RuntimeError('Less than 8 GiB free for isolated build')
 config = json.loads((BASE / 'configure-command.json').read_text())
 if config['argv'][0] != 'cmake':

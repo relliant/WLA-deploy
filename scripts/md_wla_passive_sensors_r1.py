@@ -8,13 +8,19 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import sys
 import time
 import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from md_wla_addresses import CAMERA_PORT, HAND_FEEDBACK_PORT, ROBOT_ADDRESS, ipv4, with_port
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path('/home/nvidia/lsy/md_wla_depoly/g1_brainco'))
+    parser.add_argument('--robot-address', type=ipv4,
+                        help='explicit IPv4 of the robot wires to observe (default: ' + ROBOT_ADDRESS + ')')
     args = parser.parse_args()
     import cv2
     import msgpack
@@ -25,9 +31,11 @@ def main():
 
     out = args.root / 'experiments/passive-sensors' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
+    robot_address = args.robot_address or ROBOT_ADDRESS
     ctx = zmq.Context()
     poller = zmq.Poller()
-    endpoints = {'camera': 'tcp://192.168.103.74:5555', 'hands': 'tcp://192.168.103.74:5561'}
+    endpoints = {'camera': with_port(robot_address, CAMERA_PORT),
+                 'hands': with_port(robot_address, HAND_FEEDBACK_PORT)}
     sockets = {}
     rows = {key: [] for key in endpoints}
     errors = []

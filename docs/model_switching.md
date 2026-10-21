@@ -20,13 +20,13 @@
 以下命令在 Thor 上执行。替换 `BUNDLE` 和 `BACKBONE` 为实际路径。启动器使用现有模型环境，不安装或升级依赖。
 
 ```bash
-ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+source .venv-md_wla-thor/bin/activate
 BUNDLE=/absolute/path/to/model-A/bundle
 BACKBONE=/absolute/path/to/shared/backbone
 
-"$ROOT/.venv-md_wla-thor/bin/python" -I -B \
-  "$ROOT/tools/launch_thor_model_service.py" \
-  --root "$ROOT" --bundle "$BUNDLE" --model-path "$BACKBONE"
+python tools/launch_thor_model_service.py \
+  --root "$PWD" --bundle "$BUNDLE" --model-path "$BACKBONE"
 ```
 
 服务在前台运行。加载完成时会输出 `state: model_loaded`；启动器输出的 `launch_requested` 只表示启动已请求。模型和 backbone 路径会写入本次运行记录。
@@ -40,19 +40,22 @@ BACKBONE=/absolute/path/to/shared/backbone
 同一 Euler4/FP32 噪声推理与同一 30 步计划窗口，因此客户端只需按契约使用对应的请求/响应 schema 与
 观测宽度（43 或 41）——这些字段由 `tools/wla_model_selection.py` 的契约表给出，不要在客户端写死。
 
-边界：live-shadow/动作路径目前只实现 brainco 契约；Revo2 的 `raw_state41` 现场装配与 site 语义尚未实现，
-相关入口会明确拒绝。
+实时路径同样按契约分派：BrainCo 使用标定映射；Revo2 只接受用户确认的恒等手部映射，
+观测由 `tools/md_wla_revo2_live.py` 装配 `raw_state41`，动作侧把计划行发布为
+`revo2.command.v3`（见 [Revo2 手部命令链](md_wla_revo2_hand_control.md)）。
+两个契约都不允许把一种手部语义套用到另一种上；缺身份、缺反馈或越界数值仍然拒绝而不是填零。
 
 ## 查看实际加载的模型
 
 在另一个 Thor 终端中执行，`BUNDLE` 使用正在运行的模型路径：
 
 ```bash
-ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+source .venv-md_wla-thor/bin/activate
 BUNDLE=/absolute/path/to/model-A/bundle
 
-/usr/bin/python3 -I -B "$ROOT/tools/md_wla_thor_ops.py" status \
-  --root "$ROOT" --bundle "$BUNDLE" --output "$ROOT/experiments/operations"
+python tools/md_wla_thor_ops.py status \
+  --root "$PWD" --bundle "$BUNDLE" --output "$PWD/experiments/operations"
 ```
 
 `--output` 必须是一个**已存在**的目录：工具不创建目录，每次调用在那里写一个 `<UTC时间戳>-<命令>.json`，失败记录同样保留，也不覆盖同名报告。本节的命令只适用于新入口写入的 `service/current-run.json`（schema `wla.deploy.thor_model_service_launch.v1`）；现场旧 r2 服务的指针是另一个 schema，会得到明确的拒绝而不是猜测结果。
@@ -70,13 +73,13 @@ BUNDLE=/absolute/path/to/model-A/bundle
 准备一份现有格式的录制输入 JSON，放在 Thor 部署根的持久目录 `assets/inputs/` 下（`experiments/` 是可随时整目录删除的运行证据）。明确传入输入文件，不再默认读取 61877 的录制样本：
 
 ```bash
-ROOT=/home/nvidia/lsy/md_wla_depoly/g1_brainco
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+source .venv-md_wla-thor/bin/activate
 BUNDLE=/absolute/path/to/model-A/bundle
-REQUEST="$ROOT/assets/inputs/recorded-request.json"
 
-/usr/bin/python3 -I -B "$ROOT/tools/md_wla_thor_ops.py" recorded-smoke \
-  --root "$ROOT" --bundle "$BUNDLE" --request "$REQUEST" \
-  --output "$ROOT/experiments/operations"
+python tools/md_wla_thor_ops.py recorded-smoke \
+  --root "$PWD" --bundle "$BUNDLE" --request assets/inputs/recorded-request.json \
+  --output "$PWD/experiments/operations"
 ```
 
 检查使用原始图像、状态、任务文字和噪声设置构造所选模型的请求。模型身份按新选择填写，原始文件不改写；录制输入的时间平移仅用于本次诊断。程序保存本次请求和响应，只捕获动作数据，不发送机器人动作。
@@ -96,8 +99,12 @@ REQUEST="$ROOT/assets/inputs/recorded-request.json"
 停止由新入口启动的模型服务：
 
 ```bash
-/usr/bin/python3 -I -B "$ROOT/tools/md_wla_thor_ops.py" stop \
-  --root "$ROOT" --bundle "$BUNDLE" --output "$ROOT/experiments/operations"
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+source .venv-md_wla-thor/bin/activate
+BUNDLE=/absolute/path/to/model-A/bundle
+
+python tools/md_wla_thor_ops.py stop \
+  --root "$PWD" --bundle "$BUNDLE" --output "$PWD/experiments/operations"
 ```
 
 停止指令绑定记录中的进程身份，只向该模型进程请求正常退出。它不是身体或双手的停止指令。前台启动时，也可以在该终端按 `Ctrl+C` 请求退出。
@@ -112,6 +119,6 @@ REQUEST="$ROOT/assets/inputs/recorded-request.json"
 
 各程序沿用原来的其他参数和现场运行要求，`--help` 可查看完整命令。所有使用本机模型服务的客户端应与服务选择同一个模型包，避免用模型 A 的归一化资产构造模型 B 的输入。
 
-仓库提供 `src/md_wla_deploy_kit/thor-model.service.example`，需要常驻运行时可按实际路径填写。现场已按该模板创建并 enable 了 `md-wla-brainco-approved-r2.service`（`ExecStart` 指向 `.venv-md_wla-thor` 与 `tools/launch_thor_model_service.py`），但它**尚未启动**：18077 上仍是旧 r2 进程，切换要先停旧服务（见 [双机启动说明](md_wla_thor_robot_startup.md) §4）。配置模型路径后，普通切换只需更改路径并重启模型服务；身体、双手、相机和 ZMQ 接口不随之改动。
+仓库提供 `src/md_wla_deploy_kit/thor-model.service.example`，需要常驻运行时可按实际路径填写。现场已按该模板创建并 enable 了 `md-wla-brainco-approved-r2.service`（`ExecStart` 指向 `.venv-md_wla-thor` 与 `tools/launch_thor_model_service.py`，当前 `--bundle` 为 `releases/md_wla-revo2-job65887-step2200/bundle`）；2026-10-15 已由该新入口跑通 job65887 Revo2 服务并完成 `status`/`recorded-smoke`，旧 r2 单元处于 inactive。带 `Restart=no` 的单元不会自动拉起失败的服务，普通切换只需改 `--bundle`/`--model-path` 并重启；身体、双手、相机和 ZMQ 接口不随之改动（见 [双机启动说明](md_wla_thor_robot_startup.md) §4）。
 
 本次服务记录和日志位于 `experiments/service/<运行ID>/`，操作及推理检查报告按 `--output` 写到操作者指定的目录（每次一个 `<UTC时间戳>-<命令>.json`）。`service/current-run.json` 是当前启动记录的指针，不是推理成功标志。

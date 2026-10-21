@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""One robot-side command for a WLA operator session (Python >= 3.8, stdlib only).
+
+Checks the camera, starts the hand agent as its own child, then runs the existing
+foreground body controller, and stops the agent (which stops the hands) when the
+session ends. No sudo, no systemd, no change to the controller binary or to the
+controller entry's own gates: this wrapper calls
+``tools/md_wla_robot_start.py`` with session hooks, so asset checks, the startup
+lock, endpoint exclusivity, argv and the controller lifecycle stay in one place.
+
+Why not fold the hand stack into the controller entry: the hand agent owns the two
+hand serial ports and the 200 ms command lease, arm/enable/hold interlock and the
+owner-stdin stop path, all qualified separately in the vendored hand checkout. It
+stays a separate process. Two things make the ordering painless:
+
+* the launcher skips the body-control heartbeat read when given
+  ``--body-control-run-id``, so with a pinned run id the agent does not depend on
+  the controller at all (start order stops mattering), and
+* the launcher already owns the agent's stdin and closes it on SIGTERM/SIGINT, so
+  the hands stop the same way systemd stops them today.
+
+Single owner: the two hand ports are never shared, so this entry refuses to start
+while the systemd unit is active. It reports ``serial_ports_opened: true`` and names
+the agent it started instead of claiming the controller entry's "hands untouched".
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import threading
+import time
+
+# Sibling tools: robot-side entries import each other by path, like run_entry.py.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import md_wla_robot_start as entry
+from md_wla_addresses import HAND_FEEDBACK_PORT, THOR_ADDRESS, ipv4, parse_ipv4
+from md_wla_site import ROOT, settings
+
+HAND_PYTHON = ROOT / 'runtime/hand/venv/bin/python'
+HAND_LAUNCHER = ROOT / 'tools/revo2_physical_agent_launcher.py'
+HAND_UNIT = 'revo2-physical-agent.service'
+CAMERA_PORT = 5555
+CAMERA_SERVICE = 'composed_camera_server.service'
+DEFAULT_HAND_CONTROLLER_ID = 'pico-revo2-policy-r1'
+# Same value as the controller entry's default: the agent's --run-id must equal the
+# controller's, so the field pairing is one shared constant instead of two arguments.
+DEFAULT_BODY_CONTROL_RUN_ID = entry.DEFAULT_BODY_CONTROL_RUN_ID
+READY_MARKERS = ('revo2.physical_agent_ready.v3', 'physical_agent_ready')
+ERROR_MARKERS = ('revo2.physical_agent_error.v1', 'physical_agent_error')
+# The agent keeps publishing after a per-hand serial fault (motor_control_continues),
+# so the run dies later at the observation lease without saying why. Surface these
+# lines in the session terminal at the moment they arrive.
+DEGRADED_MARKERS = ('revo2.physical_agent_status.v1',)
+DEGRADED_STATE = '"state":"degraded"'
+MAX_STATUS_EVENTS = 20
+DEFAULT_HAND_READY_TIMEOUT_S = 90.0
+DEFAULT_HAND_STOP_TIMEOUT_S = 30.0
+DEFAULT_CAMERA_FRAMES_TIMEOUT_S = 10.0
+
+# Runs under the hand venv (pyzmq is there; the robot system python has no zmq).
+# Raw-byte key checks are enough: this only has to answer "is a frame arriving, and
+# does it carry the identity metadata the observation binding needs".
+FRAMES_PROBE = r'''
+import json, time, zmq
+context = zmq.Context()
+socket = context.socket(zmq.SUB)
+socket.setsockopt(zmq.LINGER, 0)
+socket.setsockopt(zmq.SUBSCRIBE, b"")
+socket.connect("tcp://127.0.0.1:" + str(sys_argv_port))
+deadline = time.monotonic() + sys_argv_timeout
+frames = 0
+metadata = False
+try:
+    while time.monotonic() < deadline:
+        if not socket.poll(500, zmq.POLLIN):
+            continue
+        raw = socket.recv()
+        frames += 1
+        if b"frame_metadata" in raw and b"host_boot_id" in raw and b"stream_id" in raw:
+            metadata = True
+            break
+finally:
+    socket.close()
+    context.term()
+print(json.dumps({"frames": frames, "metadata": metadata}))
+'''
+
+CAMERA_COMMANDS = ('sudo systemctl reset-failed ' + CAMERA_SERVICE + '\n'
+                   'sudo systemctl start ' + CAMERA_SERVICE + '\n'
+                   'ss -ltn | grep ' + str(CAMERA_PORT))
+
+
+def camera_listening(proc_net=Path('/proc/net')):
+    """True when something holds a LISTEN socket on the camera port."""
+    return bool(entry.listeners_on(CAMERA_PORT, proc_net))
+
+
+def frames_probe_argv(port=CAMERA_PORT, timeout_s=DEFAULT_CAMERA_FRAMES_TIMEOUT_S):
+    """argv for the frame/metadata probe, run with the hand venv interpreter."""
+    program = ('sys_argv_port = ' + repr(int(port)) + '\n'
+               'sys_argv_timeout = ' + repr(float(timeout_s)) + '\n' + FRAMES_PROBE)
+    return [str(HAND_PYTHON), '-I', '-B', '-c', program]
+
+
+def camera_frames(port=CAMERA_PORT, timeout_s=DEFAULT_CAMERA_FRAMES_TIMEOUT_S):
+    """Return (frames_seen, has_metadata, error).
+
+    A probe that cannot run at all (missing interpreter, import error, crash) is
+    reported as an error instead of as a silent camera: the first version of this
+    check blamed the camera for its own crash, which cost a field round.
+    """
+    try:
+        result = subprocess.run(frames_probe_argv(port, timeout_s), capture_output=True,
+                                text=True, timeout=timeout_s + 15.0)
+    except (OSError, subprocess.SubprocessError) as error:
+        return 0, False, ('camera probe could not run: ' + type(error).__name__ + ': '
+                          + str(error))
+    for line in reversed(result.stdout.splitlines()):
+        line = line.strip()
+        if line.startswith('{') and line.endswith('}'):
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and 'frames' in value:
+                return int(value.get('frames', 0)), bool(value.get('metadata', False)), None
+    lines = [line for line in (result.stderr or result.stdout).strip().splitlines() if line]
+    detail = lines[-1] if lines else 'no output'
+    return 0, False, ('camera probe failed (rc=' + str(result.returncode) + '): ' + detail)
+
+
+def camera_check(port=CAMERA_PORT, *, frames_timeout_s=DEFAULT_CAMERA_FRAMES_TIMEOUT_S,
+                 probe_frames=True, proc_net=Path('/proc/net'), frames_reader=camera_frames):
+    """(ok, detail). A listening port alone is not enough: it must carry frames."""
+    if not camera_listening(proc_net):
+        return False, ('no camera listener on port ' + str(port) + '\n' + CAMERA_COMMANDS)
+    if not probe_frames:
+        return True, 'camera is listening on port ' + str(port) + ' (frames not probed)'
+    frames, metadata, error = frames_reader(port, frames_timeout_s)
+    if error:
+        return False, ('camera holds port ' + str(port) + ' but the frame probe itself failed: '
+                       + error + '\nthe publisher may be fine; fix the probe/interpreter first')
+    if frames <= 0:
+        return False, ('camera holds port ' + str(port) + ' but published no frame within '
+                       + str(frames_timeout_s) + ' s\n' + CAMERA_COMMANDS)
+    if not metadata:
+        return False, ('camera frames carry no frame_metadata.ego_view identity '
+                       '(host_boot_id/stream_id); restart the publisher\n' + CAMERA_COMMANDS)
+    return True, str(frames) + ' camera frame(s) with identity metadata'
+
+
+def unit_is_active(unit=HAND_UNIT, runner=subprocess.run):
+    """True when systemd already owns the hand ports for this unit."""
+    try:
+        result = runner(('systemctl', 'is-active', unit), capture_output=True, text=True,
+                        timeout=10.0)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and 'active' in (result.stdout or '').strip()
+
+
+def hand_agent_argv(controller_id, body_control_run_id, thor_address):
+    """The launcher argv: pinned run id and address, so the controller is irrelevant."""
+    if not controller_id:
+        raise ValueError('a hand controller id is required in agent mode')
+    return [str(HAND_PYTHON), '-I', '-B', str(HAND_LAUNCHER),
+            '--command-source', 'policy',
+            '--controller-id', controller_id,
+            '--body-control-run-id', body_control_run_id,
+            '--thor-address', parse_ipv4(thor_address, '--thor-address')]
+
+
+class HandAgent:
+    """The launcher as this session's child: tee its output, ready, stop cleanly."""
+    def __init__(self, argv, log_path):
+        self.argv = list(argv)
+        self.log_path = Path(log_path)
+        self.process = None
+        self.ready = threading.Event()
+        self.ready_line = None
+        self.error_line = None
+        self.status_events = []
+        self._log = None
+        self._reader = None
+
+    def start(self):
+        self._log = self.log_path.open('ab')
+        self.process = subprocess.Popen(self.argv, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        bufsize=0)
+        self._reader = threading.Thread(target=self._pump, name='hand-agent-log', daemon=True)
+        self._reader.start()
+        return self
+
+    def _pump(self):
+        carry = b''
+        for block in iter(lambda: self.process.stdout.read(4096), b''):
+            if self._log is not None:
+                self._log.write(block)
+                self._log.flush()
+            sys.stdout.buffer.write(block)
+            sys.stdout.buffer.flush()
+            carry += block
+            while b'\n' in carry:
+                line, carry = carry.split(b'\n', 1)
+                text = line.decode('utf-8', 'replace').strip()
+                if not text:
+                    continue
+                if self.ready_line is None and any(m in text for m in READY_MARKERS):
+                    self.ready_line = text
+                    self.ready.set()
+                if self.error_line is None and any(m in text for m in ERROR_MARKERS):
+                    self.error_line = text
+                    self._note_status('error: ' + text)
+                elif any(m in text for m in DEGRADED_MARKERS) and DEGRADED_STATE in text:
+                    self._note_status('degraded: ' + text)
+        try:
+            self._log.flush()
+        except (OSError, ValueError):
+            pass
+
+    def _note_status(self, text):
+        """Echo one agent health line and keep it for the run's evidence."""
+        self.status_events.append(text)
+        del self.status_events[:-MAX_STATUS_EVENTS]
+        print('[session] hand agent: ' + text, flush=True)
+
+    def wait_ready(self, timeout_s, *, port=HAND_FEEDBACK_PORT):
+        """Ready only when the agent itself says both hands are ready.
+
+        The feedback port opens before the hand workers connect, so a listening
+        port is not readiness: on 2026-10-16 an agent whose right hand then failed
+        with an SDK timeout had already opened it, and the session went on to start
+        the controller against dead hands. The agent's own readiness line is the
+        gate; its error line or an early exit ends the wait immediately.
+        """
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if self.ready.wait(0.5):
+                return True, 'agent reported readiness: ' + (self.ready_line or '')
+            if self.error_line:
+                return False, 'agent reported a fault: ' + self.error_line
+            if self.process.poll() is not None:
+                return False, ('hand agent exited early with code '
+                               + str(self.process.returncode) + '; see ' + str(self.log_path))
+        detail = 'hand agent not ready within ' + str(timeout_s) + ' s'
+        if entry.listeners_on(port):
+            detail += (' (its feedback port is listening, so the hand workers most likely never '
+                       'connected)')
+        return False, detail + '; see ' + str(self.log_path)
+
+    def stop(self, timeout_s=DEFAULT_HAND_STOP_TIMEOUT_S, sleep=time.sleep):
+        """SIGTERM the launcher (it closes the agent's stdin), then SIGKILL."""
+        if self.process is None or self.process.poll() is not None:
+            self._close()
+            return 'already_exited'
+        try:
+            self.process.terminate()
+        except OSError:
+            return 'terminate_failed'
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                self._close()
+                return 'stopped_by_sigterm'
+            sleep(0.2)
+        try:
+            self.process.kill()
+            self.process.wait(timeout=10.0)
+            outcome = 'killed_after_timeout'
+        except (OSError, subprocess.SubprocessError):
+            outcome = 'kill_failed'
+        self._close()
+        return outcome
+
+    def _close(self):
+        try:
+            if self.process is not None and self.process.stdin is not None:
+                self.process.stdin.close()
+        except (OSError, ValueError):
+            pass
+        try:
+            if self._log is not None:
+                self._log.close()
+        except (OSError, ValueError):
+            pass
+
+
+class SessionHooks(entry.SessionHooks):
+    """Start the hand agent before the controller and stop it afterwards."""
+    def __init__(self, *, argv, ready_timeout_s, stop_timeout_s):
+        self.argv = list(argv)
+        self.ready_timeout_s = ready_timeout_s
+        self.stop_timeout_s = stop_timeout_s
+        self.agent = None
+
+    def before_controller(self, report, out):
+        agent = HandAgent(self.argv, Path(out) / 'hand-agent.log').start()
+        self.agent = agent
+        report.update(hand_agent_started=True, hand_agent_argv=self.argv,
+                      hand_agent_pid=agent.process.pid, serial_ports_opened=True,
+                      services_changed=False,
+                      hand_agent_log=str(Path(out) / 'hand-agent.log'))
+        ready, detail = agent.wait_ready(self.ready_timeout_s)
+        report['hand_agent_ready'] = bool(ready)
+        report['hand_agent_ready_detail'] = detail
+        print(('hand agent ready: ' if ready else 'hand agent NOT ready: ') + detail, flush=True)
+        if not ready:
+            agent.stop(self.stop_timeout_s)
+            raise ValueError('hand agent did not become ready; not starting the controller')
+
+    def after_controller(self, report, out):
+        if self.agent is None:
+            return
+        outcome = self.agent.stop(self.stop_timeout_s)
+        report['hand_agent_stop'] = outcome
+        report['hand_agent_returncode'] = self.agent.process.returncode
+        events = list(getattr(self.agent, 'status_events', []) or [])
+        if events:
+            report['hand_agent_status_events'] = events
+            print('hand agent reported ' + str(len(events))
+                  + ' health event(s); see hand-agent.log', flush=True)
+        print('hand agent stop: ' + outcome, flush=True)
+
+
+def check_session_preconditions(*, hand_mode, expect_controller):
+    """Everything the controller entry does not already check for itself."""
+    if hand_mode == 'agent' and unit_is_active():
+        raise ValueError('systemd already runs ' + HAND_UNIT + ': the hand ports have one '
+                         'owner at a time; stop it first:\n'
+                         'sudo systemctl stop ' + HAND_UNIT)
+    if hand_mode == 'agent':
+        if not HAND_PYTHON.is_file():
+            raise ValueError('missing hand interpreter ' + str(HAND_PYTHON))
+        if not HAND_LAUNCHER.is_file():
+            raise ValueError('missing hand launcher ' + str(HAND_LAUNCHER))
+
+
+def forwarded_argv(args):
+    """The controller entry's own CLI, so its gates and behavior stay authoritative."""
+    argv = ['--permit-controller-start', '--body-control-run-id', args.body_control_run_id,
+            '--thor-address', args.thor_address]
+    if args.initial_observation_wait_s is not None:
+        argv += ['--initial-observation-wait-s', str(args.initial_observation_wait_s)]
+    if args.session is not None:
+        argv += ['--session', args.session]
+    return argv
+
+
+def main(argv=None, *, controller_profile='continuous'):
+    attributes = ('ROOT', 'BINARY', 'DECODER', 'MOTIONS', 'LOCK', 'KEYS', 'native_argv')
+    original = {name: getattr(entry, name) for name in attributes}
+    try:
+        return _main(argv, controller_profile=controller_profile)
+    finally:
+        for name, value in original.items():
+            setattr(entry, name, value)
+
+
+def _main(argv=None, *, controller_profile='continuous'):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--permit-controller-start', action='store_true',
+                        help='accepted for compatibility only: this session entry is itself the '
+                             'explicit start action, so the flag is no longer required; it is '
+                             'still forwarded to the controller entry, whose own gate stays')
+    parser.add_argument('--enable-hands', action='store_true',
+                        help='permit the native body heartbeat to authorize Thor hand commands')
+    parser.add_argument('--body-control-run-id', default=DEFAULT_BODY_CONTROL_RUN_ID,
+                        help='the pinned 32-hex run id shared with the hand agent '
+                             '(default: ' + DEFAULT_BODY_CONTROL_RUN_ID + ')')
+    parser.add_argument('--thor-address', type=ipv4,
+                        help='explicit IPv4 of the Thor host (default: ' + THOR_ADDRESS + ')')
+    parser.add_argument('--hand-controller-id', default=DEFAULT_HAND_CONTROLLER_ID,
+                        help='must equal the Thor --hand-controller-id (default: '
+                             + DEFAULT_HAND_CONTROLLER_ID + ')')
+    parser.add_argument('--hand-mode', choices=('agent', 'none'), default='agent',
+                        help='agent: start the hand agent as this session child (default); '
+                             'none: hands stay external')
+    parser.add_argument('--initial-observation-wait-s', type=int,
+                        help='forwarded to the controller entry (0 = wait indefinitely)')
+    parser.add_argument('--session',
+                        help='legacy bound-session mode; forwarded to the controller entry')
+    parser.add_argument('--no-camera-frames-check', action='store_true',
+                        help='only require the camera port to listen, do not require frames')
+    parser.add_argument('--frames-timeout-s', type=float, default=DEFAULT_CAMERA_FRAMES_TIMEOUT_S)
+    parser.add_argument('--hand-ready-timeout-s', type=float, default=DEFAULT_HAND_READY_TIMEOUT_S)
+    parser.add_argument('--hand-stop-timeout-s', type=float, default=DEFAULT_HAND_STOP_TIMEOUT_S)
+    parser.add_argument('--dry-run', action='store_true',
+                        help='print both argv sets and the checks; start nothing')
+    args = parser.parse_args(argv)
+    thor_address = parse_ipv4(args.thor_address or settings().get('thor_address', THOR_ADDRESS), '--thor-address')
+    args.thor_address = thor_address
+    if controller_profile == 'continuous':
+        from md_wla_controller import configure
+        configure(args.enable_hands, target_entry=entry)
+
+    if args.dry_run:
+        ok, detail = camera_check(frames_timeout_s=args.frames_timeout_s,
+                                  probe_frames=not args.no_camera_frames_check)
+        print('camera check: ' + ('ok - ' if ok else 'FAILED - ') + detail, flush=True)
+        if args.hand_mode == 'agent':
+            print('would start hand agent: ' + shlex.join(
+                hand_agent_argv(args.hand_controller_id, args.body_control_run_id, thor_address)),
+                flush=True)
+        print('would run controller entry: python tools/md_wla_robot_start.py ' +
+              shlex.join(forwarded_argv(args)), flush=True)
+        if ok and controller_profile == 'continuous':
+            return entry.main(forwarded_argv(args) + ['--dry-run'])
+        return 0 if ok else 1
+
+    # The session entry is the operator's explicit start action; the controller
+    # entry still requires its own permit, and this entry always forwards one.
+    # Motion stays gated downstream: the controller writes no motor command until
+    # the operator presses ] on the robot TTY with a current Thor row, and Thor
+    # publishes nothing without its own --permit-body-actuation.
+    try:
+        check_session_preconditions(hand_mode=args.hand_mode, expect_controller=True)
+        ok, detail = camera_check(frames_timeout_s=args.frames_timeout_s,
+                                  probe_frames=not args.no_camera_frames_check)
+        print('camera check: ' + ('ok - ' if ok else 'FAILED - ') + detail, flush=True)
+        if not ok:
+            return 1
+        hooks = None
+        if args.hand_mode == 'agent':
+            hooks = SessionHooks(
+                argv=hand_agent_argv(args.hand_controller_id, args.body_control_run_id, thor_address),
+                ready_timeout_s=args.hand_ready_timeout_s,
+                stop_timeout_s=args.hand_stop_timeout_s)
+            print('hand agent argv: ' + shlex.join(hooks.argv), flush=True)
+        code = entry.main(forwarded_argv(args), hooks=hooks)
+        return code
+    except ValueError as error:
+        print('session refused: ' + str(error), file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

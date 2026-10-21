@@ -14,7 +14,7 @@ import sys
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "sync_deployment.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "src" / "md_wla_deploy_kit" / "sync_deployment.py"
 spec = importlib.util.spec_from_file_location("sync_deployment", SCRIPT)
 sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
@@ -40,15 +40,28 @@ def run_remote(root, files, check=False, replace=False, receipt=None):
 
 
 def test_file_sets_are_legacy_free_and_present():
-    names = list(sync.THOR_FILES) + list(sync.ROBOT_FILES) + list(sync.ASSETS["thor"]) + list(sync.ASSETS["robot"])
-    assert len(names) == len(set(names))
+    for names in (sync.THOR_FILES, sync.ROBOT_FILES, sync.ASSETS["thor"], sync.ASSETS["robot"]):
+        assert len(names) == len(set(names))
+    names = set(sync.THOR_FILES) | set(sync.ROBOT_FILES)
     assert not [name for name in names if "job61877" in name]
     for host in ("thor", "robot"):
         for path in sync.local_files(host).values():
             assert path.is_file(), path
-    # The two host entry sets stay disjoint: the robot never needs model tooling.
+    # The robot never needs model tooling; the only overlap is a stdlib-only module
+    # both hosts import, named explicitly so an accident still fails this test.
     assert "md_wla_robot_start.py" not in sync.THOR_FILES
-    assert not set(sync.ROBOT_FILES) & set(sync.THOR_FILES)
+    assert set(sync.ROBOT_FILES) & set(sync.THOR_FILES) == set(sync.SHARED_FILES)
+
+
+def test_thor_live_wrapper_keeps_the_explicit_consent_flags():
+    """The short entry may not lose the safety-relevant parts of the long one."""
+    assert "md_wla_thor_live.sh" in sync.THOR_FILES
+    text = (sync.LOCAL_DIR / "md_wla_thor_live.sh").read_text()
+    for fixed in ("--accept-host-observed-diagnostic", "--permit-body-actuation",
+                  "--permit-hand-actuation", "--hand-controller-id pico-revo2-policy-r1",
+                  "releases/md_wla-revo2-job65887-step2200/bundle",
+                  "tools/run_entry.py md_wla_thor_start.py"):
+        assert fixed in text, fixed
 
 
 def test_writes_once_then_reports_match(tmp_path):

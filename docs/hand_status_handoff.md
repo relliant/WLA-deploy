@@ -16,6 +16,17 @@
 
 这是已经确认的双手服务状态。后续日常使用按本文操作，不需要重新确认左右手对应关系或重新拟合手部坐标映射。
 
+### 2026-10-16 更换 USB hub 后的复核
+
+当天现场更换了承载两只手的 USB hub 并重启机器人。重启后 `by-path` 名字回到 `2.3.1` / `2.3.3`（与上表一致），但名字只跟 hub 端口走、不跟手走，所以左右对应是**用只读探测重新确认**的，不是照旧文档沿用：对每个 `by-path` 端口分别以 `slave_id` 126/127 读设备信息，结果是
+
+- `platform-3610000.xhci-usb-0:2.3.1:1.0-port0`（`ttyUSB0`）+ slave 126 → `BCXTL1357J2500013`，`sku_type=MediumLeft`，`Revo2Touch`，固件 `1.0.16.U`；该端口上 127 超时。
+- `platform-3610000.xhci-usb-0:2.3.3:1.0-port0`（`ttyUSB1`）+ slave 127 → `BCXTR1357J2500010`，`sku_type=MediumRight`，`Revo2Touch`，固件 `1.0.22.U`；该端口上 126 超时。
+
+两只手都在自己那一侧读出设备信息，因此映射保持“左手 2.3.1 / 右手 2.3.3”，启动器里的 `--left-port`/`--right-port` 与 `--*-adapter-id-path` 也已同步到这两个值（2026-10-16 之前那段时间启动器钉的是 `2.3.4`/`2.3.2`，在本次重启后这两个路径已不存在）。两根适配器都是 `1a86:7523`，其中 2.3.1 那根带 USB 序列号（`usb-1a86_USB_Serial-if00-port0`），2.3.3 那根没有，`by-id` 下只能看到前者。探测只读：只开串口读设备信息，不发动作、不写归一化模式。
+
+以后只要动了插接位置（换 hub、换口、换线），先按这个方法重测一次再改启动器，不要凭 `by-path` 名字推断左右。
+
 ## 双手连接和数值含义
 
 两只手都是 **Revo2Touch，每只手 6 个独立控制通道**。
@@ -103,10 +114,10 @@ sudo systemctl restart revo2-physical-agent.service
 - 触觉数据：机器人配置的发布端口为 `5562`，远端连接 `tcp://192.168.103.74:5562`。
 - 电机反馈格式为 `revo2.feedback.v3`，左右手分别在 `hands.left`、`hands.right` 中。反馈是单帧 MessagePack 消息，订阅时使用空主题。
 
-下面的例子在机器人上执行，只订阅反馈，不打开串口、不发送动作。使用服务已有的 Python 环境，无需另装依赖。最多等待 5 秒，打印 5 条双手反馈后退出。
+下面的例子在机器人上执行，只订阅反馈，不打开串口、不发送动作。用任一手部 venv 的解释器即可（例如 WLA 链的 `/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python`），它已带 `msgpack` 与 `pyzmq`。最多等待 5 秒，打印 5 条双手反馈后退出。
 
 ```bash
-/home/unitree/venvs/revo2-hand-receipt-1178e55-20261010/bin/python -I -B - <<'PY'
+/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python -I -B - <<'PY'
 import json
 import time
 import msgpack
@@ -188,17 +199,27 @@ PY
 
 ## 配置、记录和常见日志
 
-机器人上的启动器是：
+机器人上的启动器在**两处**，分属两套互不相干的链（2026-10-15 分层后的现状）：
 
-```text
-/home/unitree/lsy/md_wla_deploy/revo2_physical_agent_launcher.py
-```
+| 链 | 启动器 | code checkout | venv | 运行目录 |
+| --- | --- | --- | --- | --- |
+| 手套遥操（AGX 驱动） | `/home/unitree/lsy/md_wla_deploy/revo2_physical_agent_launcher.py`（旧路径，由 AGX 的 field profile 钉住 `--command-source glove`） | `/home/unitree/revo2-sonic-integration` | `/home/unitree/venvs/revo2-hand-bbde633377f4-20261013` | `/home/unitree/revo2-runs/` |
+| WLA 模型驱动（policy） | `/home/unitree/lsy/md_wla_deploy/tools/revo2_physical_agent_launcher.py`（随仓库同步，由 `revo2-physical-agent.service` 调用） | `/home/unitree/lsy/md_wla_deploy/runtime/hand/revo2-sonic-integration` | `/home/unitree/lsy/md_wla_deploy/runtime/hand/venv` | `/home/unitree/lsy/md_wla_deploy/runtime/hand/runs/` |
 
-USB 路径、手序列号、命令入口和反馈端口都在该文件中。项目中的对应文件是 `scripts/revo2_physical_agent_launcher.py`，两处的新 USB 路径已同步。修改启动器后重启服务即可；只有修改 systemd 服务定义时，才需要先执行 `sudo systemctl daemon-reload`。
+两套都是同一个提交 `bbde633377f4c2e1771595d34867392e449b7470`，`EXPECTED_COMMIT` 必须与该目录的
+`git rev-parse HEAD` 一致且工作区干净，否则启动器拒绝启动（日志 `physical agent checkout HEAD mismatch`）。
+**同一时刻只能有一套持有那两个串口**，否则会出现 `Failed to open Modbus: I/O error` 与超时。
+WLA 那条链的完整启动顺序、run id 握手与工作空间布局见 [Revo2 手部命令链](md_wla_revo2_hand_control.md)。
 
-服务定义位于 `/etc/systemd/system/revo2-physical-agent.service`。双手程序源码是 `/home/unitree/revo2-sonic-integration`，启动器固定使用版本 `1178e55b475414e6bcb8b1f53f7f551af41ad9ed`，并检查该目录没有本地改动。日常调整连接参数修改启动器即可。
+`revo2-physical-agent.service` 里 policy 模式的 `ExecStart` 用手部 venv 的解释器运行
+`tools/revo2_physical_agent_launcher.py`（要读控制器心跳，需要 zmq+msgpack），并在启动时把从
+`sonic.body_control_status.v1` 读到的 `run_id` 作为代理的 `--run-id`；因此顺序是控制器先起、代理后起，
+控制器每重启一次要重启一次代理（打上 2026-10-15 补丁后可用固定 run id 消除这一步）。USB 路径、手序列号、
+命令入口与反馈端口都在启动器文件里；改完重启服务即可，只有改 systemd 定义才需要 `sudo systemctl daemon-reload`。
 
-每次启动的手部运行文件位于 `/home/unitree/revo2-runs/physical-service-<启动时间>/`；触觉文件在对应的 `tactile/` 子目录。准确目录以本次启动日志中的 `run_id` 和 `tactile_wal_path` 为准。新采集的检查日志和结果报告放到项目的 `experiments/` 下。
+每次启动的手部运行文件位于对应链的运行根下（`physical-service-<启动时间>/`，触觉文件在 `tactile/` 子目录）；
+准确目录以启动日志里的 `run_id` 与 `tactile_wal_path` 为准。WLA 链的证据写在 Thor 的 `experiments/` 下，
+可随时整目录删除。
 
 几条已解释清楚的日志：
 

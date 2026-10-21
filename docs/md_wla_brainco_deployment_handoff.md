@@ -23,8 +23,8 @@
 
 - Job 61877 配置快照（`../../experiments/job61877_inspection_20261009/inspection.json`）：采集时间为 2026-10-09 12:27 UTC+8。
 - 部署静态检查报告（`../../experiments/job61877_brainco_deployment_audit_20261009/report.md`）：现有代码、配置、已知限制的详细证据。
-- [checkpoint evaluation runbook](../docs_legacy/checkpoint_evaluation_runbook.md)。
-- [G1 rollout setup](../docs_legacy/g1_rollout_setup.md)。
+- checkpoint evaluation runbook（原路径 `../docs_legacy/checkpoint_evaluation_runbook.md`，该目录已删除）。
+- G1 rollout setup（原路径 `../docs_legacy/g1_rollout_setup.md`，该目录已删除）。
 
 上述 runbook 的旧 Aloha/G1 示例不是 BrainCo 的通用模型配置；只复用其来源核验、输入一致性、录制控制与评估纪律。不要把 SONIC66、夹爪 aperture 或旧量化归一化参数移植到 BrainCo。
 

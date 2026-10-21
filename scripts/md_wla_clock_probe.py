@@ -277,20 +277,37 @@ def bind_evidence(fields, evidence_bytes):
     return dict(fields, evidence_sha256=sha256(evidence_bytes))
 
 
-def ssh_command():
+def validate_robot_target(robot):
+    """One explicit user@host SSH target: never a bare host, empty part or list."""
+    if not isinstance(robot, str) or robot.count('@') != 1 or any(c.isspace() for c in robot):
+        raise ProbeError('clock probe robot must be an explicit user@host SSH target')
+    user, host = robot.split('@')
+    if not user or not host:
+        raise ProbeError('clock probe robot must be an explicit user@host SSH target')
+    return robot
+
+
+def ssh_command_robot(args):
+    """The SSH target this probe must use, so the measured path matches the data path."""
+    return validate_robot_target(getattr(args, 'robot', None) or ROBOT)
+
+
+def ssh_command(robot=ROBOT):
+    validate_robot_target(robot)
     return ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
             '-o', 'ConnectTimeout=5', '-o', 'ConnectionAttempts=1',
             '-o', 'ServerAliveInterval=3', '-o', 'ServerAliveCountMax=2',
             '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
             '-o', 'ClearAllForwardings=yes', '-o', 'PermitLocalCommand=no',
-            ROBOT, 'python3 -u -c '+shlex.quote(REMOTE_READER)]
+            robot, 'python3 -u -c '+shlex.quote(REMOTE_READER)]
 
 
 class SSHClockReader:
     """One owned SSH child, bounded nonblocking pipe I/O and raw byte journal."""
-    def __init__(self, journal, stderr, deadline_ns, now_ns=time.monotonic_ns):
+    def __init__(self, journal, stderr, deadline_ns, now_ns=time.monotonic_ns, robot=ROBOT):
         self.journal, self.deadline_ns, self.now_ns = journal, deadline_ns, now_ns
-        self.child = subprocess.Popen(ssh_command(), stdin=subprocess.PIPE,
+        self.robot = robot
+        self.child = subprocess.Popen(ssh_command(self.robot), stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=stderr, bufsize=0)
         os.set_blocking(self.child.stdin.fileno(), False)
         os.set_blocking(self.child.stdout.fileno(), False)
@@ -384,7 +401,8 @@ def collect(args, output, evidence):
     samples = []
     evidence['samples'] = []
     with (output/'raw_probe.jsonl').open('x') as journal, (output/'ssh.stderr').open('xb') as stderr:
-        reader = SSHClockReader(journal, stderr, deadline)
+        reader = SSHClockReader(journal, stderr, deadline,
+                                robot=ssh_command_robot(args))
         try:
             ready, _ = reader.receive(min(deadline, time.monotonic_ns()+8*SECOND_NS))
             if set(ready) != {'schema', 'robot_boot_id', 'monotonic_resolution_ns', 'realtime_resolution_ns'}:
@@ -421,7 +439,7 @@ def run(args):
     if 'experiments' not in output.parts:
         raise ProbeError('output must be under experiments')
     output.mkdir(parents=True, exist_ok=False)
-    evidence = dict(schema='md_wla.clock_probe.evidence.v1', robot=ROBOT,
+    evidence = dict(schema='md_wla.clock_probe.evidence.v1', robot=getattr(args, 'robot', ROBOT),
                     source_sha256=sha256(Path(__file__).read_bytes()),
                     remote_reader_sha256=sha256(REMOTE_READER.encode()),
                     configuration={key: str(value) if isinstance(value, Path) else value
@@ -483,6 +501,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--expected-thor-boot-id', required=True)
+    parser.add_argument('--robot', default=ROBOT,
+                        help='user@host SSH target of the robot clock reader (default: ' + ROBOT +
+                             '; keep it on the same path the data uses)')
     parser.add_argument('--samples', type=int, default=32)
     parser.add_argument('--interval-s', type=float, default=0.25)
     parser.add_argument('--probe-timeout-s', type=float, default=2.0)

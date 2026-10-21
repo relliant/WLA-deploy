@@ -13,7 +13,7 @@ import zipfile
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "recover_dependency_wheels.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "src" / "md_wla_deploy_kit" / "recover_dependency_wheels.py"
 spec = importlib.util.spec_from_file_location("recover_dependency_wheels", SCRIPT)
 recovery = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(recovery)

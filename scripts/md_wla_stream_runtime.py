@@ -3,7 +3,9 @@
 
 The reusable InferencePump owns the session and sender on ONE thread; only input
 encoding and HTTP run in its worker. The CLI offers recorded-smoke and live-shadow
-with MemorySink ONLY. It cannot open robot command sockets or start controllers.
+with MemorySink ONLY, for either supported contract; live-shadow stages the same
+measured rows and encodes the layout the selected contract consumes. It cannot open
+robot command sockets or start controllers.
 A hardware launcher must separately supply an owned, qualified sink and a measured
 Thor->robot clock map; this module does not assert that such a launcher exists.
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from collections import deque
 import hashlib
 import json
 from pathlib import Path
@@ -20,7 +23,9 @@ import time
 import uuid
 import sys
 
-# Keep sibling tools importable under the documented -I -B entry.
+import numpy as np
+
+# Keep sibling tools importable when a caller runs this file by path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from md_wla_plan_bridge import (
     MODEL_URL, BridgeError, PlanSession, SECOND_NS, http_call, integer,
@@ -28,6 +33,22 @@ from md_wla_plan_bridge import (
 )
 from wla_model_selection import ModelSelection, load_selection
 from md_wla_live_control import BodyPlanStream, ClockMapping, MemorySink, PACKET_LEASE_NS, load_clock
+
+
+def history_not_ready_types(selection, sensor_history_not_ready=None):
+    """Every HistoryNotReady class this process can actually see raised.
+
+    The installed measured-state sensors raise the brainco module's class, while
+    the selected contract declares its own for its own helpers. Tolerating a
+    temporarily stale observation must catch both: for the Revo2 contract they are
+    different classes, and catching only the contract's aborts a run the code
+    meant to keep waiting.
+    """
+    if sensor_history_not_ready is None:
+        from md_wla.deploy.brainco.observation import HistoryNotReady as sensor_history_not_ready
+    contract_history = selection.observation_module().HistoryNotReady
+    return ((sensor_history_not_ready,) if contract_history is sensor_history_not_ready
+            else (sensor_history_not_ready, contract_history))
 
 
 class InferencePump:
@@ -42,13 +63,15 @@ class InferencePump:
     """
     def __init__(self, session_id, mapping, sink, *, selection: ModelSelection, robot_boot_id,
                  infer=lambda request: http_call('/infer', request), executor=None,
-                 warmup_responses=0):
+                 warmup_responses=0, continuous=False):
+        self.continuous = continuous
         if type(warmup_responses) is not int or not 0 <= warmup_responses <= 4:
             raise BridgeError('warmup responses must be an integer between 0 and 4')
         self.warmup_responses = warmup_responses
         self.selection = selection
-        self.session = PlanSession(session_id, selection=selection)
-        self.stream = BodyPlanStream(self.session, mapping, sink, robot_boot_id=robot_boot_id)
+        self.session = PlanSession(session_id, selection=selection, continuous=continuous)
+        self.stream = BodyPlanStream(self.session, mapping, sink, robot_boot_id=robot_boot_id,
+                                     continuous=continuous)
         self.infer = infer
         self.executor = executor or ThreadPoolExecutor(max_workers=1, thread_name_prefix='md_wla-http')
         self.owns_executor = executor is None
@@ -59,8 +82,13 @@ class InferencePump:
         self.last_now_ns = -1
         self.requests = []
         self.responses = []
+        self.late_responses = 0
+        self.overdue_logged = False
         self.ticks = []
         self.events = []
+        if continuous:
+            self.requests, self.responses = deque(maxlen=8), deque(maxlen=8)
+            self.ticks, self.events = deque(maxlen=256), deque(maxlen=256)
         self.reason = None
 
     def request_next(self, prepare):
@@ -84,18 +112,54 @@ class InferencePump:
                 raise BridgeError('runtime clock moved backwards')
             self.last_now_ns = now
             self.stream.clock.require(now, self.stream.robot_boot_id)
-            if self.started:
+            if self.started and not self.continuous:
                 active = self.session.active_plan
                 if active is None or now >= active.binding.anchor_ns + 3 * SECOND_NS:
                     raise BridgeError('active plan expired before replacement; session cannot resume')
                 if now - self.stream.last_sent_ns >= PACKET_LEASE_NS - self.stream.clock.uncertainty_ns:
                     raise BridgeError('sender output gap exhausted native packet lease')
             if self.session.pending is not None and now >= self.session.pending.anchor_ns + SECOND_NS:
-                raise BridgeError('pending inference exceeded original plan deadline')
+                # The response missed its own one-second plan window: its rows can no
+                # longer be sent, but the receiver holds the previous plan's final row
+                # (kRowHoldSlack) inside a three-second expiry, so this is dropped
+                # instead of ending a run that is still being fed.
+                if self.future is not None and self.future.done():
+                    try:
+                        late = self.future.result()
+                    except Exception:
+                        if not self.continuous:
+                            raise
+                        late = {}
+                    self.future = None
+                    self.phase = None
+                    self.session.pending = None
+                    self.overdue_logged = False
+                    self.late_responses += 1
+                    self.events.append(dict(event='late_response_discarded', now_ns=now,
+                                            plan_id=late.get('plan_id'),
+                                            anchor_ns=late.get('anchor_ns'),
+                                            valid_until_ns=late.get('valid_until_ns')))
+                elif not self.overdue_logged:
+                    # The worker still owns the HTTP call. Keep emitting the current
+                    # plan's final row meanwhile; a second request is never queued.
+                    self.overdue_logged = True
+                    self.events.append(dict(event='response_overdue_in_flight', now_ns=now,
+                                            anchor_ns=self.session.pending.anchor_ns))
             if self.future is not None and self.future.done():
-                result = self.future.result()
+                try:
+                    result = self.future.result()
+                except Exception as error:
+                    if not self.continuous or self.phase != 'infer':
+                        raise
+                    self.events.append(dict(event='inference_unavailable', error=str(error), now_ns=now))
+                    self.future = self.phase = self.session.pending = None
+                    return None
                 self.future = None
                 if self.phase == 'prepare':
+                    if self.continuous and now >= result['anchor_ns'] + SECOND_NS:
+                        self.phase = None
+                        self.events.append(dict(event='late_preparation_discarded', now_ns=now))
+                        return None
                     # Preparation owns its returned object; no caller mutates it
                     # afterwards. Only this loop reserves or advances the session.
                     self.session.begin(result, now_ns=now)
@@ -105,11 +169,22 @@ class InferencePump:
                     self.future = self.executor.submit(self.infer, result)
                     self.phase = 'infer'
                 else:
-                    self.responses.append(result)
-                    self.session.accept(result, now_ns=now)
-                    self.events.append(dict(event='response', now_ns=now,
-                                            plan_id=result['plan_id'], anchor_ns=result['anchor_ns']))
-                    self.phase = None
+                    if now >= result['valid_until_ns']:
+                        # Same case as above, discovered only when the call returned.
+                        self.late_responses += 1
+                        self.phase = None
+                        self.session.pending = None
+                        self.events.append(dict(event='late_response_discarded', now_ns=now,
+                                                plan_id=result.get('plan_id'),
+                                                anchor_ns=result.get('anchor_ns'),
+                                                valid_until_ns=result.get('valid_until_ns')))
+                    else:
+                        self.responses.append(result)
+                        self.session.accept(result, now_ns=now)
+                        self.overdue_logged = False
+                        self.events.append(dict(event='response', now_ns=now,
+                                                plan_id=result['plan_id'], anchor_ns=result['anchor_ns']))
+                        self.phase = None
                     if not self.started and len(self.responses) <= self.warmup_responses:
                         # Warm only with current observations and valid responses.
                         # Never send these rows, rebase their anchors or renew them.
@@ -130,12 +205,12 @@ class InferencePump:
             self.stop(str(error), now_ns=now_ns)
             raise
 
-    def stop(self, reason, *, now_ns=time.monotonic_ns):
+    def stop(self, reason, *, now_ns=time.monotonic_ns, explicit=False, close_sink=True):
         if self.closed:
             return
         self.closed, self.reason = True, str(reason)
         # Revoke output and attempt STOP BEFORE waiting on HTTP or writing files.
-        self.stream.stop(reason, now_ns=now_ns)
+        self.stream.stop(reason, now_ns=now_ns, explicit=explicit, close_sink=close_sink)
         if self.future is not None:
             self.future.cancel()
         if self.owns_executor:
@@ -161,14 +236,18 @@ class RecordedSource:
 
 
 class ShadowSource:
-    """Reuse installed training-history and measured-state helpers, SUB only."""
-    def __init__(self, path, *, selection: ModelSelection, observation_binding=None, clock=None):
+    """Reuse installed training-history and measured-state helpers, SUB only.
+
+    Both supported contracts read the same robot wires. The hand values are the
+    confirmed SDK-normalized identity for either one; they differ only in the
+    measured-state layout, so the Revo2 path stages the same measured rows and
+    converts the twelve hand slots into its own raw_state41 before encoding.
+    """
+    def __init__(self, path, *, selection: ModelSelection, observation_binding=None, clock=None,
+                 hand_command_session=None, observation_lease_ms=None, hand_state_hold_ms=None):
         self.selection = selection
-        if selection.contract.hand_mapping_module is None:
-            raise BridgeError(
-                'live shadow is implemented for the brainco hand contract only: the '
-                f'{selection.contract.name} contract needs a raw_state{selection.contract.state_width} '
-                'assembly from Revo2 SDK feedback and its own site semantics, which are not implemented yet')
+        self.contract = selection.contract
+        self.calibrated_hand_mapping = selection.contract.hand_mapping_module is not None
         from md_wla.deploy.brainco.site import validate_site_profile
         from md_wla.deploy.brainco.hand_mapping import HandMapping
         from md_wla.deploy.brainco.live import LiveSensors
@@ -187,6 +266,10 @@ class ShadowSource:
             from md_wla_brainco_confirmed_mapping import ConfirmedIdentityMapping
             mapping = ConfirmedIdentityMapping(calibration)
             self.hand_mapping_status = mapping.status
+        elif not self.calibrated_hand_mapping:
+            raise BridgeError(
+                f'the {self.contract.name} contract has no calibrated hand mapping: it requires the '
+                'user-confirmed SDK-normalized identity mapping, not a BrainCo joint calibration')
         else:
             mapping = HandMapping.from_manifest(calibration)
             if not mapping.physical_ready:
@@ -196,7 +279,10 @@ class ShadowSource:
             if clock is None:
                 raise BridgeError('r3 observations require a measured clock map')
             from md_wla_observations import make_r3_sensors
-            self.sensors = make_r3_sensors(self.profile, mapping, observation_binding, clock)
+            self.sensors = make_r3_sensors(self.profile, mapping, observation_binding, clock,
+                                           hand_command_session=hand_command_session,
+                                           observation_lease_ms=observation_lease_ms,
+                                           hand_state_hold_ms=hand_state_hold_ms)
         else:
             self.sensors = LiveSensors(self.profile, mapping)
         self.sensors.start()
@@ -209,12 +295,20 @@ class ShadowSource:
         # below snapshots subscriber-owned state on the loop thread instead.
         raise RuntimeError('use frozen_prepare for live observations')
 
+    def measured_state(self, states):
+        """Return the measured rows in the selected contract's own layout."""
+        if self.calibrated_hand_mapping:
+            return states
+        from md_wla_revo2_live import states_from_staged_layout
+        return states_from_staged_layout(np.asarray(states, dtype=np.float32))
+
     def frozen_prepare(self, now):
         from md_wla.deploy.brainco.wire import encode_frames
         history_identity = self.selection.observation_module().history_identity
         frames, states, times = self.sensors.snapshot(now)
+        states = self.measured_state(states)
         description = self.profile['description']
-        contract = self.selection.contract
+        contract = self.contract
         def encode(session_id, seq):
             return dict(schema=contract.request_schema, bundle_id=self.selection.bundle_id,
                         session_id=session_id, request_id=uuid.uuid4().hex,
@@ -270,7 +364,9 @@ def run_capture(args, *, selection: ModelSelection | None = None):
                           measured_robot_clock_mapping=True, observation_binding=binding,
                           sensor_capture_time_verified=False)
         source = (RecordedSource(args.request, selection=selection) if args.mode == 'recorded-smoke'
-                  else ShadowSource(args.site, selection=selection, observation_binding=binding, clock=mapping))
+                  else ShadowSource(args.site, selection=selection, observation_binding=binding, clock=mapping,
+                                    observation_lease_ms=getattr(args, 'observation_lease_ms', None),
+                                    hand_state_hold_ms=getattr(args, 'hand_state_hold_ms', None)))
         if isinstance(source, RecordedSource):
             report['original_recorded_anchor_ns'] = source.base['anchor_ns']
         else:
@@ -297,10 +393,9 @@ def run_capture(args, *, selection: ModelSelection | None = None):
             now = time.monotonic_ns()
             if pump.future is None and (not pump.requests or now >= pump.requests[-1]['anchor_ns'] + 400_000_000):
                 if isinstance(source, ShadowSource):
-                    HistoryNotReady = source.selection.observation_module().HistoryNotReady
                     try:
                         prepare = source.frozen_prepare(now)
-                    except HistoryNotReady:
+                    except history_not_ready_types(selection):
                         if pump.started:
                             raise
                         interrupted.wait(0.002)
@@ -326,7 +421,8 @@ def run_capture(args, *, selection: ModelSelection | None = None):
             pump.stop(report.get('error', 'capture ended'))
             report.update(stop_reason=pump.reason, stop_error=pump.stream.stop_error,
                           captured_ticks=len(pump.ticks), requests_submitted=len(pump.requests),
-                          responses_received=len(pump.responses))
+                          responses_received=len(pump.responses),
+                          responses_discarded_late=pump.late_responses)
         if source:
             try:
                 source.close()

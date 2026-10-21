@@ -32,3 +32,9 @@ config/*.private.*
 .env
 # Promoted runtime assets referenced by scripts (immutable payloads, not run evidence).
 assets/
+# Physical G1 migration payloads are archived locally, not committed as source.
+/deploy/g1/components/
+/deploy/g1/source/
+/deploy/g1/evidence/
+/deploy/g1/tools/
+/deploy/g1/thor-tools/

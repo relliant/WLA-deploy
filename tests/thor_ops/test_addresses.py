@@ -1,0 +1,192 @@
+"""The data path's addresses are configuration; its refusal of names is not.
+
+The Thor<->robot data path used to be pinned to two WiFi addresses inside six
+files plus one native compile-time check. A wired link therefore needed a code
+change. These tests pin the two halves of the fix: every entry takes an explicit
+address, and every entry still refuses a hostname, wildcard or malformed literal —
+that refusal is the property worth keeping, not the two addresses themselves.
+"""
+import argparse
+import importlib.util
+from pathlib import Path
+import sys
+import types
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+addresses = load("md_wla_addresses")
+
+
+def test_explicit_ipv4_is_accepted_and_canonical():
+    for good in ("192.168.103.74", "10.42.0.2", "127.0.0.1", "172.16.9.201"):
+        assert addresses.parse_ipv4(good) == good
+    assert addresses.with_port("10.42.0.2", 5556) == "tcp://10.42.0.2:5556"
+    assert addresses.endpoint("tcp://10.42.0.2:5556") == ("10.42.0.2", 5556)
+
+
+def test_names_wildcards_and_shortcuts_are_refused():
+    for bad in ("robot", "robot.local", "192.168.103", "192.168.103.74.1", "0.0.0.0",
+                "255.255.255.255", "192.168.103.256", "192.168.103.074", " 10.0.0.1",
+                "10.0.0.1 ", ""):
+        with pytest.raises(ValueError):
+            addresses.parse_ipv4(bad)
+    for bad in ("10.42.0.1:5556", "udp://10.42.0.1:5556", "tcp://robot:5556",
+                "tcp://10.42.0.1", "tcp://10.42.0.1:0", "tcp://10.42.0.1:65536",
+                "tcp://10.42.0.1:05556"):
+        with pytest.raises(ValueError):
+            addresses.endpoint(bad, "wire")
+    with pytest.raises(argparse.ArgumentTypeError):
+        addresses.ipv4("robot.local")
+
+
+def test_every_wire_port_is_named_once():
+    assert addresses.RESERVED_PORTS == (addresses.CAMERA_PORT, addresses.HAND_FEEDBACK_PORT,
+                                        addresses.MODEL_PORT)
+    assert set(addresses.WIRE_PORTS) == {5555, 5556, 5557, 5560, 5561, 18077}
+
+
+def test_robot_body_controller_takes_the_thor_address_and_defaults_to_today():
+    robot_start = load("md_wla_robot_start")
+    out = Path("/home/unitree/lsy/md_wla_deploy/experiments/probe")
+    default = robot_start.native_argv(None, out)
+    assert default[default.index("--zmq-host") + 1] == "192.168.103.188"
+    assert default[default.index("--zmq-port") + 1] == "5556"
+    assert default[default.index("--zmq-out-port") + 1] == "5557"
+    wired = robot_start.native_argv(None, out, None, None, "10.42.0.2")
+    assert wired[wired.index("--zmq-host") + 1] == "10.42.0.2"
+    with pytest.raises(ValueError):
+        robot_start.native_argv(None, out, None, None, "thor.local")
+
+
+def test_hand_agent_follows_the_same_thor_address():
+    launcher = load("revo2_physical_agent_launcher")
+    assert launcher.policy_command_endpoint() == "tcp://192.168.103.188:5560"
+    assert launcher.policy_command_endpoint("10.42.0.2") == "tcp://10.42.0.2:5560"
+    argv = launcher.build_argv("policy", controller_id="cid", body_control_run_id="a" * 32,
+                              command_endpoint=launcher.policy_command_endpoint("10.42.0.2"))
+    assert argv[argv.index("--command-endpoint") + 1] == "tcp://10.42.0.2:5560"
+    with pytest.raises(ValueError):
+        launcher.policy_command_endpoint("thor.local")
+
+
+def test_thor_reads_the_robot_at_the_configured_address():
+    thor_start = load("md_wla_thor_start")
+    assert thor_start.sources("10.42.0.2") == {
+        "camera": ("tcp://10.42.0.2:5555", b""),
+        "body": ("tcp://10.42.0.2:5557", b"g1_debug"),
+        "hands": ("tcp://10.42.0.2:5561", b""),
+    }
+    assert thor_start.SOURCES == thor_start.sources(thor_start.ROBOT_ADDRESS)
+    profile = thor_start.site_profile(
+        "instruction", Path("/tmp/mapping.json"),
+        {"body_joint_names": ["j"] * 29}, type("C", (), {"offset_ns": 0, "uncertainty_ns": 0})(),
+        "evidence", selection=type("S", (), {"bundle_path": Path("/tmp/bundle")}) (),
+        robot_address="10.42.0.2")
+    assert profile["observations"]["camera_endpoint"] == "tcp://10.42.0.2:5555"
+    assert profile["observations"]["body_endpoint"] == "tcp://10.42.0.2:5557"
+    assert profile["observations"]["feedback_endpoint"] == "tcp://10.42.0.2:5561"
+
+
+def test_clock_probe_follows_the_same_path_as_the_data():
+    probe = load("md_wla_clock_probe")
+    assert probe.ssh_command_robot(argparse.Namespace(robot="unitree@10.42.0.2")) == "unitree@10.42.0.2"
+    assert probe.ssh_command_robot(argparse.Namespace(robot=None)) == probe.ROBOT
+    assert probe.ssh_command("unitree@10.42.0.2")[-2] == "unitree@10.42.0.2"
+    # An empty flag means "use the default"; a bare or truncated target never does.
+    assert probe.ssh_command_robot(argparse.Namespace(robot="")) == probe.ROBOT
+    for bad in ("10.42.0.2", "unitree@", "unitree@10.42.0.2 extra"):
+        with pytest.raises(Exception):
+            probe.ssh_command_robot(argparse.Namespace(robot=bad))
+
+
+def test_the_entry_registers_and_resolves_its_address_flags(monkeypatch):
+    """A flag that parses is not the same as a flag that is wired: call the entry.
+
+    One refactor of this entry silently dropped the flag registration while the
+    code that reads the values stayed, which only fails on real hardware. So drive
+    the entry's own main() with a stubbed run instead of checking the module text.
+    """
+    thor_start = load("md_wla_thor_start")
+    captured = {}
+    monkeypatch.setattr(thor_start, "run", lambda args, **kw: captured.update(vars(args)) or 0)
+    base = ["--bundle", "releases/x/bundle", "--instruction", "i",
+            "--accept-host-observed-diagnostic"]
+    assert thor_start.main(base) == 0
+    assert captured["robot_address"] is None and captured["thor_address"] is None
+    assert captured["robot_ssh"] is None
+    assert thor_start.main(base + ["--robot-address", "10.42.0.2", "--thor-address", "10.42.0.1",
+                                   "--robot-ssh", "unitree@10.42.0.2"]) == 0
+    assert captured["robot_address"] == "10.42.0.2"
+    assert captured["thor_address"] == "10.42.0.1"
+    assert captured["robot_ssh"] == "unitree@10.42.0.2"
+    with pytest.raises(SystemExit):
+        thor_start.main(base + ["--robot-address", "thor.local"])
+
+
+def test_the_robot_entry_registers_its_thor_address_flag(monkeypatch, tmp_path, capsys):
+    robot_start = load("md_wla_robot_start")
+    monkeypatch.setattr(robot_start, "ROOT", tmp_path)
+    # The startup lock lives beside the tool, so point it into the test directory
+    # too; the entry itself is unchanged and still creates it on demand.
+    monkeypatch.setattr(robot_start, "LOCK", tmp_path / "service" / "startup.lock")
+    monkeypatch.setattr(robot_start, "controller_processes", lambda: [])
+    monkeypatch.setattr(robot_start, "require_free_endpoint", lambda: None)
+    monkeypatch.setattr(robot_start, "verify_assets", lambda: {})
+    assert robot_start.main(["--dry-run", "--thor-address", "10.42.0.2"]) == 0
+    assert "--zmq-host 10.42.0.2" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        robot_start.main(["--dry-run", "--thor-address", "robot.local"])
+
+
+def test_the_hand_command_bind_follows_this_runs_thor_address():
+    """Both wires must sit on one address unless the operator says otherwise."""
+    thor_start = load("md_wla_thor_start")
+
+    def args(hand_command_endpoint=None, thor_address=None):
+        return types.SimpleNamespace(hand_command_endpoint=hand_command_endpoint,
+                                     thor_address=thor_address)
+
+    assert thor_start.resolve_hand_command_endpoint(args()) == "tcp://192.168.103.188:5560"
+    assert thor_start.resolve_hand_command_endpoint(args(thor_address="192.168.123.222")) == \
+        "tcp://192.168.123.222:5560"
+    assert thor_start.resolve_hand_command_endpoint(
+        args(hand_command_endpoint="tcp://10.9.9.9:5599", thor_address="192.168.123.222")) == \
+        "tcp://10.9.9.9:5599"
+    # The parsed default must stay empty, otherwise the resolution above never runs.
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--hand-command-endpoint", default=None)
+    assert parser.parse_args([]).hand_command_endpoint is None
+
+
+def test_thor_site_moves_all_wires_and_explicit_flags_override(monkeypatch, tmp_path):
+    import json
+    import md_wla_site
+    thor_start = load("md_wla_thor_start")
+    monkeypatch.setattr(md_wla_site, "ROOT", tmp_path)
+    (tmp_path / "deploy").mkdir()
+    config = tmp_path / "deploy/site.json"
+    config.write_text(json.dumps({"robot_address": "192.168.123.164", "thor_address": "192.168.123.222"}))
+    args = types.SimpleNamespace(robot_address=None, thor_address=None, hand_command_endpoint=None)
+    thor_start.resolve_data_addresses(args)
+    assert all("192.168.123.164" in endpoint for endpoint, topic in thor_start.sources(args.robot_address).values())
+    assert thor_start.resolve_hand_command_endpoint(args) == "tcp://192.168.123.222:5560"
+    args.robot_address, args.thor_address = "10.42.0.2", "10.42.0.1"
+    thor_start.resolve_data_addresses(args)
+    assert args.robot_address == "10.42.0.2" and args.thor_address == "10.42.0.1"
+    config.write_text(json.dumps({"robot_address": "robot.local"}))
+    args.robot_address = None
+    with pytest.raises(ValueError):
+        thor_start.resolve_data_addresses(args)

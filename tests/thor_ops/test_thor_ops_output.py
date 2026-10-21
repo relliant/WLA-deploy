@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-SCRIPT = Path(__file__).resolve().parents[1] / "md_wla_thor_ops.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "md_wla_thor_ops.py"
 
 
 def run_ops(*argv):

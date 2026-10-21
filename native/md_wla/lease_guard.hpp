@@ -26,8 +26,16 @@ constexpr Ns kSecond = 1000000000;
 constexpr Ns kTransport = 500000000;  // relaxed from 100ms for first end-to-end verification
 constexpr Ns kRowSlack = 20000000;    // relaxed row-acceptance slack for emission-grid jitter
 constexpr Ns kRowHoldSlack = 1000000000;  // final-row hold during inference gaps (slow-task workaround)
+// Operator-confirmed continuous deployment profile (2026-10-21).
+constexpr Ns kContinuousTransport = 1000000000;
+constexpr Ns kContinuousRowSlack = 300000000;
+constexpr Ns kContinuousFinalHold = 1000000000;
 // Observation bootstrap only: no ticket, motor write or service takeover is
 // possible before a first valid row. Once admitted, the transport lease is sticky.
+// This is the DEFAULT deadline for the first admitted row; a deployment may fix a
+// different value before Start(), and zero waits indefinitely. Waiting longer
+// changes only when the bootstrap gives up, never what it permits: without a row
+// there is still no ticket, no motor write and no service takeover.
 constexpr Ns kInitialObservationWait = 300 * kSecond;
 constexpr Ns kMaxUncertainty = 20000000;
 // Dedicated prefix: legacy pose subscribers must never consume leased tokens.
@@ -47,6 +55,31 @@ inline bool ValidSession(const std::string& s) {
   return s.size() == 32 && std::all_of(s.begin(), s.end(), [](char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
   });
+}
+// The data path's peer address is configuration, not a constant: a wired link keeps
+// every port and topic and changes only the address. What must NOT become
+// configurable is accepting a name: no DNS, no wildcard, no leading zeros.
+inline bool ValidIpv4Literal(const std::string& value) {
+  if (value.empty() || value.size() > 15) return false;
+  std::size_t octets = 0, digits = 0, part_start = 0;
+  int number = -1;
+  for (std::size_t i = 0; i <= value.size(); ++i) {
+    if (i == value.size() || value[i] == '.') {
+      // An empty group, a leading zero, or too many groups is not an address.
+      if (digits == 0 || (digits > 1 && value[part_start] == '0')) return false;
+      if (number > 255 || ++octets > 4) return false;
+      part_start = i + 1;
+      digits = 0;
+      number = -1;
+      continue;
+    }
+    if (value[i] < '0' || value[i] > '9') return false;
+    if (digits == 0) number = 0;
+    number = number * 10 + (value[i] - '0');
+    ++digits;
+  }
+  if (octets != 4) return false;
+  return value != "0.0.0.0" && value != "255.255.255.255";
 }
 inline Ns Add(Ns a, Ns b) {
   if (a < 0 || b < 0 || a > std::numeric_limits<Ns>::max() - b)
@@ -71,16 +104,17 @@ struct Row {
   bool stop = false;
   std::array<float, 64> token{};
   Ns Begin() const { return Add(Add(anchor, RowOffset(index)), uncertainty); }
-  Ns End() const {
+  Ns End(Ns row_slack = kRowSlack, Ns final_slack = kRowHoldSlack) const {
     // Hold the final row across inference gaps: keep the last body token
     // applicable instead of faulting on plan expiry for a slow task.
-    const Ns slack = (index == 29) ? kRowHoldSlack : kRowSlack;
+    const Ns slack = (index == 29) ? final_slack : row_slack;
     return Add(Add(anchor, RowOffset(index + 1)), slack) - uncertainty;
   }
-  Ns TransportEnd() const { return Add(sent, kTransport) - uncertainty; }
-  bool Applicable(Ns now) const {
-    return now >= 0 && now >= sent - uncertainty && now < TransportEnd() &&
-        now < expires && now < clock_until && now >= Begin() && now < End();
+  Ns TransportEnd(Ns transport = kTransport) const { return Add(sent, transport) - uncertainty; }
+  bool Applicable(Ns now, Ns transport = kTransport, Ns row_slack = kRowSlack,
+                  Ns final_slack = kRowHoldSlack) const {
+    return now >= 0 && now >= sent - uncertainty && now < TransportEnd(transport) &&
+        now < expires && now < clock_until && now >= Begin() && now < End(row_slack, final_slack);
   }
 };
 // Tickets can only be minted by Guard after admission. Wire parser rows are
@@ -207,6 +241,26 @@ class Guard {
       throw std::invalid_argument("invalid_configured_session");
   }
   bool RequiresSession() const { return session_mode_ == SessionMode::Bound; }
+  // Fix the observation-bootstrap deadline before Start(). Zero waits forever:
+  // an operator may still be bringing the sender up, and no row ever authorizes
+  // a write, so this only bounds how long a silent bootstrap may last. The value
+  // is immutable once the receiver is armed; it is never a rearm or a lease renew.
+  void SetInitialObservationWait(Ns wait_ns) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (started_) throw std::logic_error("initial_observation_wait_after_start");
+    if (wait_ns < 0) throw std::invalid_argument("initial_observation_wait_negative");
+    initial_observation_wait_ = wait_ns;
+  }
+  Ns InitialObservationWait() const {
+    std::lock_guard<std::mutex> lock(mutex_); return initial_observation_wait_;
+  }
+  // Formal controller profile. Missing/expired rows revoke model authority but
+  // do not latch a motion fault. STOP, malformed input and clock rollback still do.
+  void EnableContinuous() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (started_) throw std::logic_error("continuous_profile_after_start");
+    continuous_ = true;
+  }
   // Arm at receiver startup, not while loading models. Never rearms/resets.
   void Start() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -218,17 +272,32 @@ class Guard {
   std::string FaultReason() {
     std::lock_guard<std::mutex> lock(mutex_); PollLocked(TimeLocked()); return fault_;
   }
+  bool SenderStopRequested() const {
+    std::lock_guard<std::mutex> lock(mutex_); return sender_stop_;
+  }
+  // No model ticket is created or renewed. This only serializes independent
+  // local publication against explicit sender STOP; lease faults stay sticky.
+  template<class Publish> bool PublishLocalUnlessStopped(Publish publish) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (sender_stop_) return false;
+    publish();
+    return true;
+  }
   Result Accept(const Row& row) {
     // Copy before the commit lock: published tickets never refer to caller memory.
     Ticket candidate;
     try { ValidateRow(row); candidate = Ticket(new AcceptedRow(row, this)); }
     catch (...) { Fault("md_wla_invalid_row"); return Result::Fault; }
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!fault_.empty()) return Result::Fault;
-    if ((RequiresSession() && row.session != session_) || row.frame <= last_frame_)
+    const bool new_session = continuous_ && !RequiresSession() && latest_ &&
+                             row.session != latest_->session;
+    if ((RequiresSession() && row.session != session_) || (!new_session && row.frame <= last_frame_) ||
+        (new_session && (row.anchor <= latest_->anchor || row.sent <= latest_->sent)))
       return RejectLocked("session_or_replay");
     // A structurally valid stop bypasses every plan/row/current-time test.
-    if (row.stop) { FaultLocked("md_wla_sender_stop"); return Result::Fault; }
+    // Preserve the first model fault while still revoking independent local authority.
+    if (row.stop) { sender_stop_ = true; last_frame_ = row.frame; FaultLocked("md_wla_sender_stop"); return Result::Fault; }
+    if (!fault_.empty()) return Result::Fault;
     const Ns now = TimeLocked();
     PollLocked(now); // expired session cannot be revived by a newly arrived plan
     if (!fault_.empty()) return Result::Fault;
@@ -239,7 +308,7 @@ class Guard {
     if (!RequiresSession() && (row.anchor - row.uncertainty < start_ ||
                                row.sent - row.uncertainty < start_))
       return RejectLocked("plan_precedes_receiver_start");
-    if (latest_) {
+    if (latest_ && !new_session) {
       if (row.plan == latest_->plan) {
         if (row.plan_seq != latest_->plan_seq || row.anchor != latest_->anchor ||
             row.expires != latest_->expires || row.uncertainty != latest_->uncertainty ||
@@ -248,12 +317,14 @@ class Guard {
       } else if (row.plan_seq <= latest_->plan_seq || row.anchor <= latest_->anchor ||
                  seen_plans_.count(row.plan)) return RejectLocked("plan_replay");
     }
-    if (!row.Applicable(now)) return RejectLocked("no_applicable_row");
+    if (!ApplicableLocked(row, now)) return RejectLocked("no_applicable_row");
     // Keep the anti-replay set bounded by closing, never evicting old plan IDs.
-    if (!seen_plans_.count(row.plan) && seen_plans_.size() >= 65536) {
+    if (!continuous_ && !seen_plans_.count(row.plan) && seen_plans_.size() >= 65536) {
       FaultLocked("md_wla_plan_capacity"); return Result::Fault;
     }
-    seen_plans_.insert(row.plan);
+    // Continuous mode uses strictly increasing anchors/sequences, not an
+    // ever-growing identity set. A new sender must also advance the global anchor.
+    if (!continuous_) seen_plans_.insert(row.plan);
     last_frame_ = row.frame;
     last_accepted_ = now;
     latest_ = std::move(candidate);
@@ -303,8 +374,11 @@ class Guard {
   Result RejectLocked(const char* reason) { rejection_ = reason; return Result::Rejected; }
   void PollLocked(Ns now) {
     if (!fault_.empty() || !started_) return;
+    if (continuous_) return; // Applicability still checks all immutable deadlines.
     if (!latest_) {
-      if (now - start_ >= kInitialObservationWait)
+      // Zero means "wait indefinitely": the bootstrap deadline is a deployment
+      // choice, not an authorization. A missing row never permits any write.
+      if (initial_observation_wait_ > 0 && now - start_ >= initial_observation_wait_)
         FaultLocked("md_wla_initial_observation_wait_timeout");
     } else if (now >= latest_->clock_until) FaultLocked("md_wla_clock_mapping_expired");
     else if (now >= latest_->expires) FaultLocked("md_wla_plan_expired");
@@ -314,15 +388,23 @@ class Guard {
   bool AllowedLocked(const Ticket& t, Ns now) const {
     return fault_.empty() && started_ && t && t->owner_ == this && latest_ &&
         (!RequiresSession() || t->session == session_) &&
-        t->plan == latest_->plan && t->plan_seq == latest_->plan_seq &&
-        t->Applicable(now);
+        t->session == latest_->session && t->plan == latest_->plan && t->plan_seq == latest_->plan_seq &&
+        ApplicableLocked(*t, now);
+  }
+  bool ApplicableLocked(const Row& row, Ns now) const {
+    return continuous_ ? row.Applicable(now, kContinuousTransport, kContinuousRowSlack,
+                                       kContinuousFinalHold)
+                       : row.Applicable(now);
   }
   const std::string session_;
   const SessionMode session_mode_;
   Clock clock_;
   mutable std::mutex mutex_;
   bool started_ = false;
+  bool continuous_ = false;
+  bool sender_stop_ = false;
   Ns start_ = 0, observed_ = 0, last_frame_ = -1, last_accepted_ = -1;
+  Ns initial_observation_wait_ = kInitialObservationWait;
   Ticket latest_;
   std::set<std::string> seen_plans_;
   std::string fault_, rejection_;

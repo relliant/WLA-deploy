@@ -31,7 +31,13 @@ SCHEMA = "md_wla.lease.v1"
 TOPIC = b"wla_pose"
 MAX_UNCERTAINTY_NS = 20_000_000
 MAX_CLOCK_WINDOW_NS = 120 * SECOND_NS
-PACKET_LEASE_NS = 100_000_000
+# The native receiver's transport lease, read from the md_wla lease guard header
+# (include/md_wla/lease_guard.hpp: kTransport = 500 ms, with kRowHoldSlack = 1 s
+# for the final row during an inference or feed gap and kRowSlack = 20 ms for the
+# 50 Hz row grid). This is the sender's own emission-gap bound: it must never be
+# stricter than the receiver, and the deployment's staleness pause keeps its budget
+# below it. It is not the 200 ms measured-observation lease.
+PACKET_LEASE_NS = 500_000_000
 FIELDS = [
     {"name": "token_state", "dtype": "f32", "shape": [1, 64]},
     {"name": "frame_index", "dtype": "i64", "shape": [1]},
@@ -165,7 +171,8 @@ class BodyPlanStream:
     Serialization and send errors latch the stream closed. stop is best effort;
     transport loss/SIGKILL require the native watchdog, never Python finally.
     """
-    def __init__(self, session, clock, sink, *, robot_boot_id):
+    def __init__(self, session, clock, sink, *, robot_boot_id, continuous=False):
+        self.continuous = continuous
         session_identity(session.session_id)
         if session.closed:
             raise BridgeError("cannot create a stream for a closed session")
@@ -189,7 +196,8 @@ class BodyPlanStream:
             self.clock.require(now, self.robot_boot_id)
             tick = self.session.select(now)
             if tick is None:
-                self.stop("no unexpired plan", now_ns=now_ns)
+                if not self.continuous:
+                    self.stop("no unexpired plan", now_ns=now_ns)
                 return None
             plan = self.session.active_plan
             if self.next_due_ns is not None and now < self.next_due_ns:
@@ -203,7 +211,8 @@ class BodyPlanStream:
             self.clock.require(checked, self.robot_boot_id)
             current = self.session.select(checked)
             if current is None:
-                self.stop("expired during serialization", now_ns=now_ns)
+                if not self.continuous:
+                    self.stop("expired during serialization", now_ns=now_ns)
                 return None
             if checked <= self.last_sent_ns:
                 raise BridgeError("send clock did not advance")
@@ -228,13 +237,28 @@ class BodyPlanStream:
             self.stop(type(error).__name__, now_ns=now_ns)
             raise
 
-    def stop(self, reason, *, now_ns=time.monotonic_ns):
+    def send_explicit_stop(self, *, now_ns=time.monotonic_ns):
+        # STOP is meaningful even before the first inference. Its token payload
+        # is never executable: the receiver processes stop before applicability.
+        now = self.clock.convert(now_ns())
+        wla = dict(schema=SCHEMA, session=self.session.session_id, plan='operator-stop',
+                   plan_seq=0, anchor_ns=now,
+                   expires_ns=now + 3 * SECOND_NS - self.clock.uncertainty_ns,
+                   sent_ns=now, uncertainty_ns=self.clock.uncertainty_ns,
+                   clock_valid_until_ns=self.clock.robot_valid_until_ns, index=0, stop=True)
+        header = json.dumps(dict(v=4, endian='le', count=1, fields=FIELDS, wla=wla),
+                            separators=(',', ':')).encode().ljust(1280, b'\0')
+        packet = TOPIC + header + struct.pack('<64fq', *([0.0] * 64), self.next_frame)
+        self.next_frame += 1
+        self.sink.send(packet)
+
+    def stop(self, reason, *, now_ns=time.monotonic_ns, explicit=False, close_sink=True):
         if self.closed:
             return
         self.closed = True
         self.session.abort(reason)
         try:
-            if self.last_plan is not None:
+            if self.last_plan is not None and (explicit or not self.continuous):
                 # Native STOP authenticates the configured session + increasing
                 # frame, but does not require the now-expired plan to be valid.
                 packet = encode_leased_packet(self.last_plan, self.last_tick, self.next_frame,
@@ -246,7 +270,8 @@ class BodyPlanStream:
             self.stop_error = f"{type(error).__name__}: {error}"
         finally:
             try:
-                self.sink.close()
+                if close_sink:
+                    self.sink.close()
             except BaseException as error:
                 self.stop_error = f"{self.stop_error or ''}; close: {type(error).__name__}: {error}"
 

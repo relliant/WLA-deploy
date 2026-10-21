@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "launch_thor_model_service.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "launch_thor_model_service.py"
 spec = importlib.util.spec_from_file_location("launch_thor_model_service", SCRIPT)
 launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)

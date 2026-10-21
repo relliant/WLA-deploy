@@ -15,6 +15,7 @@ schema、C++ 命名空间、fault 字符串、flag、服务名）；手部相关
 | `job61877_observations.py` | `md_wla_observations.py` |
 | `job61877_clock_probe.py` | `md_wla_clock_probe.py` |
 | `job61877_robot_start.py` | `md_wla_robot_start.py` |
+| （新增，无可映射旧名） | `md_wla_robot_session.py`、`md_wla_robot_mode.py`、`md_wla_addresses.py`、`md_wla_revo2_live.py` |
 | `job61877_thor_ops.py` | `md_wla_thor_ops.py` |
 | `job61877_confirmed_mapping.py` | `md_wla_brainco_confirmed_mapping.py` |
 | `inspect_job61877_run.py` | `inspect_md_wla_run.py` |
@@ -98,9 +99,16 @@ schema、C++ 命名空间、fault 字符串、flag、服务名）；手部相关
   （同一 `load_selection` 接口；内部按 bundle schema 选择 BrainCo 或 Revo2 契约表）。
 - 工作站工具迁到 `src/md_wla_deploy_kit/`（`sync_deployment.py`、四个原生候选工具、`compare_md_wla_thor_evidence.py`、
   `inspect_md_wla_run.py`、`fit_brainco_calibration.py`、`portable_deployment.py`、`recover_dependency_wheels.py`
-  以及三组测试与三个 systemd 模板）；`scripts/` 只保留人执行入口与必须扁平发布的运行时模块。
+  与三个 systemd 模板）；`scripts/` 只保留人执行入口与必须扁平发布的运行时模块。
+- 测试集中到仓库根目录 `tests/`（`tests/thor_ops/` 覆盖 `scripts/` 下的入口与契约表，
+  `tests/deploy_kit/` 覆盖 `src/md_wla_deploy_kit/` 的工作站工具）；测试模块用
+  `Path(__file__).resolve().parents[2]` 定位仓库根，不再依赖自己被放在被测目录旁边。
+  原 `scripts/thor_ops_tests/` 与 `src/md_wla_deploy_kit/*_tests/` 已删除。
 - 训练仓库新增 Revo2 部署契约包 `mondo_wla/src/md_wla/deploy/revo2/`（与 `deploy/brainco/` 同构）与
   统一分派 `md_wla/deploy/serving.py`；本仓库通过它按 bundle 选择服务实现。`md_wla` wheel 随之升到 0.1.1。
+- Revo2 实时路径（2026-10-15）落在本仓库 `scripts/`：`md_wla_revo2_live.py` 负责 `raw_state41` 装配与
+  `revo2.command.v3` 手部命令发送，`md_wla_body_control.py` 增加显式手部许可与 `arm/enable/hold/stop`
+  操作台，`revo2_physical_agent_launcher.py` 增加 `--command-source policy` 模式。
 - 本机工作区（`/home/sia_luo/Project/md_wla_brainco`）**不保留 `experiments/`**：一次性产物写 `/tmp`，
   相关脚本只要求输出目录是新的；历史三轮清理记录移到受 git 跟踪的 `docs/cleanup_log.md`，不会再随一次性目录丢失。
   两台部署主机仍各自持有自己的 `experiments/`（纯运行证据，可随时整目录删除）。文档中 `experiments/…` 的
@@ -108,8 +116,10 @@ schema、C++ 命名空间、fault 字符串、flag、服务名）；手部相关
 - 环境用 uv 重建：`.venv-md_wla-thor`、`.venv-md_wla-bridge` 由本仓库 `deploy/thor-runtime.txt`、
   `deploy/bridge-runtime.txt` 安装（清单即解析结果，用 `--no-deps`；本地与自建轮子在 `wheels-r1/`）。
   旧名 `.venv-job61877-thor`、`.venv-job61877-bridge` 仍在，服务切到新入口后再删除。
-- systemd：新名 `md-wla-brainco-approved-r2.service` 已创建并 enable（未启动）；旧名
-  `md-wla-job61877-brainco-approved-r2.service` 仍 enabled 且正在运行，切换时再 disable。
+- systemd：`md-wla-brainco-approved-r2.service`（新入口，指向 `tools/launch_thor_model_service.py`
+  与 `--bundle releases/md_wla-revo2-job65887-step2200/bundle`）已 enable；旧名
+  `md-wla-job61877-brainco-approved-r2.service` 已 enable 但不再运行。2026-10-15 由新入口前台的
+  job65887 Revo2 服务已完成 `status` 与 `recorded-smoke` 检查（见 [双机启动说明](md_wla_thor_robot_startup.md) §4）。
 - `md_wla_passive_sensors_r1.py` 取自远端归档 `experiments/_archive-20261014/tools/job61877_passive_sensors_r1.py`，
   内容未改（SHA-256 `7d997cefbfd142e5d3adcfaff3c4de856293e3906ed094fb4134071f9441991c`）。
 - `md_wla_brainco_hand_mapping.json` 的规范副本在仓库 `deploy/`（SHA-256

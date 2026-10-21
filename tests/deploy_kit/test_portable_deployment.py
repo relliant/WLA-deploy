@@ -15,7 +15,7 @@ import tarfile
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "portable_deployment.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "src" / "md_wla_deploy_kit" / "portable_deployment.py"
 spec = importlib.util.spec_from_file_location("portable_deployment", SCRIPT)
 deployment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deployment)

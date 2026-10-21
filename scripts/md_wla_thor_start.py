@@ -3,10 +3,14 @@
 
 Requires an operator-supplied instruction verbatim and explicit acknowledgement
 of host-observed diagnostic timestamps and a CONDITIONAL 100 ppm drift bound.
-Uses an explicitly selected compatible BrainCo model; never starts a model/controller,
-changes services, opens serial devices, sends hand commands or automatically arms.
+Uses the explicitly selected compatible model and dispatches by its contract; never
+starts a model/controller, changes services, opens serial devices or automatically arms.
+Without an explicit permission this entry only observes and infers. Both contracts
+accept only the user-confirmed identity hand mapping deployed as
+md_wla_brainco_hand_mapping.json beside this script; the Revo2 contract additionally
+publishes revo2.command.v3 hand targets, and only under --permit-hand-actuation after
+the operator types arm and then enable (see docs/md_wla_revo2_hand_control.md).
 The robot controller must already advertise action_session_matching=false.
-Deploy md_wla_brainco_hand_mapping.json beside this script, retaining its user confirmation.
 All inputs, clock evidence and reports are new files below experiments.
 """
 from __future__ import annotations
@@ -23,20 +27,37 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import md_wla_body_control as body
 import md_wla_clock_probe as probe
+import md_wla_revo2_live as revo2
 import md_wla_stream_runtime as runtime
+from md_wla_addresses import (
+    BODY_OBSERVATION_PORT, BODY_TOKEN_PORT, CAMERA_PORT, HAND_COMMAND_PORT, HAND_FEEDBACK_PORT,
+    ROBOT_ADDRESS, THOR_ADDRESS, ipv4, parse_ipv4, with_port,
+)
+from md_wla_site import settings
 from md_wla_brainco_confirmed_mapping import ConfirmedIdentityMapping
 from md_wla_live_control import load_clock
 from md_wla_observations import (
-    FIXED_BINDING_SCHEMA, MAX_AGE_NS, body_snapshot, camera_snapshot, validate_binding,
+    DEFAULT_HAND_STATE_HOLD_MS, DEFAULT_OBSERVATION_LEASE_MS, FIXED_BINDING_SCHEMA, MAX_AGE_NS,
+    MAX_HAND_STATE_HOLD_MS, MAX_OBSERVATION_LEASE_MS, body_snapshot, camera_snapshot,
+    validate_binding,
 )
 from wla_model_selection import ModelSelection, load_selection
 from md_wla_plan_bridge import MODEL_URL, BridgeError, http_call, read_json, save_json, validate_receipt
 
 ROOT = Path('/home/nvidia/lsy/md_wla_depoly/g1_brainco')
 HAND_MAPPING = Path(__file__).with_name('md_wla_brainco_hand_mapping.json')
-SOURCES = {'camera': ('tcp://192.168.103.74:5555', b''),
-           'body': ('tcp://192.168.103.74:5557', b'g1_debug'),
-           'hands': ('tcp://192.168.103.74:5561', b'')}
+def sources(robot_address=ROBOT_ADDRESS):
+    """The three robot wires this host reads, at the operator's address.
+
+    The addresses used to be constants tied to one WiFi link; a wired data path
+    keeps every port and changes only the address, which is now configuration.
+    """
+    return {'camera': (with_port(robot_address, CAMERA_PORT), b''),
+            'body': (with_port(robot_address, BODY_OBSERVATION_PORT), b'g1_debug'),
+            'hands': (with_port(robot_address, HAND_FEEDBACK_PORT), b'')}
+
+
+SOURCES = sources()
 DIAGNOSTIC_BASIS = '''Operator explicitly accepted host_observed_diagnostic timing.
 Camera time is robot frame retrieval; body time is robot DDS receipt; hand time
 is the existing robot hand process's measured monotonic timestamp. These are not
@@ -65,13 +86,17 @@ def checked_hands(raw):
     return dict(hand_session_id=packet.session_id, hand_agent_boot_id=packet.agent_boot_id)
 
 
-def discover_sources():
+def discover_sources(robot_address=ROBOT_ADDRESS, freshness_ns=MAX_AGE_NS):
     """Read-only bounded SUB discovery; pin source instances, never model sessions."""
     from md_wla.deploy.brainco.clients import Subscriber
+    sources_by_name = sources(robot_address)
     subscribers, found, received = {}, {}, {}
-    deadline = time.monotonic_ns()+8_000_000_000
+    # The measured body feed can stall for a few hundred milliseconds while the
+    # link carries the ego-view stream, so a short window can miss the instant at
+    # which all three sources are simultaneously fresh. Wait, but never inject.
+    deadline = time.monotonic_ns()+20_000_000_000
     try:
-        for name, (endpoint, topic) in SOURCES.items():
+        for name, (endpoint, topic) in sources_by_name.items():
             subscribers[name] = Subscriber(endpoint, topic=topic)
         while time.monotonic_ns() < deadline:
             for name, sub in subscribers.items():
@@ -102,22 +127,37 @@ def discover_sources():
                     raise BridgeError(name+' source restarted during discovery')
                 found[name], received[name] = identity, sub.last_received_ns
             now = time.monotonic_ns()
-            if len(found) == len(SOURCES) and all(0 <= now-stamp < MAX_AGE_NS for stamp in received.values()):
+            if len(found) == len(sources_by_name) and all(0 <= now-stamp < freshness_ns for stamp in received.values()):
                 return dict(**found['camera'], **found['body'], **found['hands'])
             time.sleep(0.002)
-        raise BridgeError('current camera/body/dual-hand observations unavailable within discovery deadline')
+        # Name the silent wire. A bare deadline message leaves the operator guessing
+        # which robot-side process is missing while the native receiver's own
+        # first-row deadline (`md_wla_initial_observation_wait_timeout`) is already
+        # running; "no usable message" and "seen but stale" are different fixes.
+        now = time.monotonic_ns()
+        detail = []
+        for name, (endpoint, _) in sources_by_name.items():
+            if name not in found:
+                detail.append(name+' has no usable message on '+endpoint)
+            else:
+                detail.append(name+' was last fresh '+str(round((now-received[name])/1e6))+
+                              ' ms ago on '+endpoint+' (limit '+str(freshness_ns//1_000_000)+' ms)')
+        raise BridgeError('current camera/body/dual-hand observations unavailable within discovery '
+                          'deadline; '+' ; '.join(detail))
     finally:
         for sub in subscribers.values():
             sub.close()
 
 
-def site_profile(instruction, mapping_path, identities, clock, evidence_sha256, *, selection: ModelSelection):
+def site_profile(instruction, mapping_path, identities, clock, evidence_sha256, *, selection: ModelSelection,
+                 robot_address=ROBOT_ADDRESS):
     return dict(schema='brainco.g1.site.v1', mode='live_shadow', bundle=str(selection.bundle_path),
                 description=instruction, calibration=str(mapping_path),
                 policy=dict(url=MODEL_URL, timeout_s=5.0, argv=None, startup_timeout_s=5.0),
-                observations=dict(camera_endpoint=SOURCES['camera'][0], camera_key='ego_view',
-                    body_endpoint=SOURCES['body'][0], body_joint_names=identities['body_joint_names'],
-                    feedback_endpoint=SOURCES['hands'][0], body_status_endpoint=None,
+                observations=dict(camera_endpoint=sources(robot_address)['camera'][0], camera_key='ego_view',
+                    body_endpoint=sources(robot_address)['body'][0], body_joint_names=identities['body_joint_names'],
+                    feedback_endpoint=sources(robot_address)['hands'][0],
+                    body_status_endpoint=sources(robot_address)['body'][0],
                     body_status_topic='sonic_body_control', clock=dict(mode='mapped_source',
                         evidence_sha256=evidence_sha256, **{key: -clock.offset_ns-clock.uncertainty_ns
                         for key in ('camera_offset_ns', 'body_offset_ns', 'hand_offset_ns')})),
@@ -125,17 +165,58 @@ def site_profile(instruction, mapping_path, identities, clock, evidence_sha256, 
                 roles=dict(body_argv=None, hand_argv=None), agent={})
 
 
+def resolve_hand_command_endpoint(args):
+    """The hand command bind for this run: explicit, else this run's Thor address.
+
+    The parsed default used to be the module constant, so an explicit --thor-address
+    moved the body token stream to the wire while the hand commands silently stayed
+    on the old network. Resolving here keeps both wires on one address unless the
+    operator names a different endpoint deliberately.
+    """
+    if args.hand_command_endpoint:
+        return args.hand_command_endpoint
+    return with_port(args.thor_address or THOR_ADDRESS, HAND_COMMAND_PORT)
+
+
 def check_options(args):
     if not args.accept_host_observed_diagnostic:
         raise BridgeError('--accept-host-observed-diagnostic is required for timestamps and conditional 100 ppm drift')
     if not isinstance(args.instruction, str) or not args.instruction.strip() or '\0' in args.instruction:
         raise BridgeError('--instruction must be explicit, nonempty text; it is passed verbatim')
-    if not 2 <= args.duration_s <= 115:
-        raise BridgeError('duration must be finite and between 2 and 115 seconds')
+    import math
+    if not math.isfinite(args.duration_s) or args.duration_s < 0:
+        raise BridgeError('duration must be finite and nonnegative; 0 means continuous')
+    if not args.permit_body_actuation and not 2 <= args.duration_s <= 115:
+        raise BridgeError('shadow capture requires an explicit duration between 2 and 115 seconds')
+    if (type(args.hand_state_hold_ms) is not int
+            or not 0 <= args.hand_state_hold_ms <= MAX_HAND_STATE_HOLD_MS):
+        raise BridgeError('--hand-state-hold-ms must be an integer between 0 and '
+                          + str(MAX_HAND_STATE_HOLD_MS) + '; 0 keeps the fail-closed behaviour')
+    if (type(args.observation_lease_ms) is not int
+            or not 1 <= args.observation_lease_ms <= MAX_OBSERVATION_LEASE_MS):
+        raise BridgeError('--observation-lease-ms must be an integer between 1 and '
+                          + str(MAX_OBSERVATION_LEASE_MS) + '; the deployment default is '
+                          + str(DEFAULT_OBSERVATION_LEASE_MS)
+                          + ' ms and 200 restores the original per-wire contract')
+    if args.permit_hand_actuation:
+        if not args.permit_body_actuation:
+            raise BridgeError('hand commands require the body stream of this same entry: add --permit-body-actuation')
+        if not args.hand_controller_id:
+            raise BridgeError('--permit-hand-actuation requires --hand-controller-id from the hand agent start log')
+    elif args.hand_controller_id:
+        raise BridgeError('--hand-controller-id requires --permit-hand-actuation')
+
+
+def resolve_data_addresses(args):
+    """Use explicit flags, then this deployment's site, then legacy defaults."""
+    site = settings()
+    args.robot_address = parse_ipv4(args.robot_address or site.get('robot_address', ROBOT_ADDRESS), '--robot-address')
+    args.thor_address = parse_ipv4(args.thor_address or site.get('thor_address', THOR_ADDRESS), '--thor-address')
 
 
 def run(args, *, selection: ModelSelection | None = None):
     check_options(args)  # even direct Namespace callers must acknowledge before any connection
+    resolve_data_addresses(args)
     selection = selection if selection is not None else load_selection(args.bundle)
     run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')+'-'+uuid.uuid4().hex[:8]
     output = ROOT/'experiments'/('md_wla-thor-fixed-'+run_id)
@@ -150,6 +231,10 @@ def run(args, *, selection: ModelSelection | None = None):
                   physical_control_ready=False, physical_stop_verified=False,
                   strict_numerical_parity_passed=False, sensor_capture_time_verified=False,
                   drift_bound_is_conditional=True, independent_oscillator_proof=False)
+    args.hand_command_endpoint = resolve_hand_command_endpoint(args)
+    robot_address = args.robot_address or ROBOT_ADDRESS
+    thor_address = args.thor_address or THOR_ADDRESS
+    robot_ssh = args.robot_ssh or ('unitree@' + robot_address)
     code = 1
     try:
         calibration_bytes = HAND_MAPPING.read_bytes()
@@ -159,7 +244,8 @@ def run(args, *, selection: ModelSelection | None = None):
             stream.write(calibration_bytes)  # preserve original confirmation bytes
         report['hand_mapping_status'] = mapping.status
         validate_receipt(http_call('/receipt'), selection)
-        identities = discover_sources()
+        freshness_ns = args.observation_lease_ms * 1_000_000
+        identities = discover_sources(robot_address, freshness_ns)
         save_json(output/'source_identities.json', identities)
         thor_boot = probe.boot_id(probe.BOOT_PATH.read_text().strip())
         basis = output/'diagnostic-drift-basis.txt'
@@ -167,6 +253,7 @@ def run(args, *, selection: ModelSelection | None = None):
             stream.write(DIAGNOSTIC_BASIS)
         clock_output = output/'clock'
         probe_args = argparse.Namespace(output=clock_output, expected_thor_boot_id=thor_boot,
+            robot=robot_ssh,
             samples=32, interval_s=0.1, probe_timeout_s=2.0, total_timeout_s=45.0,
             max_rtt_ms=100.0, validity_s=120.0, timestamp_error_ns=1000,
             drift_bound_ppb=100000, drift_bound_basis=basis)
@@ -177,7 +264,7 @@ def run(args, *, selection: ModelSelection | None = None):
                            thor_boot_id=thor_boot, now_ns=time.monotonic_ns())
         evidence_sha256 = read_json(clock_path)['evidence_sha256']
         profile = site_profile(args.instruction, mapping_path, identities, clock, evidence_sha256,
-                               selection=selection)
+                               selection=selection, robot_address=robot_address)
         from md_wla.deploy.brainco.site import validate_site_profile
         validate_site_profile(profile, permit_actuation=False)
         binding = dict(schema=FIXED_BINDING_SCHEMA, body_transport_mode='fixed_endpoint',
@@ -191,17 +278,52 @@ def run(args, *, selection: ModelSelection | None = None):
         save_json(binding_path, binding)
         now = time.monotonic_ns()
         clock.require(now, identities['robot_boot_id'])
-        if now+int(args.duration_s*1_000_000_000) >= clock.local_end_ns-clock.uncertainty_ns:
+        if not args.permit_body_actuation and now+int(args.duration_s*1_000_000_000) >= clock.local_end_ns-clock.uncertainty_ns:
             raise BridgeError('fresh clock evidence no longer covers the bounded run; never extend or reuse it')
         entry_args = argparse.Namespace(bundle=selection.bundle_path, site=site_path, observation_binding=binding_path,
             clock_map=clock_path, clock_evidence=evidence_path, duration_s=args.duration_s,
-            output=output/'capture', mode='live-shadow')
+            output=output/'capture', mode='live-shadow', observation_lease_ms=args.observation_lease_ms,
+            hand_state_hold_ms=args.hand_state_hold_ms)
+        report['observation_lease_ms'] = args.observation_lease_ms
+        report['hand_state_hold_ms'] = args.hand_state_hold_ms
         if args.permit_body_actuation:
             entry_args.__dict__.update(permit_body_actuation=True, fixed_endpoint=True, session=None,
-                body_bind=body.FIXED_BODY_BIND, robot_boot_id=identities['robot_boot_id'],
+                body_bind=with_port(thor_address, BODY_TOKEN_PORT), robot_boot_id=identities['robot_boot_id'],
                 site_sha256=hashlib.sha256(site_path.read_bytes()).hexdigest(),
-                observation_binding_sha256=hashlib.sha256(binding_path.read_bytes()).hexdigest())
-            code = body.run(entry_args, selection=selection)
+                observation_binding_sha256=hashlib.sha256(binding_path.read_bytes()).hexdigest(),
+                permit_hand_actuation=args.permit_hand_actuation,
+                hand_command_endpoint=args.hand_command_endpoint or with_port(thor_address, HAND_COMMAND_PORT),
+                hand_controller_id=args.hand_controller_id)
+            report.update(hand_actuation_permitted=args.permit_hand_actuation,
+                          hand_controller_id=args.hand_controller_id,
+                          hand_command_endpoint=args.hand_command_endpoint if args.permit_hand_actuation else None)
+            renewal_index = 0
+
+            def refresh_clock():
+                nonlocal renewal_index
+                renewal_index += 1
+                renewed_output = output / ('clock-renewal-%04d' % renewal_index)
+                renewed_args = argparse.Namespace(**vars(probe_args))
+                renewed_args.output = renewed_output
+                if probe.run(renewed_args) != 0:
+                    raise BridgeError('clock renewal failed; old evidence will not be extended')
+                new_map = renewed_output / 'clock_mapping.json'
+                new_clock = load_clock(new_map, renewed_output / 'evidence.json',
+                                       robot_boot_id=identities['robot_boot_id'], thor_boot_id=thor_boot,
+                                       now_ns=time.monotonic_ns())
+                new_sha = read_json(new_map)['evidence_sha256']
+                new_profile = site_profile(args.instruction, mapping_path, identities, new_clock, new_sha,
+                                           selection=selection, robot_address=robot_address)
+                new_binding = dict(binding, clock_evidence_sha256=new_sha)
+                validate_binding(new_binding, new_profile, new_clock,
+                                 thor_boot_id=thor_boot, calibration_bytes=calibration_bytes)
+                new_site, new_binding_path = renewed_output / 'site.json', renewed_output / 'binding.json'
+                save_json(new_site, new_profile)
+                save_json(new_binding_path, new_binding)
+                return new_clock, new_site, new_binding_path
+
+            from md_wla_continuous_control import run as run_continuous
+            code = run_continuous(entry_args, selection=selection, refresh_clock=refresh_clock)
         else:
             code = runtime.run_capture(entry_args, selection=selection)
         report.update(completed=code == 0, entry_exit_code=code, capture_output=str(entry_args.output))
@@ -217,10 +339,41 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--instruction', required=True)
-    parser.add_argument('--duration-s', type=float, default=8.0)
+    parser.add_argument('--duration-s', type=float, default=None,
+                        help='0 runs continuously with measured clock renewal; positive values end normally')
+    parser.add_argument('--observation-lease-ms', type=int, default=DEFAULT_OBSERVATION_LEASE_MS,
+                        help='how old a measured sample may be when a plan is built; deployment '
+                             'default ' + str(DEFAULT_OBSERVATION_LEASE_MS) + ' ms (the receiver '
+                             'contract is 200 ms per wire, pass 200 to restore it). Larger values '
+                             'ride out burst delivery on the robot-Thor link at the cost of acting '
+                             'on older state; the 1 s plan window is unchanged')
+    parser.add_argument('--hand-state-hold-ms', type=int, default=DEFAULT_HAND_STATE_HOLD_MS,
+                        help='how long the last accepted hand sample may be reused while the hand '
+                             'feedback carries a fault; default ' + str(DEFAULT_HAND_STATE_HOLD_MS)
+                             + ' ms (fail closed). A transient serial fault otherwise freezes the '
+                             'camera pairing and ends the run one lease later')
     parser.add_argument('--accept-host-observed-diagnostic', action='store_true')
     parser.add_argument('--permit-body-actuation', action='store_true')
+    parser.add_argument('--permit-hand-actuation', action='store_true',
+                        help='also publish Revo2 hand targets; requires --permit-body-actuation')
+    parser.add_argument('--hand-command-endpoint',
+                        help='explicit tcp://<ipv4>:<port> bind the hand agent connects to '
+                             '(default: this run\'s --thor-address with port ' +
+                             str(HAND_COMMAND_PORT) + ')')
+    parser.add_argument('--hand-controller-id',
+                        help='the hand agent --controller-id from its start log')
+    parser.add_argument('--robot-address', type=ipv4,
+                        help='explicit IPv4 of the robot wires this host reads (default: '
+                             + ROBOT_ADDRESS + '; a wired data path changes only this)')
+    parser.add_argument('--thor-address', type=ipv4,
+                        help='explicit IPv4 this host binds its body/hand streams to (default: '
+                             + THOR_ADDRESS + ')')
+    parser.add_argument('--robot-ssh',
+                        help='SSH target the clock probe uses to reach the robot (default: '
+                             'unitree@<robot-address>, so the measured path matches the data path)')
     args = parser.parse_args(argv)
+    if args.duration_s is None:
+        args.duration_s = 0.0 if args.permit_body_actuation else 8.0
     try:
         check_options(args)
     except BridgeError as error:

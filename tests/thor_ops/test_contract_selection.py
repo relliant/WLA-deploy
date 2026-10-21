@@ -14,7 +14,7 @@ import pytest
 
 import importlib.util
 
-SCRIPT = Path(__file__).resolve().parents[1] / "wla_model_selection.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "wla_model_selection.py"
 spec = importlib.util.spec_from_file_location("wla_model_selection", SCRIPT)
 selection = importlib.util.module_from_spec(spec)
 # dataclasses on Python 3.14 resolves annotations through sys.modules.
