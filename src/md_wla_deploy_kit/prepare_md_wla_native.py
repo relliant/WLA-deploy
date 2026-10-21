@@ -17,10 +17,18 @@ PATCHED = [
 ]
 
 
+def base_texts() -> dict[str, str]:
+    """The pristine vendor tree, before any md_wla patch is applied.
+
+    Profiles that must not carry the lease-guard layer start here instead of
+    from candidate_texts(); this keeps their patch set explicit and leaves the
+    historical candidates bit-for-bit reproducible.
+    """
+    return {name: (BASE / name).read_text() for name in PATCHED}
+
+
 def candidate_texts() -> dict[str, str]:
-    texts = {}
-    for name in PATCHED:
-        texts[name] = (BASE / name).read_text()
+    texts = base_texts()
 
     def replace(name: str, old: str, new: str, count: int = 1) -> None:
         actual = texts[name].count(old)
@@ -1064,6 +1072,9 @@ def main() -> None:
                              help="local v1.0 encoder+decoder standing candidate; no Thor input or handover")
     source_mode.add_argument("--thor-handover", action="store_true",
                              help="standing policy first, then explicit body-only Thor token handover")
+    source_mode.add_argument("--native-v4", action="store_true",
+                             help="continuous controller on the vendor ZMQ protocol-v4 intake; "
+                                  "no lease, session, clock mapping or remote STOP")
     args = parser.parse_args()
     output = args.output.resolve()
     # A NEW md_wla-native-* directory anywhere the operator chooses. One-off
@@ -1073,7 +1084,12 @@ def main() -> None:
         parser.error("output must be a new md_wla-native-* directory")
     if output.exists():
         parser.error("output already exists; preserve evidence and use a fresh directory")
-    texts = candidate_texts()  # all replacements validated before any write
+    if args.native_v4:
+        from prepare_native_v4 import specialize as specialize_native_v4
+        # Pristine vendor tree: this profile deliberately has no lease-guard layer.
+        texts = specialize_native_v4(base_texts())
+    else:
+        texts = candidate_texts()  # all replacements validated before any write
     if args.local_policy_only or args.thor_handover or args.controller:
         from prepare_local_policy import specialize
         texts = specialize(texts)
@@ -1097,6 +1113,7 @@ def main() -> None:
         "schema": "md_wla.native_candidate.v1", "baseline": str(BASE.relative_to(ROOT)),
         "local_policy_only": args.local_policy_only,
         "thor_handover": args.thor_handover,
+        "native_v4": args.native_v4,
         "controller_profile": "continuous" if args.controller else "qualification",
         "patched_files": sorted(texts),
         "wla_write_diagnostics": {
@@ -1215,6 +1232,27 @@ def main() -> None:
         manifest['wla_fixed_endpoint']['handover_blend_ms'] = 0
         manifest['wla_fixed_endpoint']['handover_joint_slew_rad_s'] = None
         manifest['wla_fixed_endpoint']['hand_enable_gate'] = 'explicit_flag_and_fresh_written_current_model_row'
+    if args.native_v4:
+        from prepare_native_v4 import DEFAULT_TOKEN_MAX_AGE_MS
+        manifest["native_v4_profile"] = {
+            "body_wire": "sonic.zmq.packed.v4",
+            "topic": "wla_pose",
+            "intake": "vendor ZMQEndpointInterface (no strict parser, no lease guard)",
+            "handover_key": "[",
+            "token_max_age_ms": DEFAULT_TOKEN_MAX_AGE_MS,
+            "token_expiry_action": "ignore_expired_token_use_local_encoder_reference",
+            "local_standing": "stationary default-angle reference, encoder+decoder, live feedback",
+            "source_switch_blend_seconds": 3,
+            "hand_enable_gate": "explicit_flag_and_fresh_successful_dds_write",
+            "enabled_without_thor_token": True,
+            "remote_stop_supported": False,
+            "session_identity_supported": False,
+            "anti_replay_supported": False,
+            "clock_mapping_supported": False,
+            "total_duration_limit_seconds": None,
+            "physical_control_verified": False,
+        }
+        manifest["controller_profile"] = "native_v4"
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps({"candidate": str(dest), "patched_files": len(texts), "controller_started": False}))
 

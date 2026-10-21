@@ -112,6 +112,7 @@ def make_sender(zmq=None, **overrides):
         controller_id=overrides.pop("controller_id", CONTROLLER),
         session_id=overrides.pop("session_id", SESSION),
         permit_actuation=overrides.pop("permit_actuation", True),
+        permit_measured_hold=overrides.pop("permit_measured_hold", False),
         zmq_module=zmq)
     return sender.start(), zmq
 
@@ -637,3 +638,75 @@ def test_the_richer_freshness_view_is_preferred_over_ages_alone():
 
     assert body_control.observation_ages(types.SimpleNamespace(sensors=Sensors()), 1) == {"blocking": "body"}
     assert seen == ["freshness"]
+
+
+def test_enable_refuses_an_expired_row_unless_measured_hold_is_permitted():
+    """An expired plan row must not be presented as a fresh hand command."""
+    sender, _ = make_sender()
+    sender.offer_row(row(0), now_ns=lambda: 1_000, valid_for_ns=100)
+    with pytest.raises(body_control.BridgeError):
+        sender.request_mode("enable", now_ns=lambda: 5_000)
+    sender_hold, _ = make_sender(permit_measured_hold=True)
+    sender_hold.offer_row(row(0), now_ns=lambda: 1_000, valid_for_ns=100)
+    sender_hold.set_measured_hold_target(
+        {"left": [0.4] * 6, "right": [0.6] * 6}, now_ns=lambda: 5_000)
+    assert sender_hold.request_mode("enable", now_ns=lambda: 5_000)
+    assert sender_hold.target_source == "measured_hold"
+
+
+def test_measured_hold_enable_publishes_the_measured_positions():
+    sender, zmq = make_sender(permit_measured_hold=True)
+    sender.set_measured_hold_target({"left": [0.3] * 6, "right": [0.7] * 6},
+                                    now_ns=lambda: 0)
+    assert sender.request_mode("enable", now_ns=lambda: 0)
+    packet = decode(zmq.sock.sent[-1])
+    assert packet["mode"] == "enable"
+    assert packet["hands"]["left"]["target"] == [0.3] * 6
+    assert packet["hands"]["right"]["target"] == [0.7] * 6
+    validate_command(packet)
+
+
+def test_measured_hold_enable_needs_the_explicit_opt_in_and_normalized_values():
+    sender, _ = make_sender()
+    with pytest.raises(body_control.BridgeError):
+        sender.set_measured_hold_target({"left": [0.3] * 6, "right": [0.7] * 6},
+                                        now_ns=lambda: 0)
+    sender, _ = make_sender(permit_measured_hold=True)
+    for bad in ({"left": [0.3] * 6}, {"left": [0.3] * 6, "right": [0.7] * 5},
+                {"left": [1.4] * 6, "right": [0.7] * 6},
+                {"left": [float("nan")] * 6, "right": [0.7] * 6}):
+        with pytest.raises(body_control.BridgeError):
+            sender.set_measured_hold_target(bad, now_ns=lambda: 0)
+
+
+def test_tick_holds_the_last_published_target_after_the_row_expires():
+    """A missing Thor action stops the hands where they were; it does not replay."""
+    heartbeat = 50_000_000
+    row_valid = 300_000_000
+    sender, zmq = make_sender()
+    sender.offer_row(row(0, left=0.2, right=0.8), now_ns=lambda: 0, valid_for_ns=row_valid)
+    assert sender.request_mode("enable", now_ns=lambda: 1)
+    assert sender.target_source == "plan_row"
+    # While the row is current the row values are renewed.
+    sender.tick(now_ns=lambda: heartbeat)
+    assert decode(zmq.sock.sent[-1])["hands"]["left"]["target"] == [0.2] * 6
+    # After the row expires the held target is renewed instead, and it is
+    # labelled as a hold rather than as a fresh model command.
+    after_expiry = row_valid + heartbeat
+    sender.tick(now_ns=lambda: after_expiry)
+    packet = decode(zmq.sock.sent[-1])
+    assert sender.target_source == "hold_last_target"
+    assert packet["mode"] == "enable"
+    assert packet["hands"]["left"]["target"] == [0.2] * 6
+    assert packet["hands"]["right"]["target"] == [0.8] * 6
+    # No row was re-offered, so nothing was invented.
+    assert sender.last_row["index"] == 0
+
+
+def test_tick_stops_renewing_when_no_hold_target_exists():
+    sender, zmq = make_sender()
+    sender.request_mode("arm", now_ns=lambda: 0)
+    before = len(zmq.sock.sent)
+    sender.mode = "enable"  # forced: an enable with neither row nor measured hold
+    assert sender.tick(now_ns=lambda: 1_000_000) is None
+    assert len(zmq.sock.sent) == before

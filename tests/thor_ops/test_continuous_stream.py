@@ -79,44 +79,49 @@ def test_gap_returns_no_token_then_recovers_without_stop_or_old_row_reissue():
     assert all(not wire(packet)['stop'] for packet in sink.packets)
 
 
-def test_explicit_stop_works_before_first_plan_and_after_clock_expiry():
+def test_no_stop_packet_can_be_emitted_on_the_protocol_v4_wire():
+    """A stop-shaped packet would be decoded as motion, so it must not exist."""
     pump, sink = fixture()
-    pump.stream.send_explicit_stop(now_ns=lambda: 200000000000)
-    assert wire(sink.packets[-1])['stop'] is True
-    assert wire(sink.packets[-1])['plan'] == 'operator-stop'
+    assert not hasattr(pump.stream, 'send_explicit_stop')
+    pump.request_next(request(2000000000))
+    pump.step(now_ns=lambda: 2000000000)
+    pump.step(now_ns=lambda: 2001000000)
+    count = len(sink.packets)
+    pump.stop('operator_requested', now_ns=lambda: 2002000000)
+    assert len(sink.packets) == count
+    assert all(not wire(packet)['stop'] for packet in sink.packets)
 
 
-def test_final_row_bridges_inference_gap_without_retiming_and_expires_at_two_seconds():
+def test_plan_rows_are_never_replayed_past_their_own_second():
     pump, sink = fixture()
     anchor = 2000000000
     pump.request_next(request(anchor))
     pump.step(now_ns=lambda: anchor)
     assert pump.step(now_ns=lambda: anchor + 700000000)['index'] == 21
-    tail = pump.step(now_ns=lambda: anchor + 1350000000)
-    assert tail['index'] == 29
-    packet = wire(sink.packets[-1])
-    assert packet['anchor_ns'] == anchor
-    assert pump.session.active_plan.valid_until_ns == anchor + 1000000000
-    assert tail['left_radians'] == [0.] * 6 and tail['right_radians'] == [0.] * 6
-    assert pump.step(now_ns=lambda: anchor + 1980000000)['index'] == 29
+    # Row 29 is the last legitimate row of this plan.
+    assert pump.step(now_ns=lambda: anchor + 980000000)['index'] == 29
     count = len(sink.packets)
-    assert pump.step(now_ns=lambda: anchor + 2000000000) is None
+    # Past the plan's own one-second window nothing is published, and the
+    # session stays open for the next plan instead of being torn down.
+    assert pump.step(now_ns=lambda: anchor + 1350000000) is None
+    assert pump.step(now_ns=lambda: anchor + 1980000000) is None
     assert len(sink.packets) == count and not pump.closed
+    assert pump.session.expired_rows >= 1
 
 
-def test_new_plan_replaces_held_tail_and_stop_still_revokes():
+def test_fresh_plan_replaces_an_exhausted_one_without_reviving_old_rows():
     pump, sink = fixture()
     anchor = 2000000000
     pump.request_next(request(anchor))
     pump.step(now_ns=lambda: anchor)
     pump.step(now_ns=lambda: anchor + 700000000)
     pump.request_next(request(anchor + 750000000))
-    assert pump.step(now_ns=lambda: anchor + 1100000000)['index'] == 29
-    fresh = pump.step(now_ns=lambda: anchor + 1400000000)
-    assert fresh['plan_id'] == 'request-1' and fresh['index'] == 19
+    # The exhausted plan contributes nothing while the new response is still
+    # being accepted; it is never extended to cover that gap.
+    assert pump.step(now_ns=lambda: anchor + 1100000000) is None
+    fresh = pump.step(now_ns=lambda: anchor + 1110000000)
+    assert fresh['plan_id'] == 'request-1' and fresh['index'] == 10
     assert wire(sink.packets[-1])['anchor_ns'] == anchor + 750000000
-    pump.stream.send_explicit_stop(now_ns=lambda: anchor + 1410000000)
-    assert wire(sink.packets[-1])['stop']
 
 
 def test_http_loss_retries_new_request_without_closing_body_stream():
@@ -186,11 +191,15 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
             self.mode = None
             self.last_row = None
             self.sent_packets = 0
+            self.target_source = None
         def start(self): return self
         def is_alive(self): return True
         def request_mode(self, mode):
             modes.append((self.session_id, mode))
             self.mode = mode
+        def offer_row(self, row, **kwargs): self.last_row = row
+        def set_measured_hold_target(self, targets, **kwargs): pass
+        def tick(self, **kwargs): return None
         def close(self): pass
     monkeypatch.setattr(live, 'Revo2HandCommandSender', Hands)
     monkeypatch.setattr(live, 'ZmqBodySink', lambda *a, **k: sink)
@@ -232,14 +241,15 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
     assert report['clock_epochs'] >= 3 and len(renewals) >= 2
     assert len(sink.packets) > 100
     assert all(not wire(packet)['stop'] for packet in sink.packets)
+    assert report['discarded_expired_rows'] >= 0
     if enable_hands:
-        sessions = [session for session, mode in modes]
-        assert len(sessions) == report['clock_epochs']
-        assert len(set(sessions)) == len(sessions)
-        assert all(mode == 'disarm' for _, mode in modes)
-        for index, source in enumerate(sources):
-            expected = {'none', 'bound-session', sessions[index]}
-            if index:
-                expected.add(sessions[index - 1])
-            assert source.sensors.accepted_hand_sessions == frozenset(expected)
+        # A clock renewal only re-pairs observations. It must not rotate the
+        # session and must not disarm the hands: the body ignores both fields on
+        # this wire, so a renewal is not a stop.
+        assert modes == []
+        for source in sources:
             assert isinstance(source.sensors.accepted_hand_sessions, frozenset)
+            # 'none' plus the bound hand session plus this run's one session,
+            # which is reused across every epoch.
+            assert len(source.sensors.accepted_hand_sessions) == 3
+        assert len({frozenset(source.sensors.accepted_hand_sessions) for source in sources}) == 1

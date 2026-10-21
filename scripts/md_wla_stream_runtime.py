@@ -205,12 +205,13 @@ class InferencePump:
             self.stop(str(error), now_ns=now_ns)
             raise
 
-    def stop(self, reason, *, now_ns=time.monotonic_ns, explicit=False, close_sink=True):
+    def stop(self, reason, *, now_ns=time.monotonic_ns, close_sink=True):
         if self.closed:
             return
         self.closed, self.reason = True, str(reason)
-        # Revoke output and attempt STOP BEFORE waiting on HTTP or writing files.
-        self.stream.stop(reason, now_ns=now_ns, explicit=explicit, close_sink=close_sink)
+        # Close the sender BEFORE waiting on HTTP or writing files. No stop packet
+        # is emitted: the protocol-v4 receiver would decode it as motion.
+        self.stream.stop(reason, now_ns=now_ns, close_sink=close_sink)
         if self.future is not None:
             self.future.cancel()
         if self.owns_executor:

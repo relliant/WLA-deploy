@@ -38,3 +38,7 @@ assets/
 /deploy/g1/evidence/
 /deploy/g1/tools/
 /deploy/g1/thor-tools/
+# Pre-change rollback snapshots stay local like the other migration payloads.
+# Each snapshot carries its own README and CONTENTS.txt inside; the tracked index
+# of available snapshots is deploy/g1/SNAPSHOTS.md.
+/deploy/g1/snapshots/

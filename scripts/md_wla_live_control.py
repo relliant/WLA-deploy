@@ -137,9 +137,13 @@ def encode_leased_packet(plan, tick, frame_index, *, now_ns, clock, robot_boot_i
             raise BridgeError("plan anchor precedes the measured clock-mapping interval")
         if plan.valid_until_ns != plan.binding.anchor_ns + SECOND_NS:
             raise BridgeError("original plan deadline was changed")
-        if not plan.binding.anchor_ns <= now_ns < plan.binding.anchor_ns + 3 * SECOND_NS:
+        # The plan owns exactly its 30 rows. Nothing extends, repeats or retimes
+        # the last one: a gap simply publishes no token and the controller keeps
+        # standing on its local reference until a newer plan arrives.
+        if not plan.binding.anchor_ns <= now_ns < plan.binding.anchor_ns + SECOND_NS:
             raise BridgeError("cannot send an expired or future plan")
-        if tick.index != min((now_ns - plan.binding.anchor_ns) * 30 // SECOND_NS, 29):
+        expected_index = (now_ns - plan.binding.anchor_ns) * 30 // SECOND_NS
+        if not 0 <= expected_index < 30 or tick.index != expected_index:
             raise BridgeError("tick is not the current 30 Hz row")
     anchor = clock.convert(plan.binding.anchor_ns)
     # The clock map is frozen for the stream: a later mapping must never extend
@@ -237,43 +241,23 @@ class BodyPlanStream:
             self.stop(type(error).__name__, now_ns=now_ns)
             raise
 
-    def send_explicit_stop(self, *, now_ns=time.monotonic_ns):
-        # STOP is meaningful even before the first inference. Its token payload
-        # is never executable: the receiver processes stop before applicability.
-        now = self.clock.convert(now_ns())
-        wla = dict(schema=SCHEMA, session=self.session.session_id, plan='operator-stop',
-                   plan_seq=0, anchor_ns=now,
-                   expires_ns=now + 3 * SECOND_NS - self.clock.uncertainty_ns,
-                   sent_ns=now, uncertainty_ns=self.clock.uncertainty_ns,
-                   clock_valid_until_ns=self.clock.robot_valid_until_ns, index=0, stop=True)
-        header = json.dumps(dict(v=4, endian='le', count=1, fields=FIELDS, wla=wla),
-                            separators=(',', ':')).encode().ljust(1280, b'\0')
-        packet = TOPIC + header + struct.pack('<64fq', *([0.0] * 64), self.next_frame)
-        self.next_frame += 1
-        self.sink.send(packet)
+    def stop(self, reason, *, now_ns=time.monotonic_ns, close_sink=True):
+        """Stop publishing. This is NOT a robot stop.
 
-    def stop(self, reason, *, now_ns=time.monotonic_ns, explicit=False, close_sink=True):
+        The protocol-v4 receiver has no stop field: a packet carrying `wla.stop`
+        or a zero token would be decoded as an ordinary motion token. This
+        sender therefore never emits one. Stopping the robot is the operator's
+        local `o`/`O` or the hardware e-stop.
+        """
         if self.closed:
             return
         self.closed = True
         self.session.abort(reason)
         try:
-            if self.last_plan is not None and (explicit or not self.continuous):
-                # Native STOP authenticates the configured session + increasing
-                # frame, but does not require the now-expired plan to be valid.
-                packet = encode_leased_packet(self.last_plan, self.last_tick, self.next_frame,
-                                              now_ns=now_ns(), clock=self.clock,
-                                              robot_boot_id=self.robot_boot_id, stop=True)
-                self.next_frame += 1
-                self.sink.send(packet)
+            if close_sink:
+                self.sink.close()
         except BaseException as error:
-            self.stop_error = f"{type(error).__name__}: {error}"
-        finally:
-            try:
-                if close_sink:
-                    self.sink.close()
-            except BaseException as error:
-                self.stop_error = f"{self.stop_error or ''}; close: {type(error).__name__}: {error}"
+            self.stop_error = f"{self.stop_error or ''}; close: {type(error).__name__}: {error}"
 
 
 def stream_plan(stream, *, now_ns=time.monotonic_ns,

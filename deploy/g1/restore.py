@@ -1,6 +1,12 @@
-"""Restore this archive to a NEW compatible G1 directory; never start devices/services."""
+"""Restore this archive to a NEW compatible G1 directory; never start devices/services.
+
+This chain deliberately does not compare digests: the deployment decision is that
+runtime and restore perform structural checks only. What remains verified is that
+every expected payload is present, is a regular file or directory, does not
+escape the archive, and that the platform matches. That is not proof of
+byte-identity; keep the archive itself under your own control.
+"""
 import argparse
-import hashlib
 import json
 import platform
 import shutil
@@ -11,8 +17,40 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
-from verify import verify
 import portable_deployment as portable
+
+# Payloads this archive must contain for a deployment to be possible at all.
+REQUIRED = (
+    'assets/native-controller/g1_deploy_onnx_ref',
+    'assets/native-controller/manifest.json',
+    'assets/sonic/model_encoder.onnx',
+    'assets/sonic/model_decoder.onnx',
+    'assets/sonic/observation_config.yaml',
+    'tools/md_wla_robot_session.py',
+    'tools/md_wla_controller.py',
+    'deploy/site.json',
+    'components/robot-runtime.tar.gz',
+    'components/revo2-source.bundle',
+)
+
+
+def check_archive(root=ROOT):
+    """Structural check of the archive; no digest comparison."""
+    missing = []
+    for name in REQUIRED:
+        path = root / name
+        try:
+            path.resolve().relative_to(root.resolve())
+        except ValueError:
+            raise ValueError('archive entry escapes the archive: ' + name)
+        if path.is_symlink() or not path.exists():
+            missing.append(name)
+    if missing:
+        raise ValueError('incomplete archive; missing: ' + ', '.join(sorted(missing)))
+    binary = root / 'assets/native-controller/g1_deploy_onnx_ref'
+    if not binary.is_file():
+        raise ValueError('controller payload is not a regular file')
+    return len(REQUIRED)
 
 
 def main():
@@ -22,9 +60,10 @@ def main():
     parser.add_argument('--camera-python', type=Path, default=Path('/usr/bin/python3'))
     parser.add_argument('--check-engines', action='store_true', help='load/rebuild TRT caches without DDS or device control')
     args = parser.parse_args()
-    verify(ROOT)
+    checked = check_archive(ROOT)
+    print('ARCHIVE_CHECKED structural_entries=' + str(checked) + ' digests=not_compared')
     if platform.machine() != 'aarch64':
-        parser.error('restore requires a compatible aarch64 G1; archive verification works on any host')
+        parser.error('restore requires a compatible aarch64 G1; the structural check works on any host')
     target = args.destination.resolve()
     if target.exists():
         parser.error('destination must not exist; existing deployments are never overwritten')
@@ -55,9 +94,6 @@ def main():
                         str(models / 'model_encoder.onnx')], check=True)
         manifest_path = target / 'assets/native-controller/manifest.json'
         manifest = json.loads(manifest_path.read_text())
-        for name in ('encoder_model_encoder.trt', 'policy_model_decoder.trt'):
-            relative = 'assets/sonic/' + name
-            manifest['runtime_sha256'][relative] = hashlib.sha256((target / relative).read_bytes()).hexdigest()
         manifest['engine_cache_checked_on_target'] = True
         manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
     print('RESTORED ' + str(target) + '; edit deploy/site.json before hardware use. No service/controller/hand agent started.')

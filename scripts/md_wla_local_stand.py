@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Explicit local-only SONIC standing qualification; no Thor or hand agent.
+"""ARCHIVE ONLY: the frozen r17d local standing qualification.
 
-Uses the existing foreground/asset/process-lock checks. Starting the process is
-not motor authorization: the operator must press ]. [ never enables Thor here.
+This is not a runtime entry for the formal deployment. The running system is
+`tools/md_wla_robot_session.py`, which uses the protocol-v4 controller profile in
+`tools/md_wla_controller.py`. Keep this file because it is the exact entry that
+produced the accepted r17d standing run, and it stays reproducible evidence.
+
+Explicit local-only SONIC standing qualification; no Thor or hand agent.
+Starting the process is not motor authorization: the operator must press ].
+[ never enables Thor here.
 """
 import hashlib
 import json

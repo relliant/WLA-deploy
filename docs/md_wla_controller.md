@@ -1,5 +1,11 @@
 # G1 正式部署：SONIC + Thor + Revo2
 
+> **已被取代（2026-10-21）。** 本文描述的 300 ms 行容差 / 1000 ms 传输超时 / 末行保持
+> 属于租约 guard 版本，已不在运行链路上。当前控制器用 SONIC 原生 `--input-type zmq` 与
+> protocol v4 token，缺 token 即回本地静止参考闭环，且没有远端 STOP。
+> 权威说明见 [正式控制器：SONIC 原生 protocol v4](md_wla_native_v4_controller.md)。
+> 本文保留为历史记录。
+
 正式入口为 `md_wla_robot_session.py`，控制器位于 `assets/native-controller/`，本地模型位于
 `assets/sonic/`。构建版本和文件身份见 manifest，不再通过目录日期或 r 后缀选择日常版本。
 `r17d` 是原始站立验收基线身份，其冻结包保留；新控制器的 Thor 动作和双手仍需现场验收。

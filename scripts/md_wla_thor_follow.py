@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Opt-in body-only Thor follow, after operator-confirmed local standing.
+"""ARCHIVE ONLY: the body-only r18 Thor handover candidate.
 
-Keeps md_wla_local_stand.py and r17d unchanged. The hand agent may be started by
-this session solely for real model observations; body heartbeats stay armed and
-this entry grants no hand-actuation permission. No automatic takeover or rearm.
+Not a runtime entry. The formal deployment uses the protocol-v4 controller
+profile instead, which has no lease, no session identity and no remote STOP, and
+which returns to the local standing reference when no token is current. Keep this
+file as the record of the r18 body-only candidate and its explicit handover.
+
+Opt-in body-only Thor follow, after operator-confirmed local standing. The hand
+agent may be started by this session solely for real model observations; body
+heartbeats stay armed and this entry grants no hand-actuation permission.
 """
 import argparse
 import hashlib

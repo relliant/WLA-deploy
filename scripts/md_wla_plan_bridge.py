@@ -151,6 +151,9 @@ class PlanSession:
         self.closed = False
         self.stop_reason = None
         self.next_frame_index = 0
+        # Rows dropped because their plan's own window had already elapsed. A
+        # non-zero count is expected during inference gaps and is not a fault.
+        self.expired_rows = 0
 
     def abort(self, reason):
         self.pending = self.active_plan = None
@@ -234,16 +237,16 @@ class PlanSession:
             plan = self.active_plan
             if plan is None:
                 return None
-            # Continuous deployment permits at most one extra second of the
-            # final row. Keep the original anchor and one-second model horizon;
-            # this is explicit tail holding, not a new prediction or replay.
-            if now >= plan.binding.anchor_ns + (2 if self.continuous else 3) * SECOND_NS:
-                self.active_plan = None
-                return None
+            # The plan is exactly its own 30 rows: one second at 30 Hz. A tick
+            # past row 29 has nothing legitimate to send, so it yields no row
+            # instead of replaying the final one. The controller keeps standing
+            # on its local reference while it waits for a newer plan.
             index = (now - plan.binding.anchor_ns) * 30 // SECOND_NS
             if index < 0:
                 raise BridgeError("tick precedes plan anchor")
-            index = min(index, 29)  # hold the final row across inference gaps
+            if index >= 30:
+                self.expired_rows += 1
+                return None
             return Tick(plan.binding.request_id, index, plan.motion[index],
                         plan.left_radians[index], plan.right_radians[index])
         except BridgeError as error:

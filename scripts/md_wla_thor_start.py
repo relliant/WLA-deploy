@@ -293,10 +293,14 @@ def run(args, *, selection: ModelSelection | None = None):
                 observation_binding_sha256=hashlib.sha256(binding_path.read_bytes()).hexdigest(),
                 permit_hand_actuation=args.permit_hand_actuation,
                 hand_command_endpoint=args.hand_command_endpoint or with_port(thor_address, HAND_COMMAND_PORT),
-                hand_controller_id=args.hand_controller_id)
+                hand_controller_id=args.hand_controller_id,
+                auto_hand_sequence=args.auto_hand_sequence,
+                enable_at_measured_hold=args.enable_at_measured_hold)
             report.update(hand_actuation_permitted=args.permit_hand_actuation,
                           hand_controller_id=args.hand_controller_id,
                           hand_command_endpoint=args.hand_command_endpoint if args.permit_hand_actuation else None)
+            report.update(auto_hand_sequence=args.auto_hand_sequence,
+                          enable_at_measured_hold=args.enable_at_measured_hold)
             renewal_index = 0
 
             def refresh_clock():
@@ -362,6 +366,12 @@ def main(argv=None):
                              str(HAND_COMMAND_PORT) + ')')
     parser.add_argument('--hand-controller-id',
                         help='the hand agent --controller-id from its start log')
+    parser.add_argument('--auto-hand-sequence', action='store_true',
+                        help='after the body heartbeat is enabled, advance arm then enable '
+                             'from the agent acknowledged mode instead of waiting for typing')
+    parser.add_argument('--enable-at-measured-hold', action='store_true',
+                        help='allow an enable whose target is the measured hand position, so the '
+                             'hands can be tested while the body merely stands. Off by default.')
     parser.add_argument('--robot-address', type=ipv4,
                         help='explicit IPv4 of the robot wires this host reads (default: '
                              + ROBOT_ADDRESS + '; a wired data path changes only this)')

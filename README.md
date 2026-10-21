@@ -1,10 +1,17 @@
 # md_wla：Thor + G1 部署仓库
 
-> **2026-10-21 正式部署入口已接入 SONIC / Thor 自动回退与恢复、持续运行及可选双手。**
-> 日常启动：机器人 `python3 -B tools/md_wla_robot_session.py --enable-hands`；Thor 使用
-> `bash tools/md_wla_thor_live.sh '<任务指令>'`。首次按 `]` 站立、`[` 交权，双手在 Thor 手动 `arm` → `enable`。
-> **当前操作以 [正式控制器说明](docs/md_wla_controller.md) 为准。**
-> 迁移存档位于 `deploy/g1/`。软件与无动作检查已完成，现场身体/双手动作尚待验收。
+> **2026-10-21 身体链路已现场验收并发布：SONIC 原生 ZMQ + protocol v4。**
+> 发布名 `md_wla-g1-controller-native-v4`，二进制 `a47055f5…`（5,772,176 字节）。
+> 操作者确认按 `[` 后 Thor token 正常消费、机器人被成功驱动。
+> 日常启动：机器人 `python3 -B tools/md_wla_robot_session.py --enable-hands`；
+> Thor `bash tools/md_wla_thor_live.sh '<任务指令>' 0 --thor-address <ip> --robot-address <ip>`。
+> **当前操作以 [正式控制器说明](docs/md_wla_native_v4_controller.md) 为准。**
+> 迁移存档位于 `deploy/g1/`，已包含该二进制（`a47055f5…`）；发布清单
+> `assets/native-controller/manifest.json`，验收记录 `evidence/native-v4/ACCEPTANCE.md`。
+>
+> **本次验收只覆盖身体 token 交权。** 双手实际动作、断流回退、`o`/`O` 停止与长时间运行
+> 尚未验证，不得据此次结论视为通过。
+> 这条 wire 上没有远端 STOP、会话身份、反重放与跨机时钟；停止只有机器人本地 `o`/`O` 与硬件急停。
 >
 > 下列 r13–r18 状态段和旧入口示例是开发历史，不是当前正式启动指令。
 
@@ -38,6 +45,16 @@
 > 257 项回归通过、1 项跳过，持久构建、两引擎及完整 argv dry-run 通过；Thor 录制推理首次过期、
 > 有界复测通过，均零动作。实时交权尚待现场验收。
 > [本地站立基线](docs/md_wla_r17_local_policy.md) · [Thor 接入、边界与回退](docs/md_wla_r18_thor_handover.md)。
+
+> **2026-10-21 正式链路切换：SONIC 原生 ZMQ + protocol v4。** 身体控制器改用 SONIC 自己的
+> `--input-type zmq` 与 protocol v4 token 输入，不再有自造的 `sonic_thor` 输入类型。缺 token 时
+> 控制器回到本地静止参考闭环并持续运行：**没有总时长限制，没有 60 秒验证窗口，过期 token 只丢弃**。
+> 手部 enabled 心跳改为"有一次新鲜的成功 DDS 写入"，因此站立完成后即可测双手，无需先跑 Thor 动作。
+> 代价是这条 wire 上没有远端 STOP、会话身份、反重放与跨机时钟，停止只剩机器人本地 `o/O` 与
+> 硬件急停；新链路也不做运行期 SHA-256 或 Git 校验。详见
+> [正式控制器说明](docs/md_wla_native_v4_controller.md)。
+> 改造前的可回退快照保存在 `deploy/g1/snapshots/pre-native-v4-20261021/`（索引
+> [deploy/g1/SNAPSHOTS.md](deploy/g1/SNAPSHOTS.md)）。**二进制必须在机器人上重新编译后才能部署。**
 
 本仓库是 WLA 模型在 Thor + G1 上的**部署侧**代码：模型服务的启动与只读检查、身体控制器的
 前台入口、现场操作与校验工具，以及从训练 checkpoint 导出可部署 bundle 的流程。
@@ -229,6 +246,7 @@ python3 src/md_wla_deploy_kit/sync_deployment.py --host robot --target-root /hom
 
 - [双机检查与分阶段启动](docs/md_wla_thor_robot_startup.md)
 - [模型切换说明](docs/model_switching.md)
+- [正式控制器：SONIC 原生 protocol v4](docs/md_wla_native_v4_controller.md)
 - [Revo2 手部命令链](docs/md_wla_revo2_hand_control.md)
 - [命名与目录约定](docs/md_wla_naming_map.md)
 - [手部状态交接](docs/hand_status_handoff.md)
