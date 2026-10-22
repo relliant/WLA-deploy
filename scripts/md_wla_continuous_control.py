@@ -5,10 +5,13 @@ reference. This process has no remote stop: protocol v4 carries no stop field, s
 a stop-shaped packet would be decoded as motion. Stopping the robot belongs to
 the operator's local `o`/`O` and the hardware e-stop.
 """
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import math
 import signal
+import struct
 import threading
 import time
 import uuid
@@ -20,6 +23,17 @@ from md_wla_live_control import load_clock
 from md_wla_plan_bridge import BridgeError, SECOND_NS, read_json, save_json, http_call, validate_receipt
 from md_wla_revo2_live import Revo2HandCommandSender
 from md_wla_stream_runtime import InferencePump, ShadowSource, history_not_ready_types
+
+# Auto-start retries arm/enable on this cadence instead of every control tick
+# (the loop runs at ~2 ms). Long enough to stay readable, short enough that a
+# token gap that just closed is picked up almost immediately.
+AUTO_HAND_RETRY_NS = 200_000_000
+# Protocol-v4 body payload: a fixed 1280-byte JSON header holds the lease
+# metadata, so the token always starts at the same offset behind the topic.
+VIEWER_PACKET_TOPIC = b'wla_pose'
+VIEWER_HEADER_BYTES = 1280
+VIEWER_TOKEN_WIDTH = 64
+VIEWER_TOKEN_OFFSET = len(VIEWER_PACKET_TOPIC) + VIEWER_HEADER_BYTES
 
 
 def hand_body_ready(source, now):
@@ -40,6 +54,21 @@ def revoke_hands(hands):
         hands.last_row = None
 
 
+def _field(container, name):
+    """Read one field from an object or a mapping, or None.
+
+    The pinned feedback contract exposes ``hands`` as a read-only mapping
+    (``MappingProxyType``), which is not a ``dict`` instance. An isinstance(dict)
+    check therefore silently missed every real packet, so match the abstract
+    Mapping type instead.
+    """
+    if container is None:
+        return None
+    if isinstance(container, Mapping):
+        return container.get(name)
+    return getattr(container, name, None)
+
+
 def measured_hand_targets(source):
     """Measured SDK-normalized hand positions from the last ACCEPTED sample.
 
@@ -47,22 +76,14 @@ def measured_hand_targets(source):
     instead of guessing when the deployed feedback contract does not expose the
     measured field, so the caller falls back to requiring a plan row.
     """
-    sensors = getattr(source, 'sensors', None)
-    samples = getattr(sensors, 'hands', None)
+    samples = _field(getattr(source, 'sensors', None), 'hands')
     if not samples:
         return None
     packet = samples[-1][1]
-    hands = getattr(packet, 'hands', None)
-    if hands is None and isinstance(packet, dict):
-        hands = packet.get('hands')
     result = {}
     for side in ('left', 'right'):
-        hand = getattr(hands, side, None)
-        if hand is None and isinstance(hands, dict):
-            hand = hands.get(side)
-        values = getattr(hand, 'position_norm', None)
-        if values is None and isinstance(hand, dict):
-            values = hand.get('position_norm')
+        hand = _field(_field(packet, 'hands'), side)
+        values = _field(hand, 'position_norm')
         if values is None:
             return None
         try:
@@ -75,6 +96,158 @@ def measured_hand_targets(source):
     return result
 
 
+def viewer_token(packet_hex):
+    """Decode the 64 token values from one emitted v4 packet, or return None.
+
+    The layout is the sender's own wire format (``md_wla_live_control`` writes
+    ``TOPIC + header.ljust(1280) + struct.pack('<64fq', *token, frame_index)``),
+    so the payload starts after the topic and the fixed-capacity header.
+    Decoding here rather than in the sender keeps the published bytes untouched.
+    """
+    if not isinstance(packet_hex, str):
+        return None
+    try:
+        raw = bytes.fromhex(packet_hex)
+    except ValueError:
+        return None
+    if not raw.startswith(VIEWER_PACKET_TOPIC) or len(raw) < VIEWER_TOKEN_OFFSET + 4:
+        return None
+    values = []
+    for index in range(VIEWER_TOKEN_WIDTH):
+        value = struct.unpack_from('<f', raw, VIEWER_TOKEN_OFFSET + index * 4)[0]
+        if not math.isfinite(value):
+            return None
+        values.append(value)
+    return values
+
+
+def viewer_hand_measured(source):
+    """Six measured SDK channels per side, or None when no accepted sample exists.
+
+    Reads through ``_field`` rather than ``getattr``/``isinstance(dict)``: the
+    pinned feedback contract exposes ``hands`` as a read-only MappingProxyType,
+    so a dict check would report every hand as unavailable on a live robot.
+    """
+    samples = _field(getattr(source, 'sensors', None), 'hands')
+    if not samples:
+        return None
+    packet = samples[-1][1]
+    hands = _field(packet, 'hands')
+    result = {}
+    for side in ('left', 'right'):
+        values = _field(_field(hands, side), 'position_norm')
+        if values is None:
+            return None
+        result[side] = [float(value) for value in values]
+    return result
+
+
+def viewer_body_state(source):
+    """The body-control heartbeat state this sender last saw."""
+    status = getattr(getattr(source, 'sensors', None), 'body_status', None)
+    if not status:
+        return None
+    return _field(status[0], 'state')
+
+
+def viewer_body_measured(source):
+    """Newest measured 29 joint positions and velocities, or (None, None)."""
+    samples = getattr(getattr(source, 'sensors', None), 'body', None)
+    if not samples:
+        return None, None
+    snapshot = samples[-1][1]
+    positions = getattr(snapshot, 'body_q', None)
+    velocities = getattr(snapshot, 'body_dq', None)
+    if positions is None:
+        return None, None
+    return ([float(value) for value in positions],
+            [float(value) for value in velocities] if velocities is not None else None)
+
+
+def viewer_camera(source):
+    """Newest raw camera frame cached by the observation layer, with its age."""
+    sensors = getattr(source, 'sensors', None)
+    jpeg = getattr(sensors, 'last_camera_jpeg', None)
+    if not jpeg:
+        return None
+    stamp = getattr(sensors, 'last_camera_jpeg_ns', None)
+    age_ms = (time.monotonic_ns() - stamp) / 1e6 if isinstance(stamp, int) else None
+    return jpeg, age_ms, getattr(sensors, 'last_camera_jpeg_frame', None)
+
+
+def viewer_counters(pump, sink, hands):
+    """Read the sender's counters defensively.
+
+    These are only displayed, so a missing attribute must degrade to None rather
+    than raise inside the control loop that publishes tokens.
+    """
+    def read(owner, attribute):
+        return getattr(owner, attribute, None) if owner is not None else None
+
+    session = read(pump, 'session')
+    return {
+        'discarded_expired_rows': read(session, 'expired_rows'),
+        'published_body_packets': read(sink, 'published_packets'),
+        'hand_commands_sent': read(hands, 'sent_packets'),
+    }
+
+
+def publish_viewer_sample(viewer, source, hands, row, now, counters=None):
+    """Push one coherent sample into the read-only store.
+
+    Never raises: a viewer problem must not disturb token publication or the
+    hand interlock. Values that are absent stay absent rather than becoming zero.
+    """
+    if viewer is None:
+        return
+    try:
+        body_q, body_dq = viewer_body_measured(source)
+        measured = viewer_hand_measured(source)
+        model = None
+        token = None
+        token_age_ms = None
+        if row is not None:
+            model = {'left': row.get('left_radians'), 'right': row.get('right_radians')}
+            token = viewer_token(row.get('packet_hex'))
+            token_age_ms = (time.monotonic_ns() - row['now_ns']) / 1e6
+        published = None
+        hand_mode = None
+        target_source = None
+        agent_mode = None
+        agent_fault = None
+        if hands:
+            held = hands.held_targets or {}
+            published = {'left': held.get('left'), 'right': held.get('right')}
+            hand_mode = hands.mode
+            target_source = hands.target_source
+            agent_mode, agent_fault = hand_agent_reported(source)
+        camera = viewer_camera(source)
+        if camera is not None:
+            viewer.store.set_camera(camera[0], frame_number=camera[2])
+        ages = observation_ages(source, now) or {}
+        if camera is not None and camera[1] is not None:
+            ages['camera_ms'] = camera[1]
+        viewer.store.update(
+            body_q=body_q, body_dq=body_dq,
+            hand_measured=measured, hand_model=model, hand_published=published,
+            hand_mode=hand_mode, hand_target_source=target_source,
+            hand_agent_mode=agent_mode, hand_agent_fault=agent_fault,
+            body_state=viewer_body_state(source),
+            token_frame_index=row.get('frame_index') if row is not None else None,
+            token_norm=math.sqrt(sum(value * value for value in token)) if token else None,
+            token_head=token[:8] if token else None,
+            token_age_ms=token_age_ms,
+            ages=ages,
+            camera_frame_number=camera[2] if camera is not None else None,
+            discarded_expired_rows=(counters or {}).get('discarded_expired_rows'),
+            published_body_packets=(counters or {}).get('published_body_packets'),
+            hand_commands_sent=(counters or {}).get('hand_commands_sent'),
+        )
+    except Exception as error:
+        print('viewer sample skipped: ' + type(error).__name__ + ': ' + str(error),
+              flush=True)
+
+
 def run(args, *, selection, refresh_clock):
     if not args.permit_body_actuation or not validate_transport(args):
         raise BridgeError('continuous publishing requires explicit actuation and fixed endpoints')
@@ -84,6 +257,20 @@ def run(args, *, selection, refresh_clock):
             raise BridgeError('continuous launch artifact changed: ' + str(path))
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
+    viewer = None
+    if getattr(args, 'viewer', False):
+        from md_wla_viewer import ViewerServer, ViewerStore
+        requested = getattr(args, 'viewer_port', None)
+        if not requested:
+            raise BridgeError('--viewer requires a resolved --viewer-port')
+        viewer = ViewerServer(ViewerStore(), port=requested,
+                              bind=getattr(args, 'viewer_bind', '0.0.0.0'),
+                              assets_root=getattr(args, 'viewer_assets', None)
+                              or (Path(__file__).resolve().parents[1] / 'assets/viewer'))
+        viewer.start()
+        print('VIEWER_READ_ONLY ' + viewer.url, flush=True)
+        print('VIEWER_READ_ONLY note: monitoring only; no control endpoint exists. '
+              'Bind is ' + str(viewer.bind) + '.', flush=True)
     report = dict(schema='md_wla.continuous_control.v1', publisher_completed=False,
                   duration_s=args.duration_s, explicit_stop=False, clock_epochs=0,
                   body_wire='sonic.zmq.packed.v4', plan_window_ms=1000,
@@ -98,6 +285,9 @@ def run(args, *, selection, refresh_clock):
     next_probe = 0
     next_request = 0
     last_health = 0
+    next_auto_hand_ns = 0
+    auto_hand_waiting = False
+    auto_hand_block = None
     boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
     clock = None
     site_path, binding_path = args.site, args.observation_binding
@@ -118,10 +308,23 @@ def run(args, *, selection, refresh_clock):
                               hand_state_hold_ms=args.hand_state_hold_ms)
         if hands:
             # Feedback from an earlier epoch may still be in flight; accept its
-            # measurements, never its command authority. The mode is deliberately
-            # left untouched: a clock renewal is not a reason to disarm.
+            # measurements, never its command authority.
+            previous_session = hands.session_id
             source.sensors.accepted_hand_sessions = (
-                source.sensors.accepted_hand_sessions | frozenset((hands.session_id,)))
+                source.sensors.accepted_hand_sessions | frozenset((previous_session,)))
+            if previous_session != session:
+                # Safety net only: this run keeps one hand session for its whole
+                # lifetime, because a new session id makes the agent force-disarm.
+                # If a future change does rotate it, the local mode must be reset
+                # in the same step. Leaving mode='enable' would deadlock the hand
+                # path: the agent waits for arm while the sender keeps publishing
+                # enable packets it ignores.
+                hands.mode = None
+                hands.held_targets = None
+                hands.measured_hold = None
+                print('hand session changed for clock epoch ' + str(epoch + 1)
+                      + '; the agent disarms on a new session, so arm is re-sent',
+                      flush=True)
             hands.session_id = session
         pump = InferencePump(session, clock, sink, selection=selection,
                              robot_boot_id=args.robot_boot_id, continuous=True)
@@ -213,8 +416,10 @@ def run(args, *, selection, refresh_clock):
                     # lease disarms. No target is invented here.
                     pass
                 else:
-                    if (getattr(args, 'enable_at_measured_hold', False)
-                            and hands.last_row is None):
+                    if getattr(args, 'enable_at_measured_hold', False):
+                        # Keep this fresh continuously. Gating it on "no row has
+                        # ever arrived" meant a session that once had a plan could
+                        # never enable from measured positions afterwards.
                         measured = measured_hand_targets(source)
                         if measured is not None:
                             hands.set_measured_hold_target(measured)
@@ -227,18 +432,61 @@ def run(args, *, selection, refresh_clock):
                         print('hand ' + command + ': ' + detail, flush=True)
                     else:
                         print('hand request refused: the body heartbeat is not enabled.', flush=True)
-                elif command is None and body_ready and getattr(args, 'auto_hand_sequence', False):
+                elif (command is None and getattr(args, 'auto_hand_sequence', False)
+                      and not body_ready and now >= next_auto_hand_ns):
+                    # Auto-start waits on the body heartbeat. Say it once: a
+                    # silent skip looked identical to a broken hand path.
+                    status = getattr(source.sensors, 'body_status', None)
+                    state = status[0].get('state') if status else None
+                    reason = 'no body_status yet' if not status else 'state=' + str(state)
+                    next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
+                    if auto_hand_block != reason:
+                        auto_hand_block = reason
+                        print('hand auto: waiting for body heartbeat enabled (' + reason
+                              + '); hands stay disarmed', flush=True)
+                elif (command is None and body_ready
+                      and getattr(args, 'auto_hand_sequence', False)
+                      and now >= next_auto_hand_ns):
                     # Same two-step interlock the body-control console used, now
-                    # driven by the agent's own acknowledged mode.
+                    # driven by the agent's own acknowledged mode. Re-sending arm
+                    # while the agent still reports disarm is deliberate: a first
+                    # arm can be rejected while the body heartbeat has not settled,
+                    # and the old logic then matched neither branch and stuck.
                     reported, fault = hand_agent_reported(source)
+                    if fault:
+                        next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
+                        if auto_hand_block != ('fault', fault):
+                            auto_hand_block = ('fault', fault)
+                            print('hand auto: agent reports fault ' + repr(fault)
+                                  + '; hands stay disarmed', flush=True)
                     if not fault:
-                        if hands.mode is None and reported == 'disarm':
+                        if hands.mode in (None, 'arm') and reported == 'disarm':
                             hands.request_mode('arm')
+                            next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
                             print('hand arm: automatic (agent accepted_mode=disarm)', flush=True)
                         elif hands.mode == 'arm' and reported == 'arm':
-                            hands.request_mode('enable')
-                            print('hand enable: automatic (agent accepted_mode=arm, '
-                                  'target_source=' + str(hands.target_source) + ')', flush=True)
+                            # An enable needs a live target. request_mode raises when
+                            # there is none, which used to abort the transmitter
+                            # during an ordinary token gap, so check first and let
+                            # the next tick retry instead.
+                            if hands.can_enable(now):
+                                hands.request_mode('enable')
+                                next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
+                                auto_hand_waiting = False
+                                print('hand enable: automatic (agent accepted_mode=arm, '
+                                      'target_source=' + str(hands.target_source) + ')',
+                                      flush=True)
+                            else:
+                                # Enable needs a live target. Before the operator
+                                # presses [ there is no plan row at all, so say so
+                                # once instead of going quiet after the arm line.
+                                if not auto_hand_waiting:
+                                    auto_hand_waiting = True
+                                    print('hand enable: waiting for a current plan row '
+                                          '(press [ on the robot terminal); retrying '
+                                          'every ' + str(AUTO_HAND_RETRY_NS // 1_000_000)
+                                          + ' ms', flush=True)
+                                next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
             if pump.future is None and now >= next_request and not (pending is not None and pending.done()):
                 try:
                     prepare = source.frozen_prepare(now)
@@ -247,11 +495,30 @@ def run(args, *, selection, refresh_clock):
                 else:
                     pump.request_next(prepare)
                     next_request = now + 400_000_000
+            publish_viewer_sample(viewer, source, hands, row, now,
+                                  viewer_counters(pump, sink, hands))
             if now - last_health >= SECOND_NS:
                 last_health = now
                 report.update(published_body_packets=sink.published_packets,
                               discarded_expired_rows=pump.session.expired_rows,
                               observation_ages=observation_ages(source, now))
+                if hands:
+                    # Hand counters were only written at cleanup, so a running
+                    # sender gave no way to tell whether hands were being driven.
+                    # The local mode is optimistic (set before publish), so the
+                    # only proof the agent accepted anything is its own feedback.
+                    agent_mode, agent_fault = hand_agent_reported(source)
+                    held = hands.held_targets or {}
+                    report.update(hand_commands_sent=hands.sent_packets,
+                                  hand_sent_by_mode=dict(hands.sent_by_mode),
+                                  hand_dropped_packets=hands.dropped_packets,
+                                  hand_mode=hands.mode,
+                                  hand_target_source=hands.target_source,
+                                  hand_agent_mode=agent_mode,
+                                  hand_agent_fault=agent_fault,
+                                  hand_targets_sample={
+                                      side: [round(v, 3) for v in held.get(side, [])]
+                                      for side in ('left', 'right')})
                 temporary = output / '.status.json.tmp'
                 temporary.write_text(json.dumps(report, indent=2) + '\n')
                 temporary.replace(output / 'status.json')
@@ -266,6 +533,8 @@ def run(args, *, selection, refresh_clock):
                 action()
             except Exception as error:
                 report.setdefault('cleanup_errors', []).append(str(error))
+        if viewer is not None:
+            cleanup(viewer.close)
         cleanup(lambda: revoke_hands(hands))
         if pump:
             cleanup(lambda: pump.stop('normal_end' if report['publisher_completed'] else 'publisher_unavailable'))

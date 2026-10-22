@@ -191,7 +191,10 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
             self.mode = None
             self.last_row = None
             self.sent_packets = 0
+            self.sent_by_mode = {}
+            self.dropped_packets = 0
             self.target_source = None
+            self.held_targets = None
         def start(self): return self
         def is_alive(self): return True
         def request_mode(self, mode):
@@ -253,3 +256,137 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
             # which is reused across every epoch.
             assert len(source.sensors.accepted_hand_sessions) == 3
         assert len({frozenset(source.sensors.accepted_hand_sessions) for source in sources}) == 1
+
+
+def test_measured_hand_targets_reads_the_pinned_mapping_contract():
+    """The feedback contract exposes hands as MappingProxyType, not a dict.
+
+    An isinstance(dict) check silently returned None for every real packet, so
+    --enable-at-measured-hold always fell back to demanding a plan row.
+    """
+    from types import MappingProxyType
+    from md_wla_continuous_control import measured_hand_targets
+
+    class Hand:
+        position_norm = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6)
+
+    class Packet:
+        hands = MappingProxyType({'left': Hand(), 'right': Hand()})
+
+    class Sensors:
+        hands = [(1, Packet(), (1, 1))]
+
+    class Source:
+        sensors = Sensors()
+
+    assert not isinstance(Packet.hands, dict)  # the shape that broke the old code
+    assert measured_hand_targets(Source()) == {
+        'left': [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        'right': [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+    }
+
+
+def test_measured_hand_targets_fails_closed_on_unusable_feedback():
+    from md_wla_continuous_control import measured_hand_targets
+
+    class Short:
+        position_norm = (0.1, 0.2)
+    class NonNumeric:
+        position_norm = ('a', 'b', 'c', 'd', 'e', 'f')
+    class Good:
+        position_norm = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6)
+
+    def source_with(hands, samples=True):
+        class Packet:
+            pass
+        Packet.hands = hands
+        class Sensors:
+            pass
+        Sensors.hands = [(1, Packet, (1, 1))] if samples else []
+        class Source:
+            pass
+        Source.sensors = Sensors
+        return Source
+
+    import collections
+    assert measured_hand_targets(source_with({'left': Short(), 'right': Good()})) is None
+    assert measured_hand_targets(source_with({'left': NonNumeric(), 'right': Good()})) is None
+    assert measured_hand_targets(source_with({'left': Good()})) is None
+    assert measured_hand_targets(source_with({}, samples=False)) is None
+    plain = collections.OrderedDict([('left', Good()), ('right', Good())])
+    assert measured_hand_targets(source_with(plain)) == {
+        'left': [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        'right': [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+    }
+
+
+def test_can_enable_matches_request_mode_preconditions():
+    """Auto-start must be able to ask before raising."""
+    revo2 = pytest.importorskip('md_wla_revo2_live')
+    sender = revo2.Revo2HandCommandSender(
+        revo2.COMMAND_ENDPOINT, controller_id='c' * 8, session_id='a' * 32,
+        permit_actuation=True, zmq_module=_FakeZMQ(), validator=lambda packet: packet)
+    sender.start()
+    try:
+        assert sender.can_enable(1_000) is False      # no row, no measured hold
+    finally:
+        sender.close()
+
+
+class _FakeZMQ:
+    class Again(Exception):
+        pass
+
+    XPUB = LINGER = SNDHWM = RCVHWM = SNDTIMEO = XPUB_NODROP = DONTWAIT = 'opt'
+
+    class _Socket:
+        def setsockopt(self, *a, **k): pass
+        def bind(self, *a, **k): pass
+        def recv(self, *a, **k): raise _FakeZMQ.Again
+        def send(self, *a, **k): pass
+        def close(self, *a, **k): pass
+
+    def Context(self): return self
+    def socket(self, kind): return self._Socket()
+    def term(self): pass
+
+
+def test_auto_hand_sequence_survives_a_token_gap_without_aborting():
+    """An enable with no live target must be skipped, never raised.
+
+    request_mode('enable') raises when it has nothing legitimate to send. During
+    an ordinary token gap that used to abort the whole transmitter.
+    """
+    revo2 = pytest.importorskip('md_wla_revo2_live')
+    sender = revo2.Revo2HandCommandSender(
+        revo2.COMMAND_ENDPOINT, controller_id='c' * 8, session_id='a' * 32,
+        permit_actuation=True, zmq_module=_FakeZMQ(), validator=lambda packet: packet)
+    sender.start()
+    try:
+        assert sender.request_mode('arm', now_ns=lambda: 0) is not None
+        sender.mode = 'arm'
+        # No row offered and no measured hold: can_enable is False, and calling
+        # request_mode anyway is what must be avoided by the caller.
+        assert sender.can_enable(1_000) is False
+        with pytest.raises(revo2.BridgeError):
+            sender.request_mode('enable', now_ns=lambda: 1_000)
+    finally:
+        sender.close()
+
+
+def test_arm_is_resent_while_the_agent_still_reports_disarm():
+    """A rejected first arm must not deadlock the sequence.
+
+    The old logic required hands.mode == 'arm' AND reported == 'arm'; a rejected
+    arm left mode='arm' with reported='disarm', matching neither branch.
+    """
+    import inspect
+    import md_wla_continuous_control as live
+    source = inspect.getsource(live.run)
+    block = source.split("getattr(args, 'auto_hand_sequence'", 1)[1].split(
+        'if pump.future is None', 1)[0]
+    assert "hands.mode in (None, 'arm') and reported == 'disarm'" in block
+    assert 'hands.can_enable(now)' in block
+    assert 'AUTO_HAND_RETRY_NS' in block
+    # The raising call must sit behind the guard.
+    assert block.index('hands.can_enable(now)') < block.index("request_mode('enable')")

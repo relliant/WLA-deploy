@@ -21,6 +21,7 @@ import hashlib
 import json
 from pathlib import Path
 import time
+from urllib.parse import urlsplit
 import uuid
 import sys
 
@@ -198,6 +199,16 @@ def check_options(args):
                           + str(MAX_OBSERVATION_LEASE_MS) + '; the deployment default is '
                           + str(DEFAULT_OBSERVATION_LEASE_MS)
                           + ' ms and 200 restores the original per-wire contract')
+    if args.viewer:
+        if args.viewer_port is None:
+            # Same convention as the reference viewer: one thousand ports above
+            # the policy service, so one host can run several instances.
+            policy_port = urlsplit(MODEL_URL).port or 18077
+            args.viewer_port = policy_port + 1000
+        if not 1 <= args.viewer_port <= 65535:
+            raise BridgeError('--viewer-port must be between 1 and 65535')
+        if not args.viewer_bind:
+            raise BridgeError('--viewer-bind must name an address')
     if args.permit_hand_actuation:
         if not args.permit_body_actuation:
             raise BridgeError('hand commands require the body stream of this same entry: add --permit-body-actuation')
@@ -295,12 +306,18 @@ def run(args, *, selection: ModelSelection | None = None):
                 hand_command_endpoint=args.hand_command_endpoint or with_port(thor_address, HAND_COMMAND_PORT),
                 hand_controller_id=args.hand_controller_id,
                 auto_hand_sequence=args.auto_hand_sequence,
-                enable_at_measured_hold=args.enable_at_measured_hold)
+                enable_at_measured_hold=args.enable_at_measured_hold,
+                viewer=args.viewer,
+                viewer_port=args.viewer_port,
+                viewer_bind=args.viewer_bind,
+                viewer_assets=args.viewer_assets)
             report.update(hand_actuation_permitted=args.permit_hand_actuation,
                           hand_controller_id=args.hand_controller_id,
                           hand_command_endpoint=args.hand_command_endpoint if args.permit_hand_actuation else None)
             report.update(auto_hand_sequence=args.auto_hand_sequence,
-                          enable_at_measured_hold=args.enable_at_measured_hold)
+                          enable_at_measured_hold=args.enable_at_measured_hold,
+                          viewer=args.viewer, viewer_bind=args.viewer_bind,
+                          viewer_port=args.viewer_port)
             renewal_index = 0
 
             def refresh_clock():
@@ -372,6 +389,15 @@ def main(argv=None):
     parser.add_argument('--enable-at-measured-hold', action='store_true',
                         help='allow an enable whose target is the measured hand position, so the '
                              'hands can be tested while the body merely stands. Off by default.')
+    parser.add_argument('--viewer', action='store_true',
+                        help='serve the read-only monitoring page; it has no control '
+                             'endpoint and never publishes a token or hand command')
+    parser.add_argument('--viewer-port', type=int,
+                        help='page port; default is the policy port plus 1000')
+    parser.add_argument('--viewer-bind', default='0.0.0.0',
+                        help='page bind address; pass 127.0.0.1 to require an SSH tunnel')
+    parser.add_argument('--viewer-assets', type=Path,
+                        help='viewer payload root (default <repo>/assets/viewer)')
     parser.add_argument('--robot-address', type=ipv4,
                         help='explicit IPv4 of the robot wires this host reads (default: '
                              + ROBOT_ADDRESS + '; a wired data path changes only this)')

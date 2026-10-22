@@ -7,7 +7,7 @@
 > 控制器用 SONIC 原生 `--input-type zmq` 消费 protocol v4 token；无 token 时回到本地静止参考
 > 闭环持续运行，**无总时长限制、无 60 秒窗口、过期 token 只丢弃**。
 >
-> **验收范围仅限身体 token 交权。** 双手实际动作、断流回退、`o`/`O` 停止、长时间运行、
+> **验收范围：身体 token 交权与断流回退。** 双手实际动作、`o`/`O` 停止、长时间运行、
 > 跨机迁移均未验证，不得据本次结论视为通过。
 >
 > 权威操作说明：[docs/md_wla_native_v4_controller.md](docs/md_wla_native_v4_controller.md)
@@ -64,7 +64,8 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --thor-address 192.168.1
 1. 机器人终端按 `]`：ramp 到默认站姿并进入 CONTROL，确认机器人站稳。
 2. Thor 终端出现 `BODY_STREAM_PUBLISHING` 后，机器人终端按一次 `[` 交权。
 3. 状态行出现 `source=thor_token` 且 `token_age_ms` 为个位数，说明 token 正在被消费。
-4. Thor 终端输入 `arm`，确认接受后再输入 `enable`（或让 Thor 侧自动推进，见下）。
+4. Thor 终端输入 `arm`，确认接受后再输入 `enable`。**如果启动时加了
+   `--auto-hand-sequence`，第 3、4 步由发送器自动完成**，不需要输入。
 
 `]` 之前身体由本地静止参考闭环控制，可以一直站着；按 `[` 之后才消费 Thor token。
 没有新 token 时身体自动回到本地参考闭环，**不会停机**。
@@ -140,16 +141,27 @@ bash tools/md_wla_thor_live.sh 'Pick up the white block and place it on the blue
 - 观测租约 `--observation-lease-ms` 默认 500 ms，用于容忍链路突发到达；传 200 恢复原契约。
   理由与代价见 [双机启动说明](docs/md_wla_thor_robot_startup.md) 的“观测租约”小节。
 
-需要双手在没有 Thor 动作时也能使能（例如单独测手），追加两个参数：
+### 免手动 arm/enable
+
+加 `--auto-hand-sequence`，身体心跳变成 `enabled` 之后发送器自己按代理反馈的已确认模式推进
+`arm` → `enable`，操作者不需要在 Thor 终端输入任何东西：
 
 ```bash
 bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
   --thor-address 192.168.123.222 --robot-address 192.168.123.164 \
-  --enable-at-measured-hold --auto-hand-sequence
+  --auto-hand-sequence
 ```
 
-`--enable-at-measured-hold` 让 `enable` 的目标取手部反馈里的当前实测位置，不产生动作；
-`--auto-hand-sequence` 让身体心跳 enabled 之后按代理反馈的已确认模式自动推进 `arm` → `enable`。
+日志会打印 `hand arm: automatic (agent accepted_mode=disarm)` 随后
+`hand enable: automatic (agent accepted_mode=arm, target_source=plan_row)`。
+
+- `target_source=plan_row` 表示手部目标来自模型计划行（抓取任务正常路径）。
+- 若某次 `enable` 时正好没有可用计划行（token 间隙），发送器**跳过并重试**，不会中断；
+  它每 200 ms 重试一次，等下一行到达。
+- 如果操作者在 Thor 终端手动输入 `disarm`/`hold`，自动推进立即让位，不会覆盖操作者意图。
+
+需要在没有 Thor 动作时也能使能（例如单独试手），再加上 `--enable-at-measured-hold`：
+`enable` 的目标改取手部反馈里的当前实测位置，不产生动作。
 
  完整门槛、硬件前置与现场步骤见 [双机启动说明](docs/md_wla_thor_robot_startup.md)，
 换模型流程见 [模型切换说明](docs/model_switching.md)。
@@ -271,6 +283,7 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 - [Revo2 手部命令链](docs/md_wla_revo2_hand_control.md)
 - [模型切换说明](docs/model_switching.md)
 - [软件停止（G1 Job61877 控制器）](docs/md_wla_software_stop.md)
+- [只读 Web 监控页](docs/md_wla_web_viewer.md) — 身体/双手/相机/token 观测，无任何控制入口
 
 部署与迁移：
 

@@ -178,6 +178,11 @@ class R3SensorMixin:
             return
         self.camera_frame_number=number
         self.camera_stamp=source
+        jpeg=raw.get('images',{}).get(self.config['camera_key'])
+        if isinstance(jpeg,(bytes,bytearray)) and jpeg:
+            self.last_camera_jpeg=bytes(jpeg)
+            self.last_camera_jpeg_ns=received_ns
+            self.last_camera_jpeg_frame=number
         anchor=self._time(source,received_ns,'camera')
         bodies=[r for r in self.body if r[0]<=anchor]
         hands=[r for r in self.hands if all(t<=anchor for t in r[2])]
@@ -259,6 +264,14 @@ class R3SensorMixin:
         self.clock_map.require(time.monotonic_ns(),self.binding['robot_boot_id'])
         if not hasattr(self, 'body_status'):
             self.body_status=None
+        # Newest raw camera frame, kept for the read-only viewer. It is cached on
+        # arrival rather than on plan acceptance, so an operator can tell a live
+        # camera apart from a live body/hand pair while diagnosing a stall. This
+        # attribute is never read by the control or inference path.
+        if not hasattr(self, 'last_camera_jpeg'):
+            self.last_camera_jpeg=None
+            self.last_camera_jpeg_ns=None
+            self.last_camera_jpeg_frame=None
         sub=self.subscribers['feedback'];raw=sub.poll()
         if raw is not None:
             packet=validate_feedback(raw)

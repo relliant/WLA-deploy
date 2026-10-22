@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>G1 + Thor read-only viewer</title>
+<link rel="stylesheet" href="/static/viewer.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="title">
+    <strong>G1 + Thor</strong>
+    <span class="badge readonly">READ-ONLY</span>
+    <span class="badge" id="connection">connecting</span>
+  </div>
+  <div class="ages" id="ages"></div>
+</header>
+
+<main>
+  <section class="viewport-wrap">
+    <div id="viewport"></div>
+    <div class="viewport-bar">
+      <button type="button" id="reset-view">reset view</button>
+      <label><input type="checkbox" id="show-body" checked> body</label>
+      <label><input type="checkbox" id="show-hands" checked> hands</label>
+      <label class="stream"><input type="checkbox" id="stream-measured" checked>
+        <i class="sw measured"></i>measured</label>
+      <label class="stream"><input type="checkbox" id="stream-model" checked>
+        <i class="sw model"></i>model target</label>
+      <label class="stream"><input type="checkbox" id="stream-published">
+        <i class="sw published"></i>published</label>
+      <label class="invert" title="Flip the finger bend direction in this preview only">
+        <input type="checkbox" id="invert-fingers"> flip finger direction</label>
+    </div>
+    <p class="caveat">
+      Hand pose is a six-channel impression scaled onto each joint's URDF limit.
+      It is not a measured joint angle and not a calibrated coupling inverse.
+    </p>
+  </section>
+
+  <aside class="side">
+    <div class="panel">
+      <h2>camera</h2>
+      <div class="camera"><img id="camera" alt="ego_view"></div>
+      <p class="muted" id="camera-note">no frame yet</p>
+    </div>
+
+    <div class="panel">
+      <h2>streams</h2>
+      <table class="kv" id="status-table"></table>
+    </div>
+
+    <div class="panel">
+      <h2>token</h2>
+      <table class="kv" id="token-table"></table>
+    </div>
+
+    <div class="panel">
+      <h2>hand channels</h2>
+      <table class="channels" id="channel-table"></table>
+    </div>
+  </aside>
+</main>
+
+<section class="charts">
+  <div class="charts-head">
+    <h2>joint curves</h2>
+    <label>window
+      <select id="chart-window">
+        <option value="10">10 s</option>
+        <option value="30" selected>30 s</option>
+        <option value="60">60 s</option>
+      </select>
+    </label>
+    <button type="button" id="clear-charts">clear</button>
+  </div>
+  <div class="chart-grid" id="chart-grid"></div>
+  <div class="joint-table-wrap">
+    <div class="joint-table-head">body joints, measured (rad)</div>
+    <table class="joints" id="joint-table"></table>
+  </div>
+</section>
+
+<script type="module" src="/static/app.mjs"></script>
+</body>
+</html>

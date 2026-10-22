@@ -253,6 +253,16 @@ class Revo2HandCommandSender:
         self.mode = mode
         return self._publish(mode, targets=targets, now_ns=now)
 
+    def can_enable(self, now_ns):
+        """True when an enable would have a legitimate target right now.
+
+        Auto-start calls this before request_mode('enable') because that call
+        raises when no target is available. Without the pre-check a token gap
+        would abort the whole transmitter instead of simply retrying later.
+        """
+        targets, _source = self._enable_targets(now_ns)
+        return targets is not None
+
     def _row_current(self, now_ns):
         return (self.last_row is not None and self.row_deadline_ns is not None
                 and now_ns < self.row_deadline_ns)

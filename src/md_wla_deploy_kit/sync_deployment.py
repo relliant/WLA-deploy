@@ -62,6 +62,10 @@ THOR_FILES = (
     # Referenced by md_wla-thor.service.example's ExecStart. It was missing from
     # this list, so the template shipped but the launcher it points at never did.
     'launch_md_wla_thor_service.py',
+    # Optional read-only monitoring page. Only the module ships here: its static
+    # files and the generated assets/viewer payload are copied by hand, because
+    # this tool deliberately transfers flat .py files only.
+    'md_wla_viewer.py',
     'thor_model_service.py',
     'wla_model_selection.py',
 )
