@@ -417,3 +417,70 @@ def test_the_viewer_ignores_a_non_positive_mesh_scale():
     scene = (ROOT / 'scripts/viewer_static/scene.mjs').read_text()
     assert 'scaleIsUsable' in scene
     assert 'value > 0' in scene
+
+
+@requires_sources
+def test_hands_mount_on_the_rubber_hand_flange_and_point_along_the_forearm():
+    """The hand flange is the URDF's *_rubber_hand link, not the wrist joint.
+
+    Attaching to ``wrist_yaw_link`` put the hand inside the forearm, and its own
+    frame measures fingers along +Z while the flange faces +X, so the hand also
+    came out rotated by 90 degrees.
+    """
+    import math
+    prepare = load_module()
+    body = prepare.build_tree(G1_URDF, package_roots={}, joint_order=native_order(),
+                              mesh_prefix='body', mesh_sink={},
+                              rgba=(0.5, 0.5, 0.5, 1.0))
+    hands, _ = prepare.build_hands(REVO2, body_links={b['name'] for b in body['bodies']})
+    names = {b['name'] for b in body['bodies']}
+    for side in ('left', 'right'):
+        hand = hands['hands'][side]
+        assert hand['attachment'] == f'{side}_rubber_hand'
+        assert hand['attachment'] in names
+        quat = hand['mount']['quat_wxyz']
+        assert len(quat) == 4 and abs(math.hypot(*quat) - 1.0) < 1e-9
+        # The mount must rotate the hand's +Z onto the flange's +X.
+        w, x, y, z = quat
+        rotated = [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]
+        assert rotated[0] == pytest.approx(1.0, abs=1e-9)
+        assert rotated[1] == pytest.approx(0.0, abs=1e-9)
+        assert rotated[2] == pytest.approx(0.0, abs=1e-9)
+
+
+@requires_sources
+def test_the_urdf_placeholder_hand_is_not_drawn():
+    """Its own blocky hand would otherwise overlap the Revo2 geometry."""
+    prepare = load_module()
+    body = prepare.build_tree(G1_URDF, package_roots={}, joint_order=native_order(),
+                              mesh_prefix='body', mesh_sink={},
+                              rgba=(0.5, 0.5, 0.5, 1.0))
+    for side in ('left', 'right'):
+        link = next(b for b in body['bodies'] if b['name'] == f'{side}_rubber_hand')
+        assert link['visuals'] == []
+        assert not any(name.endswith(f'{side}_rubber_hand') for name in body['meshes'])
+
+
+def test_the_hand_overlay_applies_the_declared_mount():
+    hands = (ROOT / 'scripts/viewer_static/hands.mjs').read_text()
+    assert 'hand.mount' in hands
+    assert 'mountQuat' in hands
+    assert 'mountPos' in hands
+
+
+def test_the_demo_holds_the_legs_still():
+    """Swinging all 29 joints made a standing robot look like it was shaking."""
+    viewer = (ROOT / 'scripts/md_wla_viewer.py').read_text()
+    block = viewer.split('def demo_stance')[1].split('\ndef ')[0]
+    assert 'DEMO_LEFT_LEG' in viewer and 'DEMO_RIGHT_LEG' in viewer
+    # Legs are initialised to zero and never assigned in the swap block.
+    for index in (0, 3, 6, 9):
+        assert f'pose[{index}]' not in block
+    assert 'pose[12]' in block   # waist still moves
+
+
+def test_the_page_ignores_an_out_of_order_snapshot():
+    """A slow reply must not move the robot backwards for a frame."""
+    app = (ROOT / 'scripts/viewer_static/app.mjs').read_text()
+    assert 'appliedRevision' in app
+    assert 'snapshot.revision <=' in app

@@ -360,6 +360,10 @@ def demo_feed(store, *, period_s=1 / 30, stop=None, duration_s=None):
 
     Every value is generated here, so the page must label this mode as synthetic.
     Nothing is published anywhere: this only fills the read-only store.
+
+    The motion is deliberately a stable stance with a small upper-body sway. An
+    earlier version swung every one of the 29 joints, legs included, which made a
+    standing robot look like it was shaking and was mistaken for a render fault.
     """
     import math as _math
     started = time.monotonic()
@@ -368,7 +372,7 @@ def demo_feed(store, *, period_s=1 / 30, stop=None, duration_s=None):
         elapsed = time.monotonic() - started
         if duration_s is not None and elapsed > duration_s:
             return
-        body = [_math.sin(elapsed * 1.3 + index * 0.31) * 0.25 for index in range(29)]
+        body = demo_stance(elapsed)
         hand = [0.5 + 0.5 * _math.sin(elapsed * 2.0 + slot * 0.5)
                 for slot in range(HAND_CHANNELS)]
         store.update(
@@ -391,6 +395,37 @@ def demo_feed(store, *, period_s=1 / 30, stop=None, duration_s=None):
                              frame_number=step)
         step += 1
         time.sleep(period_s)
+
+
+# Joint order follows BodyJointNames(): 6 left leg, 6 right leg, 3 waist,
+# 7 left arm, 7 right arm.
+DEMO_LEFT_LEG = range(0, 6)
+DEMO_RIGHT_LEG = range(6, 12)
+DEMO_WAIST = range(12, 15)
+DEMO_LEFT_ARM = range(15, 22)
+DEMO_RIGHT_ARM = range(22, 29)
+
+
+def demo_stance(elapsed):
+    """A standing pose with a gentle upper-body sway.
+
+    Legs are held at zero so the robot stands still. Only the waist, shoulders
+    and elbows move, which keeps the demonstration visibly alive without the
+    whole body oscillating.
+    """
+    import math as _math
+    pose = [0.0] * 29
+    sway = _math.sin(elapsed * 0.6)
+    swing = _math.sin(elapsed * 1.1)
+    pose[12] = 0.06 * sway                      # waist yaw
+    pose[13] = 0.02 * sway                      # waist roll
+    pose[15] = 0.05 * swing                     # left shoulder pitch
+    pose[16] = 0.04 * swing                     # left shoulder roll
+    pose[18] = -0.10 + 0.06 * swing             # left elbow
+    pose[22] = 0.05 * swing                     # right shoulder pitch
+    pose[23] = -0.04 * swing                    # right shoulder roll
+    pose[25] = -0.10 - 0.06 * swing             # right elbow
+    return pose
 
 
 def synthetic_png(width=320, height=240):

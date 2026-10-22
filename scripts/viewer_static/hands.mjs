@@ -45,6 +45,15 @@ export class HandOverlay {
         const renderable = await buildModel(
           { bodies: hand.bodies, joints: hand.joints, meshes: hand.meshes },
           { color: stream.color, opacity: stream.opacity });
+        // Apply the declared mount transform. The flange faces +X along the
+        // forearm while the hand measures its fingers along +Z, so an identity
+        // mount would leave every hand inside the forearm and turned 90 degrees.
+        const mount = hand.mount ?? {};
+        const mountPos = mount.pos ?? [0, 0, 0];
+        const mountQuat = mount.quat_wxyz ?? [1, 0, 0, 0];
+        renderable.group.position.set(mountPos[0], mountPos[1], mountPos[2]);
+        renderable.group.quaternion.set(
+          mountQuat[1], mountQuat[2], mountQuat[3], mountQuat[0]);
         // A hand model carries no joint values of its own until a sample arrives,
         // so start fully hidden rather than collapsed at zero.
         renderable.apply(null);

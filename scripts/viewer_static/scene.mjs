@@ -200,8 +200,8 @@ export function createViewport(container) {
   grid.rotation.x = Math.PI / 2;
   grid.position.z = -0.02;
   scene.add(grid);
-  const axes = new THREE.AxesHelper(0.22);
-  scene.add(axes);
+  // No AxesHelper at the origin: the world origin is the pelvis, so its red and
+  // green arms poke out of the robot's hip and read as a rendering artefact.
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(...HOME_TARGET);
@@ -209,8 +209,6 @@ export function createViewport(container) {
   controls.minDistance = 0.15;
   controls.maxDistance = 12;
   controls.update();
-
-  let frameHelper = null;
 
   const resize = () => {
     const width = container.clientWidth || 640;
@@ -242,16 +240,13 @@ export function createViewport(container) {
       controls.target.set(...HOME_TARGET);
       controls.update();
     },
-    // Draw the model's real bounds so an operator can tell a wrong camera from an
-    // invisible mesh. The camera is deliberately NOT repositioned from these
-    // bounds: home() is the one known-good view.
-    frame: (object, options = {}) => {
+    // Measure the model's real bounds. This only reports numbers now: the red
+    // outline it used to draw was a debugging aid and is not wanted in normal
+    // use, while the numbers still feed the on-page diagnostic line.
+    bounds: object => {
       object.updateWorldMatrix(true, true);
       const box = new THREE.Box3().setFromObject(object);
       if (box.isEmpty()) return null;
-      if (frameHelper) scene.remove(frameHelper);
-      frameHelper = new THREE.Box3Helper(box, options.color ?? 0xff3366);
-      scene.add(frameHelper);
       const center = new THREE.Vector3();
       const size = new THREE.Vector3();
       box.getCenter(center);

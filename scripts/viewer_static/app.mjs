@@ -234,6 +234,11 @@ function toggleChart(jointIndex) {
 async function pollSnapshot() {
   try {
     const snapshot = await fetchJson('/api/snapshot');
+    // Ignore an out-of-order response. Polling starts a new request every 50 ms,
+    // so a slow reply can land after a newer one; applying it would move the
+    // robot backwards for one frame, which reads as shaking.
+    if (snapshot.revision <= (state.appliedRevision ?? -1)) return;
+    state.appliedRevision = snapshot.revision;
     state.snapshot = snapshot;
     state.lastSnapshotAt = performance.now();
     renderMode(snapshot);
@@ -362,7 +367,7 @@ async function startThreeDimensional() {
   viewport.add(state.body.group);
   // The box is drawn for diagnosis only; the camera uses the reviewed home view
   // so no bounds arithmetic can blank the scene.
-  const framed = viewport.frame(state.body.group);
+  const framed = viewport.bounds(state.body.group);
   viewport.home();
   state.overlay = await new HandOverlay(viewport, hands, robot, state.body.nodes).build();
   const loadedMeshes = state.body.meshCount;

@@ -47,8 +47,20 @@ DEFAULT_JOINT_CONTRACT = ROOT / 'native/md_wla/body_observation.hpp'
 HAND_CHANNELS = ('thumb_flex', 'thumb_opposition', 'index', 'middle', 'ring', 'pinky')
 FINGERS = ('index', 'middle', 'ring', 'pinky')
 EXPECTED_HAND_JOINTS = 11
-# Where each hand model hangs in the body tree.
-HAND_ATTACHMENT = {'left': 'left_wrist_yaw_link', 'right': 'right_wrist_yaw_link'}
+# Where each hand model hangs in the body tree. The G1 URDF ends each arm with a
+# ``*_rubber_hand`` placeholder link whose frame is the real mounting flange: it
+# sits 41.5 mm beyond the wrist yaw joint and its mesh extends along +X, i.e.
+# along the forearm. Attaching to ``wrist_yaw_link`` instead put the hand inside
+# the forearm and kept it pointing along +Z, 90 degrees out of alignment.
+HAND_ATTACHMENT = {'left': 'left_rubber_hand', 'right': 'right_rubber_hand'}
+# The Revo2 description measures fingers along its own +Z, while the G1 flange
+# faces +X. Rotating +90 degrees about Y maps +Z onto +X, so the fingers follow
+# the forearm. Both hands use the same rotation because the two Revo2 models are
+# mirrored in Y, which keeps the palms facing each other.
+HAND_MOUNT_QUAT_WXYZ = [0.7071067811865476, 0.0, 0.7071067811865476, 0.0]
+# The URDF's own hand is a solid placeholder, not the Revo2 geometry. Keeping its
+# visual would draw two overlapping hands in different poses.
+PLACEHOLDER_HAND_SUFFIX = '_rubber_hand'
 
 DEFAULT_VISUAL_RGBA = (0.72, 0.74, 0.78, 1.0)
 HAND_VISUAL_RGBA = {'left': (0.86, 0.63, 0.43, 1.0), 'right': (0.43, 0.63, 0.86, 1.0)}
@@ -232,6 +244,12 @@ def build_tree(urdf_path, *, package_roots, joint_order, mesh_prefix, mesh_sink,
         visuals = []
         for position, visual in enumerate(link.findall('visual')):
             label = f'{name} visual {position}'
+            if name.endswith(PLACEHOLDER_HAND_SUFFIX):
+                # Keep the link so the Revo2 hand has a flange to hang from, but
+                # skip its own blocky hand entirely: neither its visual nor its
+                # mesh record is wanted, otherwise the payload would reference a
+                # file that is never written.
+                break
             mesh_element = visual.find('geometry/mesh')
             if mesh_element is None:
                 continue  # primitive geometry has no STL to serve
@@ -367,10 +385,18 @@ def build_hands(revo2_dir, *, body_links=None):
             fail(f'body tree has no attachment link {attachment!r} for the {side} hand')
         hands[side] = {
             'attachment': attachment,
+            'mount': {
+                'pos': [0.0, 0.0, 0.0],
+                'quat_wxyz': list(HAND_MOUNT_QUAT_WXYZ),
+                'note': (
+                    'The Revo2 description measures its fingers along +Z, while this '
+                    'flange faces +X along the forearm, so the mount rotates +Z onto '
+                    '+X. This affects only the preview; no commanded value changes.'),
+            },
             'attachment_note': (
-                'The hand root is mounted at this body link with an identity offset. '
-                'A real mount may need a rotation; it only affects this preview and is '
-                'adjustable here without touching any commanded value.'),
+                'The URDF ends each arm with a *_rubber_hand placeholder; that link '
+                'is the real mounting flange, and its own visual is hidden so the '
+                'Revo2 geometry is the only hand drawn.'),
             'joint_names': payload['joint_names'],
             'joints': payload['joints'],
             'bodies': payload['bodies'],
