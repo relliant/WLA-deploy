@@ -202,3 +202,65 @@ def test_demo_feed_fills_the_store_without_touching_anything_else():
     assert snapshot['body']['q'] is not None
     assert snapshot['hands']['measured']['left'] is not None
     assert snapshot['token']['frame_index'] is not None
+
+
+def test_a_busy_port_explains_itself_instead_of_printing_a_traceback(tmp_path, capsys):
+    """An occupied port is an operational fact, so it must not look like a fault."""
+    viewer = load_module()
+    holder = viewer.ViewerServer(viewer.ViewerStore(), port=0, bind='127.0.0.1')
+    try:
+        with pytest.raises(SystemExit) as failure:
+            viewer.main(['--port', str(holder.port), '--bind', '127.0.0.1',
+                         '--assets', str(ASSETS)])
+        message = str(failure.value)
+        assert 'already in use' in message
+        assert 'ss -ltnp' in message
+        assert '--port' in message
+    finally:
+        holder.close()
+
+
+def test_code_is_revalidated_so_a_stale_page_cannot_masquerade_as_broken(serving):
+    """An hour-old app.mjs after an rsync update looks exactly like a broken page."""
+    _viewer, _store, base = serving
+    page = get(base + '/')
+    module = get(base + '/static/app.mjs')
+    assert 'no-store' in page.headers['Cache-Control']
+    assert 'no-store' in module.headers['Cache-Control']
+    # Meshes are immutable and large, so they may be cached hard.
+    stl = get(base + '/assets/meshes/body/pelvis.STL.gz')
+    assert 'max-age' in stl.headers['Cache-Control']
+
+
+def test_the_empty_viewport_overlay_can_actually_be_hidden():
+    """`hidden` is a UA display:none that any author rule beats.
+
+    .viewport-empty sets display:grid, so without an explicit [hidden] rule the
+    notice stayed visible and painted over the 3D canvas. The page then looked
+    like it had no data while the snapshot was complete.
+    """
+    css = (ROOT / 'scripts/viewer_static/viewer.css').read_text()
+    assert '.viewport-empty[hidden]' in css
+    assert 'display: none' in css.split('.viewport-empty[hidden]')[1].split('}')[0]
+
+    app = (ROOT / 'scripts/viewer_static/app.mjs').read_text()
+    # A stale placeholder must never survive once the reason is known.
+    notice = app.split('function renderViewportNotice')[1].split('\nfunction ')[0]
+    assert "notice.textContent = ''" in notice
+    assert 'waiting for the first sample' in notice
+
+
+def test_the_canvas_css_owns_the_layout_size():
+    """The renderer is sized with updateStyle=false, so CSS must set width/height.
+
+    Without this the canvas lays out at its backing-store size (width times the
+    device pixel ratio). On a HiDPI screen it becomes twice the container and
+    `overflow: hidden` reveals only the top-left quarter of the render, which
+    looks exactly like an empty scene.
+    """
+    css = (ROOT / 'scripts/viewer_static/viewer.css').read_text()
+    rule = css.split('#viewport canvas')[1].split('}')[0]
+    assert 'width: 100%' in rule
+    assert 'height: 100%' in rule
+    scene = (ROOT / 'scripts/viewer_static/scene.mjs').read_text()
+    assert 'renderer.setSize(width, height, false)' in scene

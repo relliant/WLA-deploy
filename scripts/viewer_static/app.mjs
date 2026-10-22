@@ -24,6 +24,38 @@ const state = {
 
 const element = id => document.getElementById(id);
 
+// A viewer that fails to load must say so. Without this, a missing mesh, an
+// unreachable three.js bundle or a browser without WebGL all look identical: the
+// page shell appears with every panel empty and no explanation.
+function showFatal(message) {
+  const banner = element('fatal');
+  if (banner) {
+    banner.textContent = message;
+    banner.hidden = false;
+  }
+  const badge = element('connection');
+  if (badge) {
+    badge.textContent = 'viewer failed';
+    badge.className = 'badge bad';
+  }
+  console.error('viewer:', message);
+}
+
+function setViewportDiagnostic(message, isBad = false) {
+  const diagnostic = element('viewport-diagnostic');
+  if (!diagnostic) return;
+  diagnostic.textContent = message;
+  diagnostic.classList.toggle('bad', isBad);
+}
+
+window.addEventListener('error', event => {
+  showFatal('load error: ' + (event.message || 'unknown'));
+});
+window.addEventListener('unhandledrejection', event => {
+  const reason = event.reason;
+  showFatal('unhandled rejection: ' + (reason?.message ?? String(reason)));
+});
+
 function text(value, fallback = 'unavailable') {
   return value === null || value === undefined ? fallback : String(value);
 }
@@ -44,6 +76,43 @@ async function fetchJson(url) {
   const response = await fetch(url, { cache: 'no-store' });
   if (!response.ok) throw new Error(url + ' -> ' + response.status);
   return response.json();
+}
+
+// An empty canvas is indistinguishable from a broken one, so say which it is.
+function renderViewportNotice(snapshot) {
+  const notice = element('viewport-empty');
+  if (!notice) return;
+  if (snapshot?.has_body === true) {
+    notice.hidden = true;
+    notice.textContent = '';
+    return;
+  }
+  // Always rewrite the text: leaving the initial placeholder would claim the
+  // page is still waiting even when it knows exactly why nothing is drawn.
+  notice.textContent = snapshot === null
+    ? 'waiting for the first sample'
+    : snapshot?.mode === 'demo'
+      ? 'demo is running but has not published a sample yet'
+      : 'no measured body data yet: the page is connected, but this sender has '
+        + 'no body/29-joint sample. Start the robot side, or run the viewer with '
+        + '--demo to check the page itself.';
+  notice.hidden = false;
+}
+
+function renderMode(snapshot) {
+  const badge = element('mode');
+  if (!badge) return;
+  const mode = snapshot?.mode;
+  if (mode === 'demo') {
+    badge.textContent = 'SYNTHETIC DEMO';
+    badge.className = 'badge demo';
+  } else if (mode === 'live') {
+    badge.textContent = 'live';
+    badge.className = 'badge';
+  } else {
+    badge.textContent = 'mode unknown';
+    badge.className = 'badge';
+  }
 }
 
 function renderStatus(snapshot) {
@@ -167,6 +236,8 @@ async function pollSnapshot() {
     const snapshot = await fetchJson('/api/snapshot');
     state.snapshot = snapshot;
     state.lastSnapshotAt = performance.now();
+    renderMode(snapshot);
+    renderViewportNotice(snapshot);
     renderStatus(snapshot);
     renderAges(snapshot);
     renderToken(snapshot);
@@ -174,6 +245,10 @@ async function pollSnapshot() {
     renderJointTable(snapshot);
     if (state.body && Array.isArray(snapshot?.body?.q)) {
       state.body.apply(snapshot.body.q);
+      state.body.group.visible = element('show-body').checked;
+    } else if (state.body) {
+      // Hide rather than draw a guessed pose, and let the notice explain why.
+      state.body.group.visible = false;
     }
     if (state.overlay) {
       state.overlay.update(snapshot, { invertDirection: state.invert });
@@ -219,7 +294,9 @@ async function pollCamera() {
 }
 
 function bindControls() {
-  element('reset-view').addEventListener('click', () => viewport.resetView());
+  element('reset-view').addEventListener('click', () => {
+    if (viewport) viewport.resetView(state.body ? state.body.group : null);
+  });
   element('show-body').addEventListener('change', event => {
     if (state.body) state.body.group.visible = event.target.checked;
   });
@@ -259,20 +336,108 @@ function bindControls() {
   element('joint-table').addEventListener('mousemove', () => { dragged = true; });
 }
 
-const viewport = createViewport(element('viewport'));
+let viewport = null;
 
-async function start() {
-  bindControls();
+async function requireAsset(url) {
+  const response = await fetch(url, { cache: 'no-store' });
+  if (!response.ok) {
+    throw new Error(url + ' -> HTTP ' + response.status
+      + ' (copy assets/viewer and tools/viewer_static to the host)');
+  }
+  return response;
+}
+
+async function startThreeDimensional() {
+  await requireAsset('/assets/vendor/three.bundle.js');
   const [robot, hands] = await Promise.all([
     fetchJson('/assets/robot.json'),
     fetchJson('/assets/hands.json'),
   ]);
   state.robot = robot;
   state.hands = hands;
-  state.body = await buildModel(robot);
+  state.body = await buildModel(robot, {
+    onProgress: (done, total) => setViewportDiagnostic(
+      '3D loading meshes ' + done + '/' + total),
+  });
   viewport.add(state.body.group);
+  // The box is drawn for diagnosis only; the camera uses the reviewed home view
+  // so no bounds arithmetic can blank the scene.
+  const framed = viewport.frame(state.body.group);
+  viewport.home();
   state.overlay = await new HandOverlay(viewport, hands, robot, state.body.nodes).build();
-  addChart(0);
+  const loadedMeshes = state.body.meshCount;
+  const size = state.body.size;
+  setViewportDiagnostic(
+    '3D meshes=' + loadedMeshes + '/' + state.body.nodes.length
+      + ' size=' + [size.x, size.y, size.z].map(value => value.toFixed(2)).join('x'),
+    loadedMeshes === 0);
+  console.info('viewer: meshes=' + loadedMeshes + ' bodies=' + state.body.nodes.length
+    + ' extent=' + size.x.toFixed(2) + 'x' + size.y.toFixed(2) + 'x'
+    + size.z.toFixed(2) + ' m');
+  console.info('viewer: frame=' + (framed ? 'ok' : 'empty')
+    + ' camera=' + viewport.camera.position.toArray().map(value => value.toFixed(2)).join(',')
+    + ' target=' + viewport.controls.target.toArray().map(value => value.toFixed(2)).join(','));
+  // Inspect one real mesh so an invisible-but-loaded model can be diagnosed
+  // without browser developer tools.
+  let probe = 'no mesh';
+  for (const node of state.body.nodes) {
+    const child = node.children[0];
+    if (child) {
+      const attributes = child.geometry?.attributes ?? {};
+      probe = 'v=' + (attributes.position?.count ?? 0)
+        + ' n=' + (attributes.normal?.count ?? 0)
+        + ' mat=' + (child.material?.type ?? '?')
+        + ' op=' + (child.material?.opacity ?? '?')
+        + ' vis=' + child.visible + '/' + node.visible + '/' + state.body.group.visible;
+      break;
+    }
+  }
+  if (framed) {
+    setViewportDiagnostic('3D meshes=' + loadedMeshes + ' size='
+      + [size.x, size.y, size.z].map(value => value.toFixed(2)).join('x')
+      + ' cam=' + viewport.camera.position.toArray()
+        .map(value => value.toFixed(1)).join(',') + ' | ' + probe, loadedMeshes === 0);
+  }
+  if (loadedMeshes === 0) {
+    showFatal('no body mesh loaded: /assets/meshes/**/*.STL.gz is missing on the host');
+  } else if (!framed) {
+    setViewportDiagnostic('3D meshes=' + loadedMeshes + ' but frame bounds are empty', true);
+    showFatal('body meshes loaded, but their world bounds are empty; check mesh transforms');
+  } else if (size.y < 0.2) {
+    // A real G1 is about 1.3 m tall on its vertical axis. A tiny vertical
+    // extent means the up axis or the mesh scale is wrong, which would have
+    // looked like an empty scene.
+    showFatal('the 3D model is only ' + size.y.toFixed(2)
+      + ' m tall on its vertical axis, so it cannot be framed correctly');
+  }
+  return true;
+}
+
+async function start() {
+  bindControls();
+
+  // The tables, camera and curves are plain DOM and must survive a 3D failure.
+  try {
+    viewport = createViewport(element('viewport'));
+    await startThreeDimensional();
+  } catch (error) {
+    const notice = element('viewport-empty');
+    if (notice) {
+      notice.hidden = false;
+      notice.textContent = '3D unavailable: ' + error.message
+        + ' - the camera and curves below still work.';
+    }
+    showFatal('3D unavailable: ' + error.message);
+    // The joint table needs only the joint names; fetch them even without three.js.
+    if (!state.robot) {
+      try {
+        state.robot = await fetchJson('/assets/robot.json');
+      } catch (assetError) {
+        showFatal('robot.json could not be read: ' + assetError.message);
+      }
+    }
+  }
+  if (state.robot) addChart(0);
 
   setInterval(pollSnapshot, POLL_MS);
   setInterval(pollHistory, HISTORY_MS);
@@ -285,9 +450,4 @@ async function start() {
   pollCamera();
 }
 
-start().catch(error => {
-  const badge = element('connection');
-  badge.textContent = 'viewer failed: ' + error.message;
-  badge.className = 'badge bad';
-  console.error(error);
-});
+start().catch(error => showFatal(error.message));

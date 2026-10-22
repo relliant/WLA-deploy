@@ -70,10 +70,16 @@ def sha256_of(path):
     return digest.hexdigest()
 
 
-def numbers(text, count, label):
-    """Parse a whitespace separated URDF attribute of an exact arity."""
+def numbers(text, count, label, default=0.0):
+    """Parse a whitespace separated URDF attribute of an exact arity.
+
+    ``default`` matters per attribute: an omitted ``<origin xyz>`` really is the
+    origin, but an omitted ``<mesh scale>`` is 1, not 0. Returning zeros for the
+    scale collapsed every vertex of every mesh onto the origin, which rendered as
+    an invisible robot with a correct vertex count.
+    """
     if text is None:
-        return [0.0] * count
+        return [default] * count
     parts = text.split()
     if len(parts) != count:
         fail(f'{label} must have {count} components, got {text!r}')
@@ -235,7 +241,8 @@ def build_tree(urdf_path, *, package_roots, joint_order, mesh_prefix, mesh_sink,
             if mesh_name in meshes and meshes[mesh_name]['source_file'] != source.name:
                 fail(f'mesh name collision: {mesh_name}')
             position_vector, quat = origin_of(visual, label)
-            scale = numbers(mesh_element.get('scale'), 3, label + ' scale')
+            scale = numbers(mesh_element.get('scale'), 3, label + ' scale',
+                            default=1.0)
             meshes[mesh_name] = {
                 'url': f'meshes/{mesh_name}.STL.gz',
                 'source_file': str(source),

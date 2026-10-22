@@ -204,3 +204,114 @@ python3 -B -m pytest tests/thor_ops/test_viewer_assets.py \
 
 The asset tests read the archived URDF sources and skip when those are absent.
 The rest run with no hardware and no camera.
+
+## Rendering pitfalls
+
+Every entry below produced the *same* visible symptom — an empty viewport — while
+the backend, the payload and the camera were all correct. Diagnosing that by
+guesswork cost several rounds, so each one is now guarded by a test.
+
+### The canvas needs its size from CSS
+
+The renderer is created with `renderer.setSize(width, height, false)`. That
+third argument means *do not touch the element style*, so three.js only sets the
+backing-store attributes (`canvas.width = width * devicePixelRatio`). With no
+CSS size the element lays out at its backing-store size, which on a HiDPI screen
+is twice the container. `overflow: hidden` then reveals only the top-left
+quarter of the render — and the robot sits in the centre, just outside the
+visible area.
+
+```css
+#viewport canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+```
+
+`setSize(..., false)` and that CSS rule are one inseparable contract. Copying
+only the call is what broke this viewer for several rounds.
+
+### `[hidden]` loses to any author rule
+
+The "waiting for the first sample" overlay is hidden with `notice.hidden = true`.
+That is only a UA-stylesheet `display: none`, which any author rule beats, and
+`.viewport-empty` sets `display: grid`. The overlay therefore stayed visible and
+opaque, painting over a perfectly good canvas while the snapshot was complete.
+
+```css
+.viewport-empty[hidden] { display: none; }
+```
+
+### The world stays Z-up; the camera is what turns
+
+The URDF is Z-up and `robot.json` says `up_axis: "Z"`. Rotating the model into a
+Y-up world adds a transform that is easy to get wrong and hard to see. Instead
+the world keeps the URDF frame and the camera declares its own up vector:
+
+```js
+camera.up.set(0, 0, 1);
+grid.rotation.x = Math.PI / 2;   // the ground plane is XY in a Z-up world
+```
+
+### Body nodes are flat, because FK returns absolute poses
+
+`forwardKinematics()` returns poses in the model's root frame. Parenting each
+body node under its parent and then assigning that same absolute pose as the
+child's *local* position applies every ancestor offset twice: the left ankle
+landed at z = -2.42 m instead of -0.76 m and the body scattered into a 4.6 m
+cloud of parts. Every body node must be a direct child of one group.
+
+### Gzip meshes are parsed from bytes, not loaded by URL
+
+`STLLoader.load()` delegates to `FileLoader` and cannot be told to decompress.
+Relying on `Content-Encoding: gzip` makes the geometry path depend on proxy
+behaviour that differs between hosts. Fetch the bytes, decompress explicitly when
+the gzip magic is present, then parse:
+
+```js
+let data = await response.arrayBuffer();
+const head = new Uint8Array(data, 0, Math.min(2, data.byteLength));
+if (head[0] === 0x1f && head[1] === 0x8b) {           // gzip magic
+  data = await new Response(new Blob([data]).stream()
+    .pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+const geometry = new STLLoader().parse(data);
+```
+
+### An omitted `<mesh scale>` is 1, not 0
+
+This was the bug that kept the robot invisible through several rounds of
+diagnosis, and it is worth understanding because every signal looked healthy.
+
+The URDF omits `<scale>` on almost every mesh, where the standard default is 1.
+The generator parsed the attribute with a helper that returned zeros for a
+missing value, so `robot.json` declared `"scale": [0, 0, 0]` for all 34 meshes.
+The viewer then called `geometry.scale(0, 0, 0)`.
+
+The result is deceptive:
+
+| Signal | Value | Why it looks fine |
+| --- | --- | --- |
+| vertex count | 63648 | untouched by scaling |
+| vertex coordinates | all `0.0000` | collapsed onto the origin |
+| geometry bounding box | `0,0,0 .. 0,0,0` | correct for the collapsed data |
+| node/mesh visibility | `true/true/true` | nothing is hidden |
+| material | `MeshLambertMaterial`, opacity 1 | nothing is transparent |
+
+Degenerate triangles at a single point draw no pixels, so the robot vanished
+while the line helpers, the ground grid and the diagnostic box all still
+rendered. The rule is that a default belongs to the attribute: an omitted origin
+is `0,0,0`, but an omitted scale is `1,1,1`. The viewer additionally ignores any
+non-positive scale, so a stale payload cannot erase the geometry again.
+
+### Telling a blank viewport apart from a broken one
+
+An empty canvas has several unrelated causes, so the page reports what it knows
+instead of leaving the operator to guess:
+
+| Signal | Meaning |
+| --- | --- |
+| `SYNTHETIC DEMO` / `live` badge | which data mode is being served |
+| in-viewport notice | no body sample yet, and why |
+| red banner | a failed asset, no mesh loaded, or WebGL unavailable |
+| top-left `3D meshes=… size=… cam=…` | what actually loaded and where the camera sits |
+
+The camera and the joint curves are plain DOM, so they keep working when WebGL
+is unavailable; only the 3D view degrades.

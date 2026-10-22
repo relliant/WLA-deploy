@@ -1,0 +1,43 @@
+---
+description: Deployment code is edited locally and synced one way to Thor/robot; never edited on the host.
+alwaysApply: true
+---
+
+# 部署代码只有一个源：本仓库
+
+Thor 与 G1 机器人上的代码是**产物**，不是源。任何修改都在本仓库完成后，再用
+`sync_deployment.py` 单向推送。
+
+## 规则
+
+- **禁止**在 Thor 或机器人上直接编辑 `tools/*.py`。一次现场热修就会让主机上的
+  内容不属于任何提交，此后无法判断“跑的是哪一版”。
+- 修改顺序固定：本地改 → 本地跑测试 → `--check` 看差异 → 同步 → `--check` 复核。
+- 同步被 `refused` 时**不要**急着加 `--replace`。先取回主机那版做 diff：
+  `ssh mondo-thor 'cp <file> /tmp/probe.py'` 再 `scp` 回来。
+  `--replace` 只在确认本地是主机内容的**超集**（删除行数为 0）时才用。
+- 取回的证据文件在看守工作完成前不要删除。
+
+## 常用命令
+
+```bash
+# 看差异，不写任何东西
+python3 src/md_wla_deploy_kit/sync_deployment.py --host thor \
+  --target-root /home/nvidia/lsy/md_wla_depoly/g1_brainco --check
+
+# 推送（仅在确认安全后）
+python3 src/md_wla_deploy_kit/sync_deployment.py --host thor \
+  --target-root /home/nvidia/lsy/md_wla_depoly/g1_brainco --replace
+```
+
+判断“本地是否超集”：
+
+```bash
+ssh mondo-thor 'cat <remote-file>' > /tmp/remote.py
+diff /tmp/remote.py <local-file> | grep -c '^<'   # 必须为 0
+```
+
+## 例外
+
+`sync_deployment.py` 只投扁平 `.py`。`scripts/viewer_static/` 与
+`assets/viewer/` 需 `rsync` 手工投递，同样遵守“只从本仓库流向主机”。

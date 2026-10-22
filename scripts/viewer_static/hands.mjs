@@ -40,6 +40,8 @@ export class HandOverlay {
       }
       const parentNode = this.bodyNodes[attachmentIndex];
       for (const stream of HAND_STREAMS) {
+        // The world is Z-up like the URDF, so the hand model needs no extra
+        // rotation: it inherits the wrist node's frame directly.
         const renderable = await buildModel(
           { bodies: hand.bodies, joints: hand.joints, meshes: hand.meshes },
           { color: stream.color, opacity: stream.opacity });

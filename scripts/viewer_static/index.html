@@ -11,14 +11,22 @@
   <div class="title">
     <strong>G1 + Thor</strong>
     <span class="badge readonly">READ-ONLY</span>
+    <span class="badge" id="mode">mode unknown</span>
     <span class="badge" id="connection">connecting</span>
   </div>
   <div class="ages" id="ages"></div>
 </header>
 
+<div class="fatal" id="fatal" hidden></div>
+
 <main>
   <section class="viewport-wrap">
-    <div id="viewport"></div>
+    <div id="viewport">
+      <div class="viewport-empty" id="viewport-empty">
+        waiting for the first sample
+      </div>
+      <div class="viewport-diagnostic" id="viewport-diagnostic">3D: initializing</div>
+    </div>
     <div class="viewport-bar">
       <button type="button" id="reset-view">reset view</button>
       <label><input type="checkbox" id="show-body" checked> body</label>

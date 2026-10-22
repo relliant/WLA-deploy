@@ -76,7 +76,11 @@ class ViewerStore:
     Written only by the sender's control thread; read only by the HTTP threads.
     """
 
-    def __init__(self, *, history_rows=MAX_HISTORY_ROWS, clock=time.monotonic_ns):
+    def __init__(self, *, history_rows=MAX_HISTORY_ROWS, clock=time.monotonic_ns,
+                 mode='live'):
+        if mode not in ('live', 'demo'):
+            raise ValueError("mode must be 'live' or 'demo'")
+        self.mode = mode
         self._lock = threading.Lock()
         self._clock = clock
         self._revision = 0
@@ -93,6 +97,8 @@ class ViewerStore:
         return {
             'revision': revision,
             'received_ns': received_ns,
+            'mode': self.mode,
+            'has_body': body_q is not None,
                 'read_only': True,
                 'body': {
                     'q': body_q,
@@ -238,7 +244,7 @@ class ViewerServer:
                 self._send(HTTPStatus.OK, body, 'application/json; charset=utf-8',
                            cache=cache)
 
-            def _file(self, root, relative, *, gzip_body=False):
+            def _file(self, root, relative, *, gzip_body=False, long_lived=False):
                 if '\\' in relative or '\x00' in relative or relative.startswith('/'):
                     self._send(HTTPStatus.NOT_FOUND, b'Asset not found')
                     return
@@ -259,7 +265,11 @@ class ViewerServer:
                 mime = mimetypes.guess_type(target.name)[0] or 'application/octet-stream'
                 if target.suffix in ('.mjs', '.js'):
                     mime = 'text/javascript; charset=utf-8'
-                self._send(HTTPStatus.OK, body, mime, cache=True)
+                # Code and the page itself are revalidated every load: a stale
+                # app.mjs after an rsync update looks exactly like a broken
+                # viewer, and costs an hour of confusion. Meshes and the vendored
+                # bundle are large and immutable, so they keep a long cache.
+                self._send(HTTPStatus.OK, body, mime, cache=long_lived)
 
             def do_HEAD(self):
                 self.do_GET()
@@ -293,7 +303,8 @@ class ViewerServer:
                     return
                 if path.startswith('/assets/'):
                     self._file(owner.assets_root, path[len('/assets/'):],
-                               gzip_body=path.endswith('.STL.gz'))
+                               gzip_body=path.endswith('.STL.gz'),
+                               long_lived=path.endswith('.STL.gz'))
                     return
                 if path == '/' or path == '/index.html':
                     self._file(owner.static_root, 'index.html')
@@ -419,9 +430,19 @@ def main(argv=None):
     parser.add_argument('--demo', action='store_true',
                         help='feed synthetic samples; the page is a UI check only')
     args = parser.parse_args(argv)
-    store = ViewerStore()
-    server = ViewerServer(store, port=args.port, bind=args.bind,
-                          assets_root=args.assets).start()
+    store = ViewerStore(mode='demo' if args.demo else 'live')
+    try:
+        server = ViewerServer(store, port=args.port, bind=args.bind,
+                              assets_root=args.assets).start()
+    except OSError as error:
+        # A traceback here reads like a code fault; in practice it is almost
+        # always another process on the port, which the operator can act on.
+        if getattr(error, 'errno', None) in (98, 48, 10048):
+            raise SystemExit(
+                f'port {args.port} is already in use on {args.bind}.\n'
+                'Find the occupant with:  ss -ltnp | grep :' + str(args.port) + '\n'
+                'Then either stop it, or pass a free --port.')
+        raise
     print(f'viewer (read-only): {server.url}')
     if args.demo:
         print('SYNTHETIC DEMO: synthetic samples only; no model, robot or hand is involved')

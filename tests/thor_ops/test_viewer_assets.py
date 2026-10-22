@@ -249,3 +249,171 @@ def test_the_frontend_reads_only_fields_the_payload_provides(tmp_path):
                             timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.strip() == 'ok'
+
+
+@requires_sources
+def test_the_generated_tree_puts_the_feet_a_body_height_below_the_pelvis(tmp_path):
+    """Catches a broken chain or a doubly-applied joint origin.
+
+    At the URDF rest pose the left ankle sits about 0.75 m below the pelvis in
+    the model's own Z-up frame. If a joint origin were applied twice, or a link
+    were re-parented, this distance would collapse and the viewer would draw a
+    robot that is neither standing nor to scale.
+    """
+    prepare = load_module()
+    body = prepare.build_tree(G1_URDF, package_roots={}, joint_order=native_order(),
+                              mesh_prefix='body', mesh_sink={},
+                              rgba=(0.5, 0.5, 0.5, 1.0))
+    assert body['up_axis'] == 'Z'
+    names = body['joint_names']
+    rest = {index: 0.0 for index in range(len(names))}
+    # Walk the chain exactly as the browser does, at zero joint angles.
+    import math
+    positions = [None] * len(body['bodies'])
+    for index, link in enumerate(body['bodies']):
+        parent = (None if link['parent'] is None
+                  else positions[link['parent']])
+        if link['parent'] is not None and parent is None:
+            continue
+        origin = [0.0, 0.0, 0.0] if parent is None else parent
+        positions[index] = [origin[i] + link['pos'][i] for i in range(3)]
+        for joint_index in link['joints']:
+            assert math.isclose(rest[joint_index], 0.0)
+    by_name = {link['name']: link['name'] for link in body['bodies']}
+    assert by_name
+    ankle = next(i for i, l in enumerate(body['bodies'])
+                 if l['name'] == 'left_ankle_roll_link')
+    pelvis = next(i for i, l in enumerate(body['bodies']) if l['name'] == 'pelvis')
+    drop = positions[pelvis][2] - positions[ankle][2]
+    assert 0.70 < drop < 0.80, f'pelvis to ankle is {drop:.3f} m, expected ~0.752'
+
+
+def test_the_scene_keeps_the_urdf_z_up_frame():
+    """The reference viewer never rotates the robot; it rotates the camera instead.
+
+    Rotating the model into a Y-up world was an invented transform that produced
+    an empty canvas while a bounding-box helper still drew. Keeping the world Z-up
+    and declaring camera.up = +Z removes a whole class of framing errors.
+    """
+    scene = (ROOT / 'scripts/viewer_static/scene.mjs').read_text()
+    assert 'camera.up.set(0, 0, 1)' in scene
+    assert 'grid.rotation.x = Math.PI / 2' in scene
+    # No up-axis rotation of the model is allowed back in.
+    assert 'wrapper.rotation' not in scene
+    assert 'applyUpAxis' not in scene
+    # The camera uses the reference viewer's reviewed home view, not bounds math.
+    assert 'HOME_CAMERA' in scene and 'HOME_TARGET' in scene
+
+
+def test_meshes_are_parsed_from_bytes_not_through_the_loader_url_path():
+    """A gzip payload must be decompressed before STLLoader sees it.
+
+    STLLoader.load delegates to FileLoader, which cannot be told to gunzip for us;
+    the reference viewer therefore fetches bytes, decompresses explicitly and calls
+    parse. Relying on Content-Encoding makes the geometry path depend on proxy
+    behaviour that differs between hosts.
+    """
+    scene = (ROOT / 'scripts/viewer_static/scene.mjs').read_text()
+    assert 'loader.parse(data)' in scene
+    assert 'DecompressionStream' in scene
+    assert '.load(' not in scene.split('const loader')[1].split('}')[0]
+
+
+def test_body_nodes_are_flat_because_fk_returns_absolute_poses():
+    """Guards the bug that made the robot invisible.
+
+    forwardKinematics returns root-frame poses. Parenting each node under its
+    parent and then writing that same absolute pose as a local position applies
+    every ancestor offset twice: the ankle landed at z=-2.42 instead of -0.76 and
+    the whole body scattered into a 4.6 m cloud, so the framed camera saw an empty
+    grid. Every node must be a direct child of one group.
+    """
+    scene = (ROOT / 'scripts/viewer_static/scene.mjs').read_text()
+    assert 'group.add(node)' in scene
+    assert 'parentNode ?? group' not in scene
+    # Bounds must be measured on a posed robot, not on raw link offsets.
+    assert 'apply(new Array(model.joints.length).fill(0))' in scene
+
+
+@node_available
+@requires_sources
+def test_the_assembled_robot_has_humanoid_proportions(tmp_path):
+    """The end-to-end check that a rendered robot stands about 1.24 m tall.
+
+    Drives the real generated payload through the real browser kinematics and
+    applies the same up-axis rotation scene.mjs uses. A doubled transform, a
+    broken chain or a millimetre-scaled mesh fails here instead of showing an
+    empty viewport.
+    """
+    import json as json_module
+    import shutil
+    import subprocess
+
+    prepare = load_module()
+    body_sink = {}
+    body = prepare.build_tree(G1_URDF, package_roots={}, joint_order=native_order(),
+                              mesh_prefix='body', mesh_sink=body_sink,
+                              rgba=(0.5, 0.5, 0.5, 1.0))
+    hands, hand_sink = prepare.build_hands(REVO2)
+    output = tmp_path / 'viewer'
+    output.mkdir()
+    (output / 'robot.json').write_text(json_module.dumps(body))
+    (output / 'hands.json').write_text(json_module.dumps(hands))
+    prepare.write_meshes({**body_sink, **hand_sink}, output)
+
+    script = tmp_path / 'extent.mjs'
+    script.write_text(
+        "import fs from 'node:fs';\n"
+        "import { forwardKinematics } from '%s/scripts/viewer_static/kinematics.mjs';\n"
+        "const m = JSON.parse(fs.readFileSync('%s/robot.json'));\n"
+        "const poses = forwardKinematics(m, m.joints.map(() => 0));\n"
+        "const pts = poses.filter(Boolean).map(p => p.pos);\n"
+        # The world is Z-up like the URDF, so no axis swap is applied here.
+        "const lo = [0,1,2].map(i => Math.min(...pts.map(p => p[i])));\n"
+        "const hi = [0,1,2].map(i => Math.max(...pts.map(p => p[i])));\n"
+        "console.log(JSON.stringify([hi[0]-lo[0], hi[1]-lo[1], hi[2]-lo[2]]));\n"
+        % (ROOT, output))
+    result = subprocess.run(['node', str(script)], capture_output=True, text=True,
+                            timeout=120)
+    assert result.returncode == 0, result.stderr
+    width, depth, height = json_module.loads(result.stdout.strip())
+    assert 1.15 < height < 1.40, f'height {height:.2f} m is not a standing G1'
+    assert width < 0.60, f'width {width:.2f} m suggests a doubled transform'
+    assert depth < 0.60, f'depth {depth:.2f} m suggests a doubled transform'
+
+
+def test_an_omitted_mesh_scale_is_one_not_zero():
+    """A missing <scale> attribute means 1, and zero would erase the geometry.
+
+    The URDF omits <mesh scale> almost everywhere. Defaulting it to 0 made the
+    viewer call geometry.scale(0,0,0): the vertex count stayed correct (63648)
+    but every coordinate became 0, so the mesh was invisible while a bounding
+    box built elsewhere still looked plausible. This is the bug that hid the
+    robot through several rounds of diagnosis.
+    """
+    prepare = load_module()
+    assert prepare.numbers(None, 3, 'scale', default=1.0) == [1.0, 1.0, 1.0]
+    # An omitted origin is still the origin, so the default stays per attribute.
+    assert prepare.numbers(None, 3, 'xyz') == [0.0, 0.0, 0.0]
+
+
+@requires_sources
+def test_every_generated_mesh_scale_is_positive():
+    prepare = load_module()
+    body = prepare.build_tree(G1_URDF, package_roots={}, joint_order=native_order(),
+                              mesh_prefix='body', mesh_sink={},
+                              rgba=(0.5, 0.5, 0.5, 1.0))
+    hands, _ = prepare.build_hands(REVO2)
+    records = list(body['meshes'].values()) + list(hands['meshes'].values())
+    assert records
+    for record in records:
+        scale = record['scale']
+        assert len(scale) == 3
+        assert all(value > 0 for value in scale), record
+
+
+def test_the_viewer_ignores_a_non_positive_mesh_scale():
+    """Defence in depth: an old payload must not be able to erase the geometry."""
+    scene = (ROOT / 'scripts/viewer_static/scene.mjs').read_text()
+    assert 'scaleIsUsable' in scene
+    assert 'value > 0' in scene

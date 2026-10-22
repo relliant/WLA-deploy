@@ -185,3 +185,29 @@ def test_default_port_is_the_policy_port_plus_one_thousand():
     assert viewer.default_port(18077) == 19077
     assert viewer.default_port(65000) is None
     assert viewer.default_port('not a port') is None
+
+
+def test_the_store_reports_which_mode_it_is_in():
+    viewer = load_module()
+    assert viewer.ViewerStore().snapshot()['mode'] == 'live'
+    assert viewer.ViewerStore(mode='demo').snapshot()['mode'] == 'demo'
+    with pytest.raises(ValueError):
+        viewer.ViewerStore(mode='guess')
+
+
+def test_an_empty_page_can_tell_that_no_body_sample_arrived():
+    """A blank canvas must be explainable: demo-not-yet vs no-measurement."""
+    viewer = load_module()
+    store = viewer.ViewerStore(mode='demo')
+    assert store.snapshot()['has_body'] is False
+    store.update(body_q=[0.0] * 29)
+    snapshot = store.snapshot()
+    assert snapshot['has_body'] is True
+    assert snapshot['mode'] == 'demo'
+
+
+def test_a_hand_only_sample_still_reports_no_body():
+    viewer = load_module()
+    store = viewer.ViewerStore()
+    store.update(hand_measured={'left': [0.0] * 6, 'right': [0.0] * 6})
+    assert store.snapshot()['has_body'] is False
