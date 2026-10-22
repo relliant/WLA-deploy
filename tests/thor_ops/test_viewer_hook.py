@@ -166,14 +166,16 @@ def test_counters_degrade_to_none_instead_of_raising():
     empty = control.viewer_counters(None, None, None)
     assert empty == {'discarded_expired_rows': None,
                      'published_body_packets': None,
-                     'hand_commands_sent': None}
+                     'hand_commands_sent': None,
+                     'timing': None}
     filled = control.viewer_counters(
         SimpleNamespace(session=SimpleNamespace(expired_rows=4)),
         SimpleNamespace(published_packets=9),
         SimpleNamespace(sent_packets=12))
     assert filled == {'discarded_expired_rows': 4,
                       'published_body_packets': 9,
-                      'hand_commands_sent': 12}
+                      'hand_commands_sent': 12,
+                      'timing': None}
 
 
 def test_measured_hands_are_read_through_a_read_only_mapping():

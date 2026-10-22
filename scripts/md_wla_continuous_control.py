@@ -185,10 +185,19 @@ def viewer_counters(pump, sink, hands):
         return getattr(owner, attribute, None) if owner is not None else None
 
     session = read(pump, 'session')
+    timing = None
+    # The pump measures each worker stage itself; the viewer only displays it.
+    # A pump without timing support (or a test double) simply reports nothing.
+    if pump is not None and hasattr(pump, 'timing'):
+        try:
+            timing = pump.timing()
+        except Exception:
+            timing = None
     return {
         'discarded_expired_rows': read(session, 'expired_rows'),
         'published_body_packets': read(sink, 'published_packets'),
         'hand_commands_sent': read(hands, 'sent_packets'),
+        'timing': timing,
     }
 
 
@@ -242,6 +251,7 @@ def publish_viewer_sample(viewer, source, hands, row, now, counters=None):
             discarded_expired_rows=(counters or {}).get('discarded_expired_rows'),
             published_body_packets=(counters or {}).get('published_body_packets'),
             hand_commands_sent=(counters or {}).get('hand_commands_sent'),
+            timing=(counters or {}).get('timing'),
         )
     except Exception as error:
         print('viewer sample skipped: ' + type(error).__name__ + ': ' + str(error),

@@ -42,6 +42,9 @@ DEFAULT_PORT_OFFSET = 1000
 MAX_HISTORY_ROWS = 3000
 MAX_BODY_JOINTS = 29
 HAND_CHANNELS = 6
+# Rates need a span long enough to average out the 2 ms control jitter, but short
+# enough to react while an operator watches.
+RATE_WINDOW_NS = 700_000_000
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
     "connect-src 'self'; object-src 'none'; base-uri 'none'; "
@@ -70,6 +73,27 @@ def optional_vector(value, width):
     return None if any(item is None for item in numbers) else numbers
 
 
+def optional_timing(value):
+    """Normalise the pump's timing report. Absent numbers stay null."""
+    if not isinstance(value, dict):
+        return None
+    phase = value.get('phase')
+    samples = value.get('samples')
+    return {
+        'phase': phase if isinstance(phase, str) else None,
+        'phase_ms': optional_float(value.get('phase_ms')),
+        'prepare_ms': optional_float(value.get('prepare_ms')),
+        'prepare_ms_avg': optional_float(value.get('prepare_ms_avg')),
+        'infer_ms': optional_float(value.get('infer_ms')),
+        'infer_ms_avg': optional_float(value.get('infer_ms_avg')),
+        'plan_hz': optional_float(value.get('plan_hz')),
+        'samples': (samples if isinstance(samples, int)
+                    and not isinstance(samples, bool) else None),
+        'plans_accepted': optional_float(value.get('plans_accepted')),
+        'plans_late': optional_float(value.get('plans_late')),
+    }
+
+
 class ViewerStore:
     """Bounded, lock-protected newest-value cache plus a joint history ring.
 
@@ -84,10 +108,40 @@ class ViewerStore:
         self._lock = threading.Lock()
         self._clock = clock
         self._revision = 0
+        # Rates are derived here rather than in the sender: the store already
+        # sees every sample, so one place owns the counters and their window.
+        self._rates = {'publish_hz': None, 'hand_hz': None}
+        self._rate_samples = {}
         self._snapshot = self._build({}, 0, 0, None)
         self._camera = None
         self._history = deque(maxlen=history_rows)
         self._history_seq = 0
+
+    def _track_rate(self, name, counter, received_ns):
+        """Derive a rate from a monotonic counter over a fixed window.
+
+        A counter that went backwards means the sender restarted, so the previous
+        sample is dropped instead of producing a nonsense negative rate.
+        """
+        if not isinstance(counter, int) or isinstance(counter, bool):
+            return
+        previous = self._rate_samples.get(name)
+        if previous is None:
+            self._rate_samples[name] = (counter, received_ns)
+            return
+        previous_counter, previous_ns = previous
+        span = received_ns - previous_ns
+        if counter < previous_counter:
+            self._rate_samples[name] = (counter, received_ns)
+            self._rates[name] = None
+            return
+        if span < RATE_WINDOW_NS:
+            # Keep the old reference until the window has actually elapsed.
+            # Replacing it on every sample would keep the span pinned at one
+            # control period and the rate would never be published.
+            return
+        self._rates[name] = (counter - previous_counter) / (span / 1e9)
+        self._rate_samples[name] = (counter, received_ns)
 
     def _build(self, fields, received_ns, revision, camera):
         """Assemble one snapshot. Every absent stream stays null, never zero."""
@@ -121,15 +175,18 @@ class ViewerStore:
                     'head': optional_vector(fields.get('token_head'), 8),
                     'age_ms': optional_float(fields.get('token_age_ms')),
                 },
-                'status': {
-                    'body_state': fields.get('body_state'),
-                    'hand_agent_mode': fields.get('hand_agent_mode'),
-                    'hand_agent_fault': fields.get('hand_agent_fault'),
-                    'discarded_expired_rows': fields.get('discarded_expired_rows'),
-                    'published_body_packets': fields.get('published_body_packets'),
-                    'hand_commands_sent': fields.get('hand_commands_sent'),
-                },
-                'camera': {
+            'status': {
+                'body_state': fields.get('body_state'),
+                'hand_agent_mode': fields.get('hand_agent_mode'),
+                'hand_agent_fault': fields.get('hand_agent_fault'),
+                'discarded_expired_rows': fields.get('discarded_expired_rows'),
+                'published_body_packets': fields.get('published_body_packets'),
+                'hand_commands_sent': fields.get('hand_commands_sent'),
+                'publish_hz': self._rates.get('publish_hz'),
+                'hand_hz': self._rates.get('hand_hz'),
+            },
+            'timing': optional_timing(fields.get('timing')),
+            'camera': {
                     'available': camera is not None,
                     'age_ms': optional_float(ages.get('camera_ms')),
                     'frame_number': fields.get('camera_frame_number'),
@@ -140,6 +197,8 @@ class ViewerStore:
         """Publish one coherent sample. Unknown or invalid fields become null."""
         received_ns = self._clock()
         with self._lock:
+            self._track_rate('publish_hz', fields.get('published_body_packets'), received_ns)
+            self._track_rate('hand_hz', fields.get('hand_commands_sent'), received_ns)
             self._revision += 1
             self._snapshot = self._build(fields, received_ns, self._revision, self._camera)
             body_q = self._snapshot['body']['q']
@@ -389,6 +448,25 @@ def demo_feed(store, *, period_s=1 / 30, stop=None, duration_s=None):
             token_age_ms=5.0,
             ages={'body_ms': 8.0, 'hands_ms': 9.0, 'camera_ms': 12.0},
             camera_frame_number=step,
+            # Synthetic inference numbers so the panel can be exercised without a
+            # model service. They are generated here and must be read as fake. The
+            # packet counter is derived from elapsed time at the real 50 Hz publish
+            # rate, not from the step count: this loop is slower than its nominal
+            # 30 Hz once the work is included, and a step-based counter would then
+            # report a rate that reflects the demo, not the wire.
+            published_body_packets=int(elapsed * 50),
+            timing={
+                'phase': 'infer' if step % 3 else 'prepare',
+                'phase_ms': 4.0,
+                'prepare_ms': 1.4 + 0.2 * _math.sin(elapsed),
+                'prepare_ms_avg': 1.5,
+                'infer_ms': 18.0 + 3.0 * _math.sin(elapsed * 0.9),
+                'infer_ms_avg': 18.5,
+                'plan_hz': 9.6,
+                'samples': min(step, 32),
+                'plans_accepted': step // 3,
+                'plans_late': 0,
+            },
         )
         if step % 3 == 0:
             store.set_camera(synthetic_png(), content_type='image/png',

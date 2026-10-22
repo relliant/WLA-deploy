@@ -110,6 +110,13 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 12px; pa
 .camera img { width: 100%; height: 100%; object-fit: contain; display: none; }
 .muted { margin: 6px 0 0; font-size: 11px; color: var(--muted); }
 
+/* Inference sparkline: the table above gives the numbers, so this only shows
+   shape. Height is fixed because the canvas is measured from its box. */
+canvas.spark {
+  display: block; width: 100%; height: 46px; margin-top: 6px;
+  border: 1px solid var(--line); border-radius: 5px; background: #111417;
+}
+
 table { width: 100%; border-collapse: collapse; font: 12px ui-monospace, monospace; }
 .kv td { padding: 2px 0; vertical-align: top; }
 .kv td:first-child { color: var(--muted); }

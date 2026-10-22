@@ -90,6 +90,70 @@ class InferencePump:
             self.requests, self.responses = deque(maxlen=8), deque(maxlen=8)
             self.ticks, self.events = deque(maxlen=256), deque(maxlen=256)
         self.reason = None
+        # Timings are measured inside the worker threads, not by the polling loop,
+        # so a 2 ms control period cannot quantise the numbers. Samples are kept
+        # short because only the recent rate matters for an operator display.
+        self._timing_lock = threading.Lock()
+        self.prepare_samples_ns = deque(maxlen=32)
+        self.infer_samples_ns = deque(maxlen=32)
+        self.accepted_ns = deque(maxlen=64)
+        self.phase_started_ns = None
+
+    def _timed(self, stage, call, *args):
+        """Run one worker stage and record its duration, even when it raises."""
+        started = time.monotonic_ns()
+        try:
+            return call(*args)
+        finally:
+            elapsed = time.monotonic_ns() - started
+            samples = (self.prepare_samples_ns if stage == 'prepare'
+                       else self.infer_samples_ns)
+            with self._timing_lock:
+                samples.append(elapsed)
+
+    def timing(self, *, now_ns=None):
+        """Report how fast the model service is answering.
+
+        ``prepare_ms`` covers building the observation request, ``infer_ms`` the
+        loopback call to the model service. ``plan_hz`` is the rate at which plans
+        were actually accepted, which is what the robot consumes, not a configured
+        target. Every field is None rather than 0 when no sample exists yet.
+        """
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._timing_lock:
+            prepare = list(self.prepare_samples_ns)
+            infer = list(self.infer_samples_ns)
+            accepted = list(self.accepted_ns)
+            phase = self.phase
+            phase_started = self.phase_started_ns
+
+        def summary(values):
+            if not values:
+                return None, None
+            return values[-1] / 1e6, (sum(values) / len(values)) / 1e6
+
+        prepare_last, prepare_average = summary(prepare)
+        infer_last, infer_average = summary(infer)
+
+        plan_hz = None
+        if len(accepted) >= 2:
+            span = (accepted[-1] - accepted[0]) / 1e9
+            if span > 0:
+                plan_hz = (len(accepted) - 1) / span
+
+        return {
+            'phase': phase or 'idle',
+            'phase_ms': ((now - phase_started) / 1e6
+                         if phase is not None and phase_started is not None else None),
+            'prepare_ms': prepare_last,
+            'prepare_ms_avg': prepare_average,
+            'infer_ms': infer_last,
+            'infer_ms_avg': infer_average,
+            'plan_hz': plan_hz,
+            'samples': len(infer),
+            'plans_accepted': len(accepted),
+            'plans_late': self.late_responses,
+        }
 
     def request_next(self, prepare):
         if self.closed or self.session.closed:
@@ -97,8 +161,11 @@ class InferencePump:
         if self.future is not None:
             raise BridgeError('only one input preparation/inference may be outstanding')
         try:
-            self.future = self.executor.submit(prepare, self.session.session_id, self.session.last_seq + 1)
+            self.future = self.executor.submit(
+                self._timed, 'prepare', prepare,
+                self.session.session_id, self.session.last_seq + 1)
             self.phase = 'prepare'
+            self.phase_started_ns = time.monotonic_ns()
         except BaseException:
             self.stop('input submission failed')
             raise
@@ -166,8 +233,9 @@ class InferencePump:
                     self.requests.append(result)
                     self.events.append(dict(event='request', now_ns=now, seq=result['seq'],
                                             request_id=result['request_id'], anchor_ns=result['anchor_ns']))
-                    self.future = self.executor.submit(self.infer, result)
+                    self.future = self.executor.submit(self._timed, 'infer', self.infer, result)
                     self.phase = 'infer'
+                    self.phase_started_ns = now
                 else:
                     if now >= result['valid_until_ns']:
                         # Same case as above, discovered only when the call returned.
@@ -181,6 +249,8 @@ class InferencePump:
                     else:
                         self.responses.append(result)
                         self.session.accept(result, now_ns=now)
+                        with self._timing_lock:
+                            self.accepted_ns.append(now)
                         self.overdue_logged = False
                         self.events.append(dict(event='response', now_ns=now,
                                                 plan_id=result['plan_id'], anchor_ns=result['anchor_ns']))

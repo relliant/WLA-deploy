@@ -23,6 +23,8 @@ const state = {
   jointRows: [],
   pickerGroups: [],
   tablesBuilt: false,
+  // Inference latency history for the sparkline.
+  inferHistory: [],
 };
 
 const element = id => document.getElementById(id);
@@ -158,6 +160,96 @@ function renderToken(snapshot) {
   element('token-table').innerHTML = rows
     .map(([key, value]) => `<tr><td>${key}</td><td>${value}</td></tr>`)
     .join('');
+}
+
+// Rolling window of inference latencies, drawn as a sparkline. The panel is the
+// only place an operator can see whether the model service is keeping up, so it
+// shows both the current value and the recent trend.
+const INFER_HISTORY_LIMIT = 120;
+
+function renderInference(snapshot) {
+  const timing = snapshot?.timing ?? null;
+  const rows = [];
+  if (timing === null) {
+    rows.push(['status', 'no model in this mode']);
+  } else {
+    rows.push(['phase', text(timing.phase)]);
+    rows.push(['infer', timing.infer_ms === null ? 'unavailable'
+      : timing.infer_ms.toFixed(1) + ' ms']);
+    rows.push(['infer avg', timing.infer_ms_avg === null ? 'unavailable'
+      : timing.infer_ms_avg.toFixed(1) + ' ms']);
+    rows.push(['prepare', timing.prepare_ms === null ? 'unavailable'
+      : timing.prepare_ms.toFixed(1) + ' ms']);
+    rows.push(['plan rate', timing.plan_hz === null ? 'unavailable'
+      : timing.plan_hz.toFixed(1) + ' Hz']);
+    rows.push(['plans', text(timing.plans_accepted)]);
+    if (timing.plans_late) rows.push(['late', text(timing.plans_late)]);
+  }
+  const publish = snapshot?.status?.publish_hz;
+  const hand = snapshot?.status?.hand_hz;
+  rows.push(['publish rate', publish === null || publish === undefined
+    ? 'unavailable' : publish.toFixed(1) + ' Hz']);
+  if (hand !== null && hand !== undefined) {
+    rows.push(['hand rate', hand.toFixed(1) + ' Hz']);
+  }
+  element('infer-table').innerHTML = rows
+    .map(([key, value]) => `<tr><td>${key}</td><td>${value}</td></tr>`)
+    .join('');
+
+  const series = state.inferHistory;
+  const current = timing?.infer_ms;
+  if (typeof current === 'number' && Number.isFinite(current)) {
+    if (series.length === 0 || series[series.length - 1].v !== current) {
+      series.push({ v: current });
+      if (series.length > INFER_HISTORY_LIMIT) series.shift();
+    }
+  }
+  drawSpark(element('infer-spark'), series.map(point => point.v));
+}
+
+// A minimal unlit sparkline: no axes, no labels, just the shape. Numbers are in
+// the table above, so the canvas only has to show the trend.
+function drawSpark(canvas, values) {
+  if (!canvas) return;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const width = canvas.clientWidth || 260;
+  const height = canvas.clientHeight || 46;
+  if (canvas.width !== Math.round(width * ratio)) {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+  }
+  const context = canvas.getContext('2d');
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = '#111417';
+  context.fillRect(0, 0, width, height);
+  if (values.length < 2) {
+    context.fillStyle = '#5b656f';
+    context.font = '10px ui-monospace, monospace';
+    context.fillText('no samples yet', 8, height - 8);
+    return;
+  }
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const span = high - low || Math.abs(high) || 1;
+  const toX = index => (index / (values.length - 1)) * (width - 4) + 2;
+  const toY = value => height - 4 - ((value - low) / span) * (height - 10);
+
+  context.strokeStyle = '#6b9ef5';
+  context.lineWidth = 1.4;
+  context.beginPath();
+  values.forEach((value, index) => {
+    const x = toX(index);
+    const y = toY(value);
+    if (index === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  });
+  context.stroke();
+
+  context.fillStyle = '#8b95a1';
+  context.font = '9px ui-monospace, monospace';
+  context.fillText(high.toFixed(1), 4, 10);
+  context.fillText(low.toFixed(1), 4, height - 2);
 }
 
 function renderChannels(snapshot) {
@@ -401,6 +493,7 @@ async function pollSnapshot() {
     renderStatus(snapshot);
     renderAges(snapshot);
     renderToken(snapshot);
+    renderInference(snapshot);
     renderChannels(snapshot);
     updateJointTable(snapshot);
     if (state.body && Array.isArray(snapshot?.body?.q)) {
@@ -626,6 +719,7 @@ async function start() {
   setInterval(pollCamera, CAMERA_MS);
   window.addEventListener('resize', () => {
     for (const chart of state.charts.values()) chart.resize();
+    drawSpark(element('infer-spark'), state.inferHistory.map(point => point.v));
   });
   pollSnapshot();
   pollHistory();

@@ -121,8 +121,28 @@ nothing. Use it to verify the layout and the 3D scene before a hardware run.
 | camera | newest `ego_view` frame | `last_camera_jpeg` on the observation layer |
 | streams | body heartbeat, hand agent mode, packet counters | the sender's own status |
 | token | frame index, L2 norm, first 8 of 64 values, age | the emitted plan row |
+| inference | latency per plan, plan rate, publish rate | the pump's own worker timings |
 | hand channels | measured / model / published per channel | the three hand sources |
 | joint curves | 10/30/60 s per-joint history, click a joint to add | `/api/history` |
+
+### Reading the inference panel
+
+| Field | Meaning |
+| --- | --- |
+| `infer ms` | one call to the model service, measured inside the worker thread |
+| `infer avg` | mean of the last 32 calls |
+| `prepare` | building the observation request, also worker-side |
+| `plan rate` | plans actually accepted per second, not a configured target |
+| `publish rate` | token packets put on the wire per second |
+| `plans` / `late` | accepted plans, and plans that missed their own 1 s window |
+
+Both latencies are timed in the worker, not by the control loop: the loop runs at
+about 2 ms and polling it would quantise every number to that period. The
+sparkline carries no axes because the table above it is the source of the exact
+values; the canvas only shows whether the trend is flat, drifting or spiking.
+
+A `None` field means the stage has not produced a sample yet, and is shown as
+`unavailable` rather than `0`. In `--demo` mode every number here is synthetic.
 
 Each stream carries an age badge. A stream that has not arrived shows
 `unavailable` and is never drawn at zero, because zero is a valid joint angle and
