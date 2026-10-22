@@ -52,6 +52,13 @@ export class JointChart {
     this.draw();
   }
 
+  // Release the card this chart lives in. Kept on the chart so a removal never
+  // has to guess which DOM node belongs to it.
+  dispose() {
+    this.rows = [];
+    if (this.card?.isConnected) this.card.remove();
+  }
+
   resize() {
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     const width = this.canvas.clientWidth || 320;

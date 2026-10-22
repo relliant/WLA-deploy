@@ -14,12 +14,15 @@ const state = {
   robot: null,
   hands: null,
   charts: new Map(),
-  selectedJoints: new Set(),
   windowSeconds: 30,
   invert: false,
   body: null,
   overlay: null,
   lastSnapshotAt: 0,
+  // Stable DOM handles, so a 20 Hz refresh never rebuilds an interactive node.
+  jointRows: [],
+  pickerGroups: [],
+  tablesBuilt: false,
 };
 
 const element = id => document.getElementById(id);
@@ -183,52 +186,204 @@ function renderChannels(snapshot) {
     + body + '</tbody>';
 }
 
-function renderJointTable(snapshot) {
-  const names = state.robot?.joint_names ?? [];
+// Update values in place. Rebuilding this table on every sample destroyed the
+// row nodes that a click depends on.
+function updateJointTable(snapshot) {
+  if (!state.tablesBuilt) return;
   const values = snapshot?.body?.q;
+  const velocities = snapshot?.body?.dq;
+  for (const [index, entry] of state.jointRows.entries()) {
+    entry.positionCell.textContent = Array.isArray(values)
+      ? fixed(values[index], 3) ?? 'n/a' : 'n/a';
+    entry.velocityCell.textContent = Array.isArray(velocities)
+      ? fixed(velocities[index], 3) ?? 'n/a' : 'n/a';
+  }
+}
+
+// Groups follow BodyJointNames(): 6 left leg, 6 right leg, 3 waist/head,
+// 7 left arm, 7 right arm. The order is fixed by the native contract, which the
+// asset tests already assert, so indices are safe to name here.
+const JOINT_GROUPS = [
+  ['left leg', [0, 1, 2, 3, 4, 5]],
+  ['right leg', [6, 7, 8, 9, 10, 11]],
+  ['waist / head', [12, 13, 14]],
+  ['left arm', [15, 16, 17, 18, 19, 20, 21]],
+  ['right arm', [22, 23, 24, 25, 26, 27, 28]],
+];
+
+function jointName(index) {
+  return state.robot?.joint_names?.[index] ?? 'joint ' + index;
+}
+
+// Rebuild the picker and the value table once. Afterwards only text and checked
+// state change, because replacing these nodes every 50 ms used to swallow clicks:
+// a press whose target is swapped out before release never produces a click.
+function buildJointTables() {
+  const names = state.robot?.joint_names ?? [];
+  if (!names.length) return;
+
+  const picker = element('chart-picker');
+  picker.replaceChildren();
+  state.pickerGroups = [];
+
+  const actionRow = document.createElement('div');
+  actionRow.className = 'picker-actions';
+  const selectAll = document.createElement('button');
+  selectAll.type = 'button';
+  selectAll.textContent = 'select all';
+  selectAll.addEventListener('click', () => setCharts(names.map((_, i) => i), true));
+  const selectNone = document.createElement('button');
+  selectNone.type = 'button';
+  selectNone.textContent = 'select none';
+  selectNone.addEventListener('click', () => setCharts(Array.from(state.charts.keys()), false));
+  actionRow.append(selectAll, selectNone);
+  picker.append(actionRow);
+
+  for (const [label, indices] of JOINT_GROUPS) {
+    const group = document.createElement('div');
+    group.className = 'picker-group';
+
+    const head = document.createElement('label');
+    head.className = 'picker-group-head';
+    const groupBox = document.createElement('input');
+    groupBox.type = 'checkbox';
+    groupBox.dataset.group = label;
+    head.append(groupBox, document.createTextNode(label));
+    group.append(head);
+
+    const list = document.createElement('div');
+    list.className = 'picker-joints';
+    for (const index of indices) {
+      if (index >= names.length) continue;
+      const item = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.dataset.joint = String(index);
+      item.append(box, document.createTextNode(names[index]));
+      list.append(item);
+    }
+    group.append(list);
+    picker.append(group);
+    state.pickerGroups.push({ label, indices, box: groupBox });
+  }
+
+  // Value table: one row per joint, created once.
   const table = element('joint-table');
-  const head = '<thead><tr><th>joint</th><th>measured</th><th>velocity</th></tr></thead>';
-  const rows = names.map((name, index) => {
-    const position = Array.isArray(values) ? fixed(values[index], 3) : null;
-    const velocity = Array.isArray(snapshot?.body?.dq) ? fixed(snapshot.body.dq[index], 3) : null;
-    const selected = state.selectedJoints.has(index) ? ' class="selected"' : '';
-    return `<tr${selected} data-joint="${index}"><td>${name}</td>`
-      + `<td>${position ?? 'n/a'}</td><td>${velocity ?? 'n/a'}</td></tr>`;
-  }).join('');
-  table.innerHTML = head + `<tbody>${rows}</tbody>`;
+  table.replaceChildren();
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  for (const title of ['curve', 'joint', 'measured', 'velocity']) {
+    const th = document.createElement('th');
+    th.textContent = title;
+    headRow.append(th);
+  }
+  thead.append(headRow);
+  const tbody = document.createElement('tbody');
+  state.jointRows = [];
+  names.forEach((name, index) => {
+    const row = document.createElement('tr');
+    const pickCell = document.createElement('td');
+    pickCell.className = 'pick';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.dataset.joint = String(index);
+    box.setAttribute('aria-label', 'plot ' + name);
+    pickCell.append(box);
+    const nameCell = document.createElement('td');
+    nameCell.textContent = name;
+    const positionCell = document.createElement('td');
+    positionCell.textContent = 'n/a';
+    const velocityCell = document.createElement('td');
+    velocityCell.textContent = 'n/a';
+    row.append(pickCell, nameCell, positionCell, velocityCell);
+    tbody.append(row);
+    state.jointRows.push({ row, box, positionCell, velocityCell });
+  });
+  table.append(thead, tbody);
+
+  state.tablesBuilt = true;
+  syncSelectionUi();
+}
+
+// One place that keeps every widget in sync with state.charts.
+function syncSelectionUi() {
+  const selected = state.charts;
+  for (const [index, entry] of state.jointRows.entries()) {
+    entry.box.checked = selected.has(index);
+    entry.row.classList.toggle('selected', selected.has(index));
+  }
+  for (const group of state.pickerGroups) {
+    const boxes = group.indices
+      .map(index => state.jointRows[index])
+      .filter(Boolean);
+    if (!boxes.length) continue;
+    const picked = boxes.filter(entry => entry.box.checked).length;
+    group.box.checked = picked === boxes.length;
+    group.box.indeterminate = picked > 0 && picked < boxes.length;
+  }
+  for (const box of document.querySelectorAll('#chart-picker input[data-joint]')) {
+    box.checked = selected.has(Number(box.dataset.joint));
+  }
+  const count = selected.size;
+  const label = element('chart-count');
+  if (label) {
+    label.textContent = count ? count + ' of ' + state.jointRows.length + ' curves'
+                              : 'no curves';
+  }
+}
+
+function removeChart(jointIndex) {
+  const chart = state.charts.get(jointIndex);
+  if (!chart) return;
+  chart.dispose?.();
+  chart.canvas?.closest('.chart-card')?.remove();
+  state.charts.delete(jointIndex);
+  syncSelectionUi();
 }
 
 function addChart(jointIndex) {
   if (state.charts.has(jointIndex)) return;
-  const name = state.robot?.joint_names?.[jointIndex] ?? String(jointIndex);
-  const card = document.createElement('div');
+  const name = jointName(jointIndex);
+  const card = document.createElement('article');
   card.className = 'chart-card';
-  card.innerHTML = `<header><span>${name}</span><button type="button">remove</button></header>`
-    + '<canvas></canvas>';
-  const canvas = card.querySelector('canvas');
+  card.dataset.joint = String(jointIndex);
+  const header = document.createElement('header');
+  const title = document.createElement('span');
+  title.textContent = name;
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.textContent = 'remove';
+  remove.setAttribute('aria-label', 'remove ' + name + ' curve');
+  remove.addEventListener('click', () => setCharts([jointIndex], false));
+  header.append(title, remove);
+  const canvas = document.createElement('canvas');
+  card.append(header, canvas);
+
   const chart = new JointChart(canvas, {
     jointIndex, jointName: name, windowNs: state.windowSeconds * 1e9,
   });
-  card.querySelector('button').addEventListener('click', () => {
-    state.charts.delete(jointIndex);
-    state.selectedJoints.delete(jointIndex);
-    card.remove();
-    renderJointTable(state.snapshot);
-  });
-  element('chart-grid').appendChild(card);
+  chart.card = card;
+  chart.canvas = canvas;
+
+  // Keep the cards in joint order regardless of the order they were picked, so
+  // the same selection always looks the same.
+  const grid = element('chart-grid');
+  const next = Array.from(state.charts.keys()).filter(index => index > jointIndex).sort((a, b) => a - b)[0];
+  const before = next === undefined ? null : grid.querySelector(`[data-joint="${next}"]`);
+  grid.insertBefore(card, before);
   state.charts.set(jointIndex, chart);
   requestAnimationFrame(() => chart.resize());
 }
 
-function toggleChart(jointIndex) {
-  if (state.charts.has(jointIndex)) {
-    const card = element('chart-grid').children[Array.from(state.charts.keys()).indexOf(jointIndex)];
-    if (card) card.querySelector('button').click();
-    return;
+// Add or remove several curves at once; used by the picker, the group boxes and
+// the table.
+function setCharts(indices, enabled) {
+  for (const index of indices) {
+    if (enabled) addChart(index);
+    else removeChart(index);
   }
-  state.selectedJoints.add(jointIndex);
-  addChart(jointIndex);
-  renderJointTable(state.snapshot);
+  syncSelectionUi();
+  if (state.snapshot) updateJointTable(state.snapshot);
 }
 
 async function pollSnapshot() {
@@ -247,7 +402,7 @@ async function pollSnapshot() {
     renderAges(snapshot);
     renderToken(snapshot);
     renderChannels(snapshot);
-    renderJointTable(snapshot);
+    updateJointTable(snapshot);
     if (state.body && Array.isArray(snapshot?.body?.q)) {
       state.body.apply(snapshot.body.q);
       state.body.group.visible = element('show-body').checked;
@@ -324,21 +479,38 @@ function bindControls() {
     for (const chart of state.charts.values()) chart.setWindow(state.windowSeconds);
   });
   element('clear-charts').addEventListener('click', () => {
-    for (const index of Array.from(state.charts.keys())) {
-      const card = element('chart-grid').children[0];
-      if (card) card.querySelector('button').click();
+    setCharts(Array.from(state.charts.keys()), false);
+  });
+
+  // One delegated listener per widget, bound once. Checkbox change events do not
+  // depend on the press and release landing on the same node, so a refresh
+  // between them cannot swallow the interaction.
+  element('chart-picker').addEventListener('change', event => {
+    const box = event.target;
+    if (!(box instanceof HTMLInputElement) || box.type !== 'checkbox') return;
+    if (box.dataset.joint !== undefined) {
+      setCharts([Number(box.dataset.joint)], box.checked);
+      return;
     }
-    state.charts.clear();
-    state.selectedJoints.clear();
+    const group = state.pickerGroups.find(entry => entry.label === box.dataset.group);
+    if (group) setCharts(group.indices, box.checked);
   });
-  let dragged = false;
+
+  element('joint-table').addEventListener('change', event => {
+    const box = event.target;
+    if (!(box instanceof HTMLInputElement) || box.dataset.joint === undefined) return;
+    setCharts([Number(box.dataset.joint)], box.checked);
+  });
+
+  // Clicking the name is a shortcut for the checkbox beside it.
   element('joint-table').addEventListener('click', event => {
-    const row = event.target.closest('tr[data-joint]');
-    if (!row || dragged) return;
-    toggleChart(Number(row.dataset.joint));
+    const row = event.target.closest('tr');
+    if (!row || event.target instanceof HTMLInputElement) return;
+    const box = row.querySelector('input[data-joint]');
+    if (!box) return;
+    box.checked = !box.checked;
+    setCharts([Number(box.dataset.joint)], box.checked);
   });
-  element('joint-table').addEventListener('mousedown', () => { dragged = false; });
-  element('joint-table').addEventListener('mousemove', () => { dragged = true; });
 }
 
 let viewport = null;
@@ -442,7 +614,12 @@ async function start() {
       }
     }
   }
-  if (state.robot) addChart(0);
+  if (state.robot) {
+    buildJointTables();
+    // A small default set: one joint per limb reads at a glance without filling
+    // the page. Everything else is one click away.
+    setCharts([3, 9, 12, 18, 25], true);
+  }
 
   setInterval(pollSnapshot, POLL_MS);
   setInterval(pollHistory, HISTORY_MS);

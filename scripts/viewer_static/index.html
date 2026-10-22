@@ -80,7 +80,11 @@
         <option value="60">60 s</option>
       </select>
     </label>
-    <button type="button" id="clear-charts">clear</button>
+    <button type="button" id="clear-charts">clear all</button>
+    <span class="muted" id="chart-count">no curves</span>
+  </div>
+  <div class="chart-picker" id="chart-picker">
+    <p class="muted">waiting for robot.json to list the joints</p>
   </div>
   <div class="chart-grid" id="chart-grid"></div>
   <div class="joint-table-wrap">

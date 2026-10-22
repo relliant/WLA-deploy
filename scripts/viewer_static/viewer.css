@@ -156,11 +156,45 @@ table { width: 100%; border-collapse: collapse; font: 12px ui-monospace, monospa
 }
 table.joints { font-size: 11px; }
 table.joints td { padding: 2px 6px; text-align: right; }
-table.joints td:first-child { text-align: left; color: var(--text); cursor: pointer; }
-table.joints td:first-child:hover { color: var(--ok); }
-table.joints tr.selected td:first-child { color: var(--ok); font-weight: 600; }
+table.joints td.pick { text-align: center; width: 28px; }
+table.joints td:nth-child(2) { text-align: left; color: var(--text); cursor: pointer; }
+table.joints td:nth-child(2):hover { color: var(--ok); }
+table.joints tr.selected td:nth-child(2) { color: var(--ok); font-weight: 600; }
+table.joints tr.selected { background: #17201a; }
 table.joints thead th { color: var(--muted); font-weight: 500; text-align: right; border-bottom: 1px solid var(--line); }
-table.joints thead th:first-child { text-align: left; }
+table.joints thead th:nth-child(2) { text-align: left; }
+table.joints thead th:first-child { text-align: center; }
+
+/* Joint picker: group boxes drive their joints, individual boxes drive one curve.
+   A checkbox is used instead of a clickable row so that a refresh between press
+   and release cannot swallow the interaction. */
+.chart-picker {
+  display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-start;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 12px; margin-bottom: 12px;
+}
+.picker-actions { display: flex; gap: 8px; width: 100%; margin-bottom: 2px; }
+.picker-actions button {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; padding: 3px 9px; font-size: 12px; cursor: pointer;
+}
+.picker-actions button:hover { border-color: #3a444f; }
+.picker-group { display: flex; flex-direction: column; gap: 4px; min-width: 170px; }
+.picker-group-head {
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  font: 11px ui-monospace, monospace; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--muted); font-weight: 600;
+}
+.picker-joints {
+  display: flex; flex-direction: column; gap: 2px;
+  padding-left: 6px; border-left: 1px solid var(--line);
+}
+.picker-joints label {
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  font: 11px ui-monospace, monospace; color: var(--text);
+}
+.picker-joints label:hover { color: var(--ok); }
+.chart-picker input[type=checkbox] { accent-color: #64d2a0; }
 
 @media (max-width: 900px) {
   main { grid-template-columns: minmax(0, 1fr); }
