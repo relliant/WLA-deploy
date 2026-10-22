@@ -279,7 +279,8 @@ def build_tree(urdf_path, *, package_roots, joint_order, mesh_prefix, mesh_sink,
         if child_joint is not None and is_movable(child_joint):
             order = joint_index[child_joint.get('name')]
             body_joints.append(order)
-            position_vector, quat = origin_of(child_joint, child_joint.get('name'))
+            # The joint origin is not read here: it is already this body's
+            # ``pos``, computed from the same <origin> a few lines below.
             axis_element = child_joint.find('axis')
             axis = numbers(axis_element.get('xyz') if axis_element is not None else None,
                            3, child_joint.get('name') + ' axis')
@@ -291,7 +292,14 @@ def build_tree(urdf_path, *, package_roots, joint_order, mesh_prefix, mesh_sink,
                 'index': order,
                 'body': index_of[name],
                 'axis': axis,
-                'pos': position_vector,
+                # The URDF origin already lives in this body's ``pos``, which is
+                # the offset from the parent body. ``joint.pos`` is the rotation
+                # centre *relative to the body*, so it must stay zero: repeating
+                # the same origin here shifted a body by the origin magnitude on
+                # every non-zero angle. Zero angles cancel the error exactly,
+                # which is why the legs looked correct while the fingers, whose
+                # angles are never zero in a demo, flew off the palm.
+                'pos': [0.0, 0.0, 0.0],
                 'range': [float(limit.get('lower', 0.0)), float(limit.get('upper', 0.0))],
             }
         parent = parent_of.get(name)

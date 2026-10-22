@@ -484,3 +484,60 @@ def test_the_page_ignores_an_out_of_order_snapshot():
     app = (ROOT / 'scripts/viewer_static/app.mjs').read_text()
     assert 'appliedRevision' in app
     assert 'snapshot.revision <=' in app
+
+
+@requires_sources
+def test_joint_pos_is_zero_because_the_origin_already_lives_in_body_pos():
+    """Repeating the URDF origin in both places shifted bodies when they rotated.
+
+    ``body.pos`` is the offset from the parent body, taken from the joint's
+    <origin>. ``joint.pos`` is the rotation centre relative to the body, so it
+    must be zero for this payload. When both held the same origin, every body was
+    displaced by that magnitude whenever its angle was non-zero; zero angles
+    cancel exactly, which is why the legs looked right while the fingers, whose
+    angles are never zero in a demo, came away from the palm.
+    """
+    prepare = load_module()
+    body = prepare.build_tree(G1_URDF, package_roots={}, joint_order=native_order(),
+                              mesh_prefix='body', mesh_sink={},
+                              rgba=(0.5, 0.5, 0.5, 1.0))
+    hands, _ = prepare.build_hands(REVO2, body_links={b['name'] for b in body['bodies']})
+
+    for model in [body, hands['hands']['left'], hands['hands']['right']]:
+        for joint in model['joints']:
+            assert joint['pos'] == [0.0, 0.0, 0.0], joint['name']
+    # body.pos must still carry the origin, so the chain keeps its shape.
+    offsets = [b['pos'] for b in body['bodies'] if b['parent'] is not None]
+    assert any(any(abs(v) > 1e-6 for v in offset) for offset in offsets)
+
+
+@requires_sources
+def test_hand_fk_keeps_the_fingers_within_a_hand_length(tmp_path):
+    """A doubled origin made the hand twice its real size, fingers included."""
+    import json as json_module
+    import subprocess
+
+    prepare = load_module()
+    hands, _ = prepare.build_hands(REVO2)
+    output = tmp_path / 'hands.json'
+    output.write_text(json_module.dumps(hands['hands']['left']))
+
+    script = tmp_path / 'hand.mjs'
+    script.write_text(
+        "import fs from 'node:fs';\n"
+        "import { forwardKinematics } from '%s/scripts/viewer_static/kinematics.mjs';\n"
+        "const m = JSON.parse(fs.readFileSync('%s'));\n"
+        "const mid = m.joints.map(j => (j.range[0] + j.range[1]) / 2);\n"
+        "const poses = forwardKinematics(m, mid).filter(Boolean).map(p => p.pos);\n"
+        "const lo = [0,1,2].map(i => Math.min(...poses.map(p => p[i])));\n"
+        "const hi = [0,1,2].map(i => Math.max(...poses.map(p => p[i])));\n"
+        "console.log(JSON.stringify([hi[0]-lo[0], hi[1]-lo[1], hi[2]-lo[2]]));\n"
+        % (ROOT, output))
+    result = subprocess.run(['node', str(script)], capture_output=True, text=True,
+                            timeout=120)
+    assert result.returncode == 0, result.stderr
+    width, depth, length = json_module.loads(result.stdout.strip())
+    # A Revo2 hand is roughly 20 cm from wrist to fingertip, so no axis may
+    # exceed that; a doubled origin produced about 0.165 m across the palm.
+    assert max(width, depth, length) < 0.20, (width, depth, length)
+    assert 0.05 < length < 0.20, length
