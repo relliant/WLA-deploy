@@ -15,6 +15,7 @@ import numpy as np
 
 from md_wla_plan_bridge import BridgeError, read_json
 from md_wla_live_control import session_identity
+from md_wla_viewer_telemetry import accepted_body_targets
 
 BODY_SCHEMA='md_wla.body_observation.v1'
 BINDING_SCHEMA='md_wla.observation_binding.v1'
@@ -169,6 +170,8 @@ class R3SensorMixin:
             raise BridgeError('body measurement clock did not advance')
         self.body.append((stamp,q))
         self.body_index=seq
+        self.viewer_body_targets = accepted_body_targets(
+            raw.get('body_targets'), self.config['body_joint_names'], received_ns, self._time)
 
     def _camera(self,raw,received_ns,*,decode_image,build_state):
         number,source=camera_snapshot(raw,self.binding,self.config['camera_key'])

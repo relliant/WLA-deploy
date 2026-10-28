@@ -62,7 +62,7 @@ def test_a_non_finite_token_is_refused_rather_than_shown():
 
 def test_measured_body_and_hands_are_read_from_the_existing_subscriptions():
     control = load_control()
-    body_sample = SimpleNamespace(body_q=[0.1] * 29, body_dq=[0.2] * 29)
+    body_sample = [0.1] * 29
     hand_sample = SimpleNamespace(hands={
         'left': SimpleNamespace(position_norm=[0.1] * 6),
         'right': SimpleNamespace(position_norm=[0.2] * 6),
@@ -70,9 +70,48 @@ def test_measured_body_and_hands_are_read_from_the_existing_subscriptions():
     source = SimpleNamespace(sensors=SimpleNamespace(
         body=[(1, body_sample)], hands=[(2, hand_sample)],
         body_status=({'state': 'enabled'}, 12345)))
-    assert control.viewer_body_measured(source) == ([0.1] * 29, [0.2] * 29)
+    assert control.viewer_body_measured(source) == ([0.1] * 29, None)
     assert control.viewer_hand_measured(source)['left'] == [0.1] * 6
     assert control.viewer_body_state(source) == 'enabled'
+
+
+def test_real_observation_body_cache_reaches_the_viewer():
+    from md_wla_observations import FIXED_BINDING_SCHEMA, R3SensorMixin
+    from md_wla_viewer import ViewerStore
+
+    control = load_control()
+    sensors = R3SensorMixin()
+    sensors.body = []
+    sensors.body_index = -1
+    sensors.binding = {'schema': FIXED_BINDING_SCHEMA,
+                       'body_transport_mode': 'fixed_endpoint',
+                       'controller_boot_id': 'test-controller'}
+    joint_names = ['joint_' + str(index) for index in range(29)]
+    sensors.config = {'body_joint_names': joint_names}
+    sensors._time = lambda source_ns, received_ns, kind: source_ns
+    measured_positions = [index / 100 for index in range(29)]
+    sensors._body({
+        'schema': 'md_wla.body_observation.v1',
+        'action_session_matching': False,
+        'controller_boot_id': 'test-controller',
+        'timestamp_semantics': 'robot_monotonic_dds_receive',
+        'sensor_capture_time_verified': False,
+        'body_joint_names': joint_names,
+        'body_q_unit': 'radian',
+        'body_dq_unit': 'radian_per_second',
+        'index': 0,
+        'source_monotonic_ns': 100,
+        'published_monotonic_ns': 101,
+        'body_q': measured_positions,
+        'body_dq': [0.2] * 29,
+    }, received_ns=102)
+    store = ViewerStore()
+    control.publish_viewer_sample(SimpleNamespace(store=store),
+                                  SimpleNamespace(sensors=sensors), None, None, 102)
+    snapshot = store.snapshot()
+    assert snapshot['has_body'] is True
+    assert snapshot['body']['q'] == pytest.approx(measured_positions)
+    assert snapshot['body']['dq'] is None
 
 
 def test_absent_sensor_data_yields_none_rather_than_zeros():
@@ -111,7 +150,7 @@ def test_a_sample_reaches_the_store_through_the_hook():
 
     store = viewer_module.ViewerStore()
     viewer = SimpleNamespace(store=store)
-    body_sample = SimpleNamespace(body_q=[0.3] * 29, body_dq=[0.0] * 29)
+    body_sample = [0.3] * 29
     source = SimpleNamespace(sensors=SimpleNamespace(
         body=[(1, body_sample)],
         hands=[(2, SimpleNamespace(hands={

@@ -164,6 +164,11 @@ def specialize(texts):
             '#include "../include/robot_parameters.hpp"\n'
             '#include "../include/md_wla/body_observation.hpp"\n'
             '#include "../include/md_wla/stationary_reference.hpp"')
+    replace("include/robot_parameters.hpp", "#include <array>",
+            '#include <array>\n#include "md_wla/body_target_telemetry.hpp"')
+    replace("include/robot_parameters.hpp", "struct MotorCommand {",
+            "struct MotorCommand {\n"
+            "    md_wla::BodyTargetSample native_v4_decoded_target;\n")
 
     helpers = r'''    // ---- continuous protocol-v4 profile ---------------------------------
     static std::int64_t NativeV4SteadyNs() {
@@ -277,22 +282,33 @@ def specialize(texts):
     }
 
     void PublishNativeV4Observation() {
-      if (body_control_run_id_.empty()) return;
-      const auto sample = low_state_buffer_.GetDataWithTime();
-      const auto now = std::chrono::steady_clock::now();
-      if (!sample.data) return;
-      const auto received_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-          sample.timestamp.time_since_epoch()).count();
-      const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-          now.time_since_epoch()).count();
-      auto packet = native_v4_body_observation_.Sample(*sample.data, received_ns, now_ns,
-          body_control_run_id_, body_controller_boot_id_);
-      if (packet.is_null()) return;
-      // Fixed endpoints carry no shared session key; this profile has none.
-      packet["action_session_matching"] = false;
-      for (auto& output : output_interfaces_)
-        if (auto zmq = dynamic_cast<ZMQOutputHandler*>(output.get()))
-          zmq->publish_wla_observation(packet);
+      try {
+        if (body_control_run_id_.empty()) return;
+        const auto sample = low_state_buffer_.GetDataWithTime();
+        const auto now = std::chrono::steady_clock::now();
+        if (!sample.data) return;
+        const auto received_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            sample.timestamp.time_since_epoch()).count();
+        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            now.time_since_epoch()).count();
+        auto packet = native_v4_body_observation_.Sample(*sample.data, received_ns, now_ns,
+            body_control_run_id_, body_controller_boot_id_);
+        if (packet.is_null()) return;
+        // Fixed endpoints carry no shared session key; this profile has none.
+        packet["action_session_matching"] = false;
+        // This optional nested stream never replaces measured body_q/body_dq.
+        try {
+          packet["body_targets"] = native_v4_body_targets_.Sample(native_v4_decoded_target_, now_ns);
+        } catch (...) {
+          // Losing optional targets must not suppress a valid measured sample.
+          packet.erase("body_targets");
+        }
+        for (auto& output : output_interfaces_)
+          if (auto zmq = dynamic_cast<ZMQOutputHandler*>(output.get()))
+            zmq->publish_wla_observation(packet);
+      } catch (...) {
+        // JSON/allocation/socket failures are telemetry loss, not control faults.
+      }
     }
 
     // Hands follow a fresh successful DDS write, from a Thor token or from the
@@ -346,16 +362,38 @@ def specialize(texts):
     # Record only writes the SDK accepted, and remember which source produced them.
     replace(MAIN, "        lowcmd_publisher_->Write(dds_low_command);",
             """        if (lowcmd_publisher_->Write(dds_low_command)) {
-          native_v4_write_ns_.store(NativeV4SteadyNs(), std::memory_order_release);
+          const auto written_ns = NativeV4SteadyNs();
+          native_v4_write_ns_.store(written_ns, std::memory_order_release);
           native_v4_write_from_token_.store(
               native_v4_from_token_.load(std::memory_order_acquire), std::memory_order_release);
+          native_v4_body_targets_.RecordAccepted(
+              dds_low_command, mc->native_v4_decoded_target, written_ns);
         }""")
+    # Preserve the original hand-heartbeat bookkeeping independently of the
+    # command-coherent attribution used only by the new target telemetry.
     replace(MAIN,
             "      auto& action_buffer = policy_engine_->GetActionBuffer();\n"
             "      float* floatarr = action_buffer.data();",
             "      auto& action_buffer = policy_engine_->GetActionBuffer();\n"
             "      float* floatarr = action_buffer.data();\n"
             "      native_v4_from_token_.store(!is_using_encoder_, std::memory_order_release);")
+    # Source is captured on the control thread that assembled the inference
+    # input, then carried in the same immutable MotorCommand as its target.
+    replace(MAIN,
+            "      // Run policy inference (handles CPU→GPU transfer, inference, GPU→CPU transfer)",
+            "      const auto native_v4_inference_source = is_using_encoder_\n"
+            "          ? md_wla::BodyTargetSource::kLocalReference\n"
+            "          : md_wla::BodyTargetSource::kThorToken;\n"
+            "      // Run policy inference (handles CPU→GPU transfer, inference, GPU→CPU transfer)")
+    replace(MAIN,
+            "      if(pico_session_init_on_arm_ && !pose_policy_handover_started_\n",
+            "      // Hardware absolute radians: AFTER permutation/scale/default,\n"
+            "      // BEFORE any policy, pose-resume, or native-source handover.\n"
+            "      native_v4_decoded_target_ = md_wla::MakeDecodedBodyTarget(\n"
+            "          motor_command_tmp.q_target, NativeV4SteadyNs(),\n"
+            "          native_v4_inference_index_++, native_v4_inference_source);\n"
+            "      motor_command_tmp.native_v4_decoded_target = native_v4_decoded_target_;\n"
+            "      if(pico_session_init_on_arm_ && !pose_policy_handover_started_\n")
     replace(MAIN,
             "      motor_command_tmp.q_target=pose_resume_handover_.Apply(motor_command_tmp.q_target,control_dt_);",
             "      motor_command_tmp.q_target=pose_resume_handover_.Apply(motor_command_tmp.q_target,control_dt_);\n"
@@ -392,6 +430,9 @@ def specialize(texts):
             "    sonic::pico_session::PolicyHandover<G1_NUM_MOTOR> policy_handover_;\n"
             "    std::optional<sonic::pico_session::PolicyHandover<G1_NUM_MOTOR>> native_v4_blend_;\n"
             "    md_wla::BodyObservation native_v4_body_observation_;\n"
+            "    md_wla::BodyTargetTelemetry native_v4_body_targets_;\n"
+            "    md_wla::BodyTargetSample native_v4_decoded_target_;\n"
+            "    std::uint64_t native_v4_inference_index_ = 0;\n"
             "    std::atomic<std::int64_t> native_v4_write_ns_{0};\n"
             "    std::atomic<bool> native_v4_write_from_token_{false};\n"
             "    std::atomic<bool> native_v4_from_token_{false};\n"
@@ -402,7 +443,7 @@ def specialize(texts):
     replace(MAIN, "int main(int argc, char const* argv[]) {",
             '''int main(int argc, char const* argv[]) {
   if (argc == 2 && std::string(argv[1]) == "--md-wla-build-info") {
-    std::cout << R"({"schema":"md_wla.native_build_info.v1","controller_profile":"native_v4","wire_schema":"sonic.zmq.packed.v4","topic":"wla_pose","body_token_dimensions":64,"planner_required":false,"encoder_required":true,"hand_backend_required":"none","hand_actuation_opt_in":true,"token_max_age_ms":''' + str(DEFAULT_TOKEN_MAX_AGE_MS) + ''',"local_standing_fallback":"direct_encoder_decoder","source_blend_seconds":3,"remote_stop_supported":false,"session_identity_supported":false,"clock_mapping_supported":false,"total_duration_limit_seconds":0,"controller_constructed":false,"hardware_io":false,"physical_control_ready":false})" << std::endl;
+    std::cout << R"({"schema":"md_wla.native_build_info.v1","controller_profile":"native_v4","wire_schema":"sonic.zmq.packed.v4","topic":"wla_pose","body_token_dimensions":64,"body_targets_telemetry":true,"body_targets_schema":"md_wla.body_targets.v1","planner_required":false,"encoder_required":true,"hand_backend_required":"none","hand_actuation_opt_in":true,"token_max_age_ms":''' + str(DEFAULT_TOKEN_MAX_AGE_MS) + ''',"local_standing_fallback":"direct_encoder_decoder","source_blend_seconds":3,"remote_stop_supported":false,"session_identity_supported":false,"clock_mapping_supported":false,"total_duration_limit_seconds":0,"controller_constructed":false,"hardware_io":false,"physical_control_ready":false})" << std::endl;
     return 0;
   }''')
 

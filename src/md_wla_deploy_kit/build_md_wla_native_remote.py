@@ -138,6 +138,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--output', type=Path, help='new build experiment retaining an exact copy of the candidate')
+    parser.add_argument('--ssh-alias', default='unitree@192.168.123.164',
+                        help='robot SSH destination; defaults to the wired G1 address')
+    parser.add_argument('--jump', default='mondo-thor', help='SSH jump host')
     args = parser.parse_args()
     candidate = args.candidate.resolve()
     out = args.output.resolve() if args.output else candidate
@@ -179,13 +182,21 @@ def main() -> int:
     ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
            '-o', 'ConnectTimeout=8', '-o', 'ConnectionAttempts=1',
            '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=2',
-           '-J', 'mondo-thor', 'unitree@192.168.103.74', '/usr/bin/python3 -I -B -']
+           '-J', args.jump, args.ssh_alias, '/usr/bin/python3 -I -B -']
     receipt = None
     with (out / 'deployment-transcript.log').open('x') as log:
         p = subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, bufsize=1)
-        p.stdin.write(program)
-        p.stdin.close()
+        try:
+            p.stdin.write(program)
+            p.stdin.close()
+        except BrokenPipeError:
+            # Preserve SSH diagnostics and a failed result instead of losing
+            # the actual connection error behind a Python pipe traceback.
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
         for line in p.stdout:
             log.write(line)
             log.flush()

@@ -69,6 +69,25 @@ BODY_CONTROL_TOPIC = "sonic_body_control"
 BODY_CONTROL_SOURCE = "sonic_deploy"
 BODY_STATUS_TIMEOUT_S = 15.0
 
+# Physical USB port of each hand adapter, exactly as udev reports it in ID_PATH.
+# The device node is SERIAL_BY_PATH + the adapter id path; some kernels and hubs
+# append a "-portN" suffix, and site.json stays the documented override for those
+# hosts. Deriving the node from the identity path keeps the node this launcher
+# opens and the identity the agent verifies pinned to one physical port, so the
+# pair can never drift apart: a stale node name fails at startup with the agent's
+# "adapter path does not exist" instead of silently opening the wrong adapter.
+SERIAL_BY_PATH = "/dev/serial/by-path"
+LEFT_ADAPTER_ID_PATH = "platform-3610000.xhci-usb-0:2.3.1:1.0"
+RIGHT_ADAPTER_ID_PATH = "platform-3610000.xhci-usb-0:2.3.3:1.0"
+# The agent verifies these against the resolved node's udev ID_VENDOR_ID and
+# ID_MODEL_ID before it opens the hand, so a replaced adapter must be recorded
+# here: 1a86:7523 is the CH340 bridge the adapters used before 2026-10-26, and
+# the current bridges are 1a86:55d3 (WCH "USB Single Serial", cdc_acm). A stale
+# PID fails closed at preflight rather than driving a hand through an unexpected
+# chip, which is the intended behaviour -- fix the pin, not the check.
+ADAPTER_VID = "1a86"
+ADAPTER_PID = "55d3"
+
 # Same bootstrap the AGX launcher uses: pin the checkout commit + cleanliness,
 # then import the agent module from that exact source tree.
 BOOTSTRAP = (
@@ -182,19 +201,19 @@ def build_argv(command_source="glove", *, controller_id=None, run_id=None,
         "--expected-body-control-source", "sonic_deploy",
         "--tactile-wal-dir", os.path.join(run_dir, "tactile"),
         "--tactile-pub-bind", "tcp://*:5562",
-        "--left-port", "/dev/serial/by-path/platform-3610000.xhci-usb-0:2.3.1:1.0-port0",
-        "--left-adapter-id-path", "platform-3610000.xhci-usb-0:2.3.1:1.0",
-        "--left-adapter-vid", "1a86",
-        "--left-adapter-pid", "7523",
+        "--left-port", SERIAL_BY_PATH + "/" + LEFT_ADAPTER_ID_PATH,
+        "--left-adapter-id-path", LEFT_ADAPTER_ID_PATH,
+        "--left-adapter-vid", ADAPTER_VID,
+        "--left-adapter-pid", ADAPTER_PID,
         "--left-hand-serial", "BCXTL1357J2500013",
         "--left-hand-hardware-type", "Revo2Touch",
         "--left-baudrate", "460800",
         "--left-slave-id", "126",
         "--left-tactile-kind", "auto",
-        "--right-port", "/dev/serial/by-path/platform-3610000.xhci-usb-0:2.3.3:1.0-port0",
-        "--right-adapter-id-path", "platform-3610000.xhci-usb-0:2.3.3:1.0",
-        "--right-adapter-vid", "1a86",
-        "--right-adapter-pid", "7523",
+        "--right-port", SERIAL_BY_PATH + "/" + RIGHT_ADAPTER_ID_PATH,
+        "--right-adapter-id-path", RIGHT_ADAPTER_ID_PATH,
+        "--right-adapter-vid", ADAPTER_VID,
+        "--right-adapter-pid", ADAPTER_PID,
         "--right-hand-serial", "BCXTR1357J2500010",
         "--right-hand-hardware-type", "Revo2Touch",
         "--right-baudrate", "460800",

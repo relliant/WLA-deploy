@@ -1,0 +1,15 @@
+[Unit]
+Description=md_wla Thor loopback model service (no robot transport)
+
+[Service]
+Type=simple
+WorkingDirectory=/home/nvidia/lsy/md_wla_depoly/g1_brainco
+EnvironmentFile=-/home/nvidia/lsy/md_wla_depoly/g1_brainco/service/thor-model.env
+Environment=MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1
+ExecStart=/home/nvidia/lsy/md_wla_depoly/g1_brainco/.venv-md_wla-thor/bin/python -I -B /home/nvidia/lsy/md_wla_depoly/g1_brainco/tools/launch_thor_model_service.py --root /home/nvidia/lsy/md_wla_depoly/g1_brainco --bundle /home/nvidia/lsy/md_wla_depoly/g1_brainco/releases/md_wla-revo2-job65887-step2200/bundle --model-path /home/nvidia/lsy/md_wla_depoly/g1_brainco/releases/md_wla-revo2-job65887-step2200/backbone --python /home/nvidia/lsy/md_wla_depoly/g1_brainco/.venv-md_wla-thor/bin/python
+Restart=no
+TimeoutStopSec=60
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

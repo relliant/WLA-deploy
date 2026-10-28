@@ -4,20 +4,36 @@
 
 export const GAP_NS = 750_000_000;
 
-export function seriesFromRows(rows, jointIndex) {
-  return rows.map(row => ({
-    t: row.t,
-    value: Array.isArray(row.q) && Number.isFinite(row.q[jointIndex])
-      ? row.q[jointIndex]
-      : null,
-  }));
+export const BODY_STREAMS = [
+  { key: 'measured', field: 'q', color: '#5cd39c' },
+  { key: 'model', field: 'model_q', color: '#6b9ef5' },
+  { key: 'commanded', field: 'commanded_q', color: '#f2b451' },
+];
+
+export function seriesFromRows(rows, jointIndex, field = 'q') {
+  const points = [];
+  let previousSample = null;
+  for (const row of rows) {
+    const value = Array.isArray(row[field]) && Number.isFinite(row[field][jointIndex])
+      ? row[field][jointIndex] : null;
+    const sourceTime = row[field + '_t'];
+    const timestamp = value !== null && Number.isFinite(sourceTime) ? sourceTime : row.t;
+    const sample = value === null ? null : String(timestamp) + ':' + String(row[field + '_index']);
+    // Another stream may have advanced while this sample was merely cached.
+    // Preserve the original acquisition/write time instead of drawing a hold
+    // as a sequence of newly timed measurements.
+    if (sample !== null && sample === previousSample) continue;
+    points.push({ t: timestamp, value });
+    previousSample = sample;
+  }
+  return points;
 }
 
 export function limitsFor(series) {
   let low = null;
   let high = null;
   for (const point of series) {
-    if (point.value === null) continue;
+    if (!Number.isFinite(point.value)) continue;
     low = low === null ? point.value : Math.min(low, point.value);
     high = high === null ? point.value : Math.max(high, point.value);
   }
@@ -40,6 +56,12 @@ export class JointChart {
     this.onRemove = options.onRemove ?? null;
     this.rows = [];
     this.colors = options.colors ?? {};
+    this.enabled = { measured: true, model: true, commanded: true };
+  }
+
+  setEnabled(stream, enabled) {
+    this.enabled[stream] = enabled;
+    this.draw();
   }
 
   setRows(rows) {
@@ -77,10 +99,14 @@ export class JointChart {
     context.fillStyle = '#111417';
     context.fillRect(0, 0, width, height);
 
-    const series = seriesFromRows(this.rows, this.jointIndex);
-    const limits = limitsFor(series);
-    const newest = series.length ? series[series.length - 1].t : 0;
+    const newest = this.rows.length ? this.rows[this.rows.length - 1].t : 0;
     const oldest = newest - this.windowNs;
+    const streams = BODY_STREAMS.filter(stream => this.enabled[stream.key])
+      .map(stream => ({ ...stream, points: seriesFromRows(this.rows, this.jointIndex, stream.field)
+        .filter(point => point.t >= oldest && point.t <= newest) }));
+    // One angular range and time window for all streams; nulls remain local to
+    // their own stream and can never bridge a missing sample in another one.
+    const limits = limitsFor(streams.flatMap(stream => stream.points));
 
     context.strokeStyle = '#1e242b';
     context.lineWidth = 1;
@@ -99,33 +125,35 @@ export class JointChart {
       return;
     }
 
-    const toX = t => ((t - oldest) / this.windowNs) * width;
+    const toX = timestamp => ((timestamp - oldest) / this.windowNs) * width;
     const toY = value =>
       height - ((value - limits[0]) / (limits[1] - limits[0])) * (height - 12) - 6;
 
-    context.strokeStyle = this.colors.measured ?? '#64d2a0';
     context.lineWidth = 1.4;
-    context.beginPath();
-    let pen = false;
-    let previous = null;
-    for (const point of series) {
-      if (point.value === null) {
-        pen = false;
-        previous = null;
-        continue;
+    for (const stream of streams) {
+      context.strokeStyle = this.colors[stream.key] ?? stream.color;
+      context.beginPath();
+      let pen = false;
+      let previous = null;
+      for (const point of stream.points) {
+        if (point.value === null) {
+          pen = false;
+          previous = null;
+          continue;
+        }
+        if (previous !== null && point.t - previous > GAP_NS) pen = false;
+        const horizontal = toX(point.t);
+        const vertical = toY(point.value);
+        if (!pen) {
+          context.moveTo(horizontal, vertical);
+          pen = true;
+        } else {
+          context.lineTo(horizontal, vertical);
+        }
+        previous = point.t;
       }
-      if (previous !== null && point.t - previous > GAP_NS) pen = false;
-      const x = toX(point.t);
-      const y = toY(point.value);
-      if (!pen) {
-        context.moveTo(x, y);
-        pen = true;
-      } else {
-        context.lineTo(x, y);
-      }
-      previous = point.t;
+      context.stroke();
     }
-    context.stroke();
 
     context.fillStyle = '#8b95a1';
     context.font = '10px ui-monospace, monospace';

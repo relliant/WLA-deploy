@@ -252,6 +252,8 @@ def test_generated_build_info_is_valid_json_with_the_expected_capabilities():
     assert match is not None
     value = json.loads(match.group(1))
     assert value['controller_profile'] == 'native_v4'
+    assert value['body_targets_telemetry'] is True
+    assert value['body_targets_schema'] == 'md_wla.body_targets.v1'
     assert value['token_max_age_ms'] == profile.DEFAULT_TOKEN_MAX_AGE_MS
     assert value['remote_stop_supported'] is False
     assert value['session_identity_supported'] is False
@@ -347,3 +349,42 @@ def test_operator_gets_visible_feedback_for_the_handover_key_and_source():
     assert 'ReportNativeV4Source();' in main
     # The status line must follow the tick, not the operator's key.
     assert main.index('PrepareNativeV4SourceTransition();') < main.index('ReportNativeV4Source();')
+
+
+def test_body_target_taps_preserve_control_order_and_buffer_source_identity():
+    preparation = load('prepare_md_wla_native')
+    profile = load('prepare_native_v4')
+    texts = profile.specialize(preparation.base_texts())
+    main = texts[profile.MAIN]
+    policy = main.split('bool CreatePolicyCommand() {', 1)[1].split(
+        'bool CurrentFrameAdvancement()', 1)[0]
+    assert policy.index('native_v4_inference_source = is_using_encoder_') < policy.index(
+        'policy_engine_->Infer()')
+    conversion = policy.index('default_angles[i] + action_value')
+    decoded = policy.index('native_v4_decoded_target_ = md_wla::MakeDecodedBodyTarget(')
+    assert conversion < decoded < policy.index('policy_handover_.Apply(')
+    assert decoded < policy.index('pose_resume_handover_.Apply(')
+    assert decoded < policy.index('native_v4_blend_->Apply(')
+    assert 'motor_command_tmp.native_v4_decoded_target = native_v4_decoded_target_;' in policy
+    assert 'md_wla::BodyTargetSample native_v4_decoded_target;' in texts[
+        'include/robot_parameters.hpp']
+    writer = main.split('void WriteLowCommandOnce(', 1)[1].split('void Stop()', 1)[0]
+    assert writer.index('lowcmd_publisher_->Write(dds_low_command)') < writer.index(
+        'native_v4_body_targets_.RecordAccepted(')
+    assert 'dds_low_command, mc->native_v4_decoded_target, written_ns' in writer
+    assert 'std::atomic<bool> native_v4_from_token_{false};' in main
+    assert ('float* floatarr = action_buffer.data();\n'
+            '      native_v4_from_token_.store(!is_using_encoder_, std::memory_order_release);'
+            in policy)
+    assert ('native_v4_write_from_token_.store(\n'
+            '              native_v4_from_token_.load(std::memory_order_acquire), '
+            'std::memory_order_release);' in writer)
+    # No command computation, gains, or input-dependent gates moved into telemetry.
+    assert 'nlohmann' not in writer and 'publish_wla_observation' not in writer
+    observation = main.split('void PublishNativeV4Observation() {', 1)[1].split(
+        'sonic::body_control::Decision NativeV4Decision()', 1)[0]
+    assert 'packet["body_targets"] = native_v4_body_targets_.Sample(' in observation
+    assert 'try {' in observation and 'catch (...)' in observation
+    assert 'packet["body_q"] =' not in observation
+    assert 'packet["body_dq"] =' not in observation
+    assert 'zmq::send_flags::dontwait' in texts[profile.OUTPUT]

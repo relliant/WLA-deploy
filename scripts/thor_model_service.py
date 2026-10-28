@@ -44,13 +44,18 @@ def load_runtime(bundle_dir):
     # builds checkpoint-owned config/processor, and uses BF16/no-autocast.
     # The contract is read from the bundle manifest, never assumed.
     from md_wla.deploy.serving import make_http_server, serving_contract
+    from md_wla_canonical_diagnostics import diagnostics_enabled, diagnostic_policy_class
 
     serving = serving_contract(bundle_dir)
+    policy_type = serving.policy_server_class
+    if diagnostics_enabled(os.environ):
+        policy_type = diagnostic_policy_class(
+            policy_type, action_masks=serving.contract_module.action_masks)
 
     def server_factory(policy, host, port):
         return make_http_server(policy, serving, host=host, port=port)
 
-    return serving.model_loader, serving.policy_server_class, server_factory
+    return serving.model_loader, policy_type, server_factory
 
 
 def require_runtime(record):

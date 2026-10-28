@@ -110,7 +110,11 @@ export async function buildModel(model, options = {}) {
   const group = new THREE.Group();
   const overrideColor = options.color ?? null;
 
-  const geometries = await readGeometries(model.meshes, options.onProgress);
+  // A second instance of the same robot (the model-target overlay) can reuse the
+  // parsed geometries: re-downloading and re-parsing 30 MB of STL for a
+  // translucent copy would double both the transfer and the memory.
+  const geometries = options.geometries
+    ?? await readGeometries(model.meshes, options.onProgress);
 
   for (const body of model.bodies) {
     const node = new THREE.Group();
@@ -165,7 +169,7 @@ export async function buildModel(model, options = {}) {
   const meshCount = nodes.reduce((total, node) => total + node.children.length, 0);
 
   return { group, nodes, apply, model, bounds, size, meshCount,
-           geometryCount: geometries.size };
+           geometries, geometryCount: geometries.size };
 }
 
 // Camera placement is the reference viewer's known-good home view, in the

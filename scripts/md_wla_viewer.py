@@ -94,6 +94,39 @@ def optional_timing(value):
     }
 
 
+def optional_canonical_body(value):
+    """Raw canonical slots are diagnostic numbers, never a radians pose."""
+    value = value if isinstance(value, dict) else {}
+    values = optional_vector(value.get('values'), MAX_BODY_JOINTS)
+    mask = value.get('active_mask')
+    if (not isinstance(mask, (list, tuple)) or len(mask) != MAX_BODY_JOINTS
+            or any(type(active) is not bool for active in mask)):
+        mask = None
+    names = value.get('joint_names')
+    if (not isinstance(names, list) or len(names) != MAX_BODY_JOINTS
+            or any(not isinstance(name, str) or not name for name in names)):
+        names = None
+    return {
+        'start': 78, 'stop': 107,
+        'source': 'model_output',
+        'representation': 'raw_canonical_model_output_before_decode',
+        'normalization': 'unknown',
+        'unit': 'unknown',
+        'values': values,
+        'active_mask': list(mask) if mask is not None else None,
+        'joint_names': names,
+        'frame_index': value.get('frame_index'),
+        'time_valid': value.get('time_valid') if type(value.get('time_valid')) is bool else None,
+        'plan_id': value.get('plan_id'),
+        'anchor_ns': value.get('anchor_ns'),
+        'valid_until_ns': value.get('valid_until_ns'),
+        'age_ms': optional_float(value.get('age_ms')),
+        'status': 'available' if values is not None else 'unavailable',
+        'reason': (str(value.get('reason') or 'model service did not provide canonical body')
+                   if values is None else None),
+    }
+
+
 class ViewerStore:
     """Bounded, lock-protected newest-value cache plus a joint history ring.
 
@@ -102,8 +135,8 @@ class ViewerStore:
 
     def __init__(self, *, history_rows=MAX_HISTORY_ROWS, clock=time.monotonic_ns,
                  mode='live'):
-        if mode not in ('live', 'demo'):
-            raise ValueError("mode must be 'live' or 'demo'")
+        if mode not in ('live', 'demo', 'replay'):
+            raise ValueError('mode must be live, demo or replay')
         self.mode = mode
         self._lock = threading.Lock()
         self._clock = clock
@@ -116,6 +149,7 @@ class ViewerStore:
         self._camera = None
         self._history = deque(maxlen=history_rows)
         self._history_seq = 0
+        self._history_signature = None
 
     def _track_rate(self, name, counter, received_ns):
         """Derive a rate from a monotonic counter over a fixed window.
@@ -147,6 +181,9 @@ class ViewerStore:
         """Assemble one snapshot. Every absent stream stays null, never zero."""
         body_q = optional_vector(fields.get('body_q'), MAX_BODY_JOINTS)
         body_dq = optional_vector(fields.get('body_dq'), MAX_BODY_JOINTS)
+        # Live targets come from optional robot telemetry, not WLA raw slots.
+        body_model_q = optional_vector(fields.get('body_model_q'), MAX_BODY_JOINTS)
+        body_commanded_q = optional_vector(fields.get('body_commanded_q'), MAX_BODY_JOINTS)
         ages = dict(fields.get('ages') or {})
         return {
             'revision': revision,
@@ -157,8 +194,22 @@ class ViewerStore:
                 'body': {
                     'q': body_q,
                     'dq': body_dq,
+                    'model_q': body_model_q,
+                    'commanded_q': body_commanded_q,
                     'age_ms': optional_float(ages.get('body_ms')),
+                    'model_age_ms': optional_float(fields.get('body_model_age_ms')),
+                    'commanded_age_ms': optional_float(fields.get('body_commanded_age_ms')),
+                    'target_source': fields.get('body_model_source'),
+                    'commanded_source': fields.get('body_commanded_source'),
+                    'model_index': fields.get('body_model_index'),
+                    'commanded_index': fields.get('body_commanded_index'),
+                    'sample_ns': fields.get('body_sample_ns'),
+                    'model_sample_ns': fields.get('body_model_sample_ns'),
+                    'commanded_sample_ns': fields.get('body_commanded_sample_ns'),
+                    'index': fields.get('body_index'),
+                    'command_acknowledgement': 'dds_write_accepted_not_actuator_ack',
                 },
+                'canonical_body': optional_canonical_body(fields.get('canonical_body')),
                 'hands': {
                     'measured': self._hand(fields.get('hand_measured'), ages.get('hands_ms')),
                     'model': self._hand(fields.get('hand_model'), fields.get('plan_age_ms')),
@@ -186,6 +237,13 @@ class ViewerStore:
                 'hand_hz': self._rates.get('hand_hz'),
             },
             'timing': optional_timing(fields.get('timing')),
+            # Present only while replaying the controller's own CSV logs, so the
+            # page can show how far into the recording it is.
+            'replay': ({'tick': fields.get('replay_tick'),
+                        'ticks': fields.get('replay_ticks'),
+                        'duration_s': optional_float(fields.get('replay_duration_s')),
+                        'loop': fields.get('replay_loop')}
+                       if fields.get('replay_ticks') is not None else None),
             'camera': {
                     'available': camera is not None,
                     'age_ms': optional_float(ages.get('camera_ms')),
@@ -201,11 +259,33 @@ class ViewerStore:
             self._track_rate('hand_hz', fields.get('hand_commands_sent'), received_ns)
             self._revision += 1
             self._snapshot = self._build(fields, received_ns, self._revision, self._camera)
-            body_q = self._snapshot['body']['q']
-            if body_q is not None:
+            body = self._snapshot['body']
+            row = {'t': received_ns}
+            signature = []
+            for name, stamp_key, index_key in (
+                    ('q', 'sample_ns', 'index'),
+                    ('model_q', 'model_sample_ns', 'model_index'),
+                    ('commanded_q', 'commanded_sample_ns', 'commanded_index')):
+                row[name] = body[name]
+                stamp = body[stamp_key]
+                if body[name] is not None:
+                    stamp = stamp if type(stamp) is int and stamp > 0 else received_ns
+                    signature.append((stamp, body[index_key]))
+                else:
+                    stamp = None
+                    signature.append(None)
+                row[name + '_t'] = stamp
+                row[name + '_index'] = body[index_key]
+            signature = tuple(signature)
+            # A new sample or loss transition is history; repolling the same
+            # sensor/target does not retimestamp it or consume the bounded ring.
+            if (signature != self._history_signature
+                    and (any(item is not None for item in signature)
+                         or self._history_signature is not None)):
                 self._history_seq += 1
-                self._history.append({'seq': self._history_seq, 't': received_ns,
-                                      'q': body_q})
+                row['seq'] = self._history_seq
+                self._history.append(row)
+                self._history_signature = signature
             return json.loads(json.dumps(self._snapshot, allow_nan=False))
 
     @staticmethod
@@ -233,7 +313,9 @@ class ViewerStore:
 
     def history(self, after=0):
         with self._lock:
-            rows = [dict(row) for row in self._history if row['seq'] > after]
+            rows = [{key: list(value) if isinstance(value, list) else value
+                     for key, value in row.items()}
+                    for row in self._history if row['seq'] > after]
             latest = self._history_seq
         return {'rows': rows, 'cursor': latest}
 
@@ -532,6 +614,57 @@ def synthetic_png(width=320, height=240):
             + chunk(b'IDAT', compressed) + chunk(b'IEND', b''))
 
 
+REPLAY_HANDS = ('hand_measured_left', 'hand_measured_right',
+                'hand_model_left', 'hand_model_right')
+
+
+def replay_feed(store, timeline, stop, *, loop=True):
+    """Play a prepared timeline at the pace it was recorded.
+
+    Old action.csv timelines hold policy-order decoder actions, not absolute
+    hardware-order radians. Only explicitly converted timelines may supply FK
+    targets; the original values are never silently treated as joint angles.
+    """
+    rows = timeline.get('rows') or []
+    if not rows:
+        raise ValueError('replay timeline has no rows')
+    ticks = len(rows)
+    absolute_targets = (timeline.get('body_model_representation')
+                        == 'absolute_joint_radians_hardware_order')
+    duration_s = round((rows[-1]['t'] - rows[0]['t']) / 1000.0, 3)
+    while not stop.is_set():
+        started = time.monotonic()
+        first_stamp = rows[0]['t']
+        for row in rows:
+            if stop.is_set():
+                return
+            # Wait until this row's own timestamp, so a slow start does not
+            # accelerate the rest of the recording.
+            remaining = started + (row['t'] - first_stamp) / 1000.0 - time.monotonic()
+            if remaining > 0 and stop.wait(remaining):
+                return
+            measured = {}
+            model = {}
+            for side, source in (('left', 'hand_measured_left'),
+                                 ('right', 'hand_measured_right')):
+                if row.get(source) is not None:
+                    measured[side] = row[source]
+            for side, source in (('left', 'hand_model_left'),
+                                 ('right', 'hand_model_right')):
+                if row.get(source) is not None:
+                    model[side] = row[source]
+            store.update(
+                body_q=row['q'], body_model_q=row.get('m') if absolute_targets else None,
+                hand_measured=measured or None, hand_model=model or None,
+                ages={'body_ms': 0.0},
+                replay_tick=row['i'], replay_ticks=ticks,
+                replay_duration_s=duration_s, replay_loop=loop,
+            )
+        if not loop:
+            return
+        stop.wait(0.4)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Read-only md_wla viewer self-check')
     parser.add_argument('--assets', type=Path, default=DEFAULT_ASSETS_ROOT)
@@ -540,10 +673,19 @@ def main(argv=None):
                         help='0 picks a free port; the sender uses policy port + 1000')
     parser.add_argument('--duration-s', type=float, default=0.0,
                         help='0 serves until interrupted; a value stops after that long')
-    parser.add_argument('--demo', action='store_true',
-                        help='feed synthetic samples; the page is a UI check only')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--demo', action='store_true',
+                       help='feed synthetic samples; the page is a UI check only')
+    modes.add_argument('--replay', type=Path,
+                       help='replay a timeline built by '
+                            'src/md_wla_deploy_kit/prepare_viewer_replay.py')
+    parser.add_argument('--no-loop', action='store_true',
+                        help='play the replay timeline once instead of looping')
     args = parser.parse_args(argv)
-    store = ViewerStore(mode='demo' if args.demo else 'live')
+    mode = 'replay' if args.replay else 'demo' if args.demo else 'live'
+    store = ViewerStore(mode=mode)
+    stop = threading.Event()
+    thread = None
     try:
         server = ViewerServer(store, port=args.port, bind=args.bind,
                               assets_root=args.assets).start()
@@ -557,7 +699,21 @@ def main(argv=None):
                 'Then either stop it, or pass a free --port.')
         raise
     print(f'viewer (read-only): {server.url}')
-    if args.demo:
+    if args.replay:
+        timeline = json.loads(Path(args.replay).read_text())
+        if timeline.get('schema') != 'md_wla.viewer_replay.v1':
+            raise SystemExit('not a viewer replay timeline: ' + str(args.replay))
+        print('ROBOT LOG REPLAY: measured from q.csv, model target from action.csv; '
+              'no robot is contacted', flush=True)
+        print(f"{timeline.get('ticks')} ticks over {timeline.get('duration_s')} s",
+              flush=True)
+        thread = threading.Thread(
+            target=replay_feed,
+            kwargs={'store': store, 'timeline': timeline, 'stop': stop,
+                    'loop': not args.no_loop},
+            name='md_wla-viewer-replay', daemon=True)
+        thread.start()
+    elif args.demo:
         print('SYNTHETIC DEMO: synthetic samples only; no model, robot or hand is involved')
         thread = threading.Thread(
             target=demo_feed, kwargs={'store': store, 'duration_s': args.duration_s or None},
@@ -572,6 +728,9 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
+        if thread is not None:
+            thread.join(timeout=3.0)
         server.close()
     return 0
 

@@ -66,7 +66,10 @@ THOR_FILES = (
     # files and the generated assets/viewer payload are copied by hand, because
     # this tool deliberately transfers flat .py files only.
     'md_wla_viewer.py',
+    'md_wla_viewer_telemetry.py',
+    'md_wla_viewer_recorded.py',
     'thor_model_service.py',
+    'md_wla_canonical_diagnostics.py',
     'wla_model_selection.py',
 )
 ROBOT_FILES = ('md_wla_addresses.py', 'md_wla_site.py', 'md_wla_controller.py', 'md_wla_robot_start.py', 'md_wla_robot_session.py',

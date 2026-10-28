@@ -112,17 +112,54 @@ That serves the same page from synthetic samples and prints
 `SYNTHETIC DEMO`. It loads no model, opens no robot socket and publishes
 nothing. Use it to verify the layout and the 3D scene before a hardware run.
 
+### Real inference without robot feedback
+
+Use the existing model service and a real recorded observation history, not the
+synthetic demo. On Thor, from the deployment root:
+
+```bash
+.venv-md_wla-bridge/bin/python -I -B tools/md_wla_viewer_recorded.py \
+  --request assets/inputs/recorded-request.json \
+  --bundle releases/md_wla-revo2-job65887-step2200/bundle \
+  --port 19078 --duration-s 600
+```
+
+This is an independent, bounded preview alongside the demo on 19077. It repeatedly
+submits the same recorded history to the real loopback inference service. Only
+the diagnostic input clock is translated; response deadlines are not renewed and
+expired plan rows are not emitted. It does consume GPU inference capacity, so do
+not run it alongside a hardware sender that needs that same model service.
+
+- Blue hands: real model targets from an accepted prediction.
+- Amber hands: the current row encoded into `revo2.command.v3`, MessagePack
+  round-tripped and contract-validated **locally**, not sent to hardware.
+- Green hands: unavailable, because there is no real hand feedback.
+- Body and camera: the recorded input context, **not live feedback**. No decoded
+  body targets are available on Thor.
+
+The page says `REAL INFERENCE / RECORDED INPUT / NOT SENT`, and relabels the
+published overlay as `command preview (NOT SENT)`. These two overlays can coincide
+exactly: normalized model hand targets need no additional conversion in this
+contract. Disable either overlay to inspect the other. Actual publication rates
+and hardware agent state remain unavailable, rather than being fabricated.
+
+`infer ms` is the measured HTTP model-service round trip, including request and
+response processing; it is **not isolated GPU kernel time**. This mode does not
+construct a robot command publisher, bind ports 5556/5560, arm hands, or start a
+controller. The model service itself must already be running.
+
 ## What the page shows
 
 | Panel | Content | Source |
 | --- | --- | --- |
-| 3D body | measured 29 joint angles | `source.sensors.body[-1][1].body_q` |
+| 3D body | measured / decoded / DDS-commanded poses | joint array cache plus optional robot `body_targets` |
 | 3D hands | three overlaid poses per hand | see below |
 | camera | newest `ego_view` frame | `last_camera_jpeg` on the observation layer |
 | streams | body heartbeat, hand agent mode, packet counters | the sender's own status |
 | token | frame index, L2 norm, first 8 of 64 values, age | the emitted plan row |
 | inference | latency per plan, plan rate, publish rate | the pump's own worker timings |
 | hand channels | measured / model / published per channel | the three hand sources |
+| canonical body | raw slots 78..106 and active masks; not radians | opt-in predictor diagnostic |
 | joint curves | 10/30/60 s per-joint history, click a joint to add | `/api/history` |
 
 ### Reading the inference panel
@@ -150,7 +187,7 @@ a valid hand channel — a plausible-looking zero would be worse than a gap. For
 the same reason a curve breaks where samples are missing instead of interpolating
 across the gap.
 
-## The hand overlay, and the one real limitation
+## Body and hand overlays
 
 Hands can be compared three ways because all three are six-channel vectors of the
 same shape:
@@ -161,12 +198,98 @@ same shape:
 | model target | blue | the plan row the model emitted |
 | published | amber | what the sender last put on the wire |
 
-The body **cannot** be compared the same way. The model emits a 64-dimensional
-latent token, and the joint targets are produced by the decoder **on the robot**,
-so Thor never sees them. The page therefore shows measured body angles plus token
-telemetry, not a model-vs-measured body overlay. Adding that would need a new
-robot-side channel publishing decoded targets, which means rebuilding the
-accepted native binary — a separate decision, not part of this viewer.
+Body overlays now have separate controls and matching curves:
+
+- **Green / measured**: 29 measured joint angles, hardware order, radians.
+- **Blue / decoded target**: robot-side SONIC action after permutation, action
+  scaling and default-angle addition, before source-transition blending.
+- **Amber / DDS commanded**: the final 29 positions in the DDS payload, copied
+  only after `Write` returns true. This is host write acceptance, **not actuator
+  acknowledgement** and not proof that the robot reached the target.
+
+The optional `body_targets` extension rides the existing measured observation
+socket. It declares `md_wla.body_targets.v1`, exact `BodyJointNames()` order,
+`radian` units, source (`thor_token`, `local_reference`, or unattributed), and
+original inference/write timestamps and indexes. Thor uses the measured robot
+clock mapping; repeated observation envelopes never renew a target's age.
+Each target expires independently after 500 ms. Missing, stale or invalid data
+stays null rather than becoming a zero pose. Old native binaries still supply
+measured body data but cannot supply blue/amber poses.
+History retains each stream's mapped source timestamp and index separately from
+viewer receipt time. Cached samples are deduplicated, and curves use their own
+source times rather than making independently aged measurements look simultaneous.
+
+The 500 Hz writer performs no telemetry JSON serialization or socket IO. Its
+fixed-size copy uses a non-waiting mutex attempt and can drop diagnostics under
+contention. Serialization happens on the existing control-thread observation
+path. None of these fields participates in action selection or hand interlocks.
+
+### Canonical body slots 78 through 106
+
+The separate **canonical body** panel displays 29 raw model numbers and their
+per-row training masks. They are captured from the actual `[50,128]` predictor
+output before `decode_action`, using the serving policy's `predictor=` extension;
+there is no second inference and no global monkeypatch. The optional HTTP field
+is `canonical_body` with schema `md_wla.canonical_body.diagnostic.v1`.
+
+Enable capture explicitly in the **model-service process environment**:
+
+```bash
+export MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1
+# Then start the existing model-service launcher using the selected bundle.
+```
+
+For systemd-managed serving, set this environment variable in the service's
+approved configuration before a planned restart; exporting it in the sender's
+terminal does not change an already running model service.
+
+The panel selects the current 30 Hz row of the accepted one-second plan and
+shows its plan row index and age. Expired/mismatched plans are unavailable.
+The current Revo2 mapping has **all 29 body slots inactive**. Their real numeric
+outputs can be inspected but are not supervised body targets. Normalization,
+physical units and joint ordering remain explicitly unknown; canonical values
+never enter body FK, token packets, hand commands or motor commands. A future
+bundle needs an explicit units/order/denormalization contract before a canonical
+pose overlay can safely be added.
+
+### Replaying the controller's own logs
+
+`q.csv` records measured angles. `action.csv` records **raw decoder actions in
+policy order**, not absolute joint radians; the earlier assumption that it could
+directly drive a target overlay was incorrect. The converter preserves those
+values for inspection, but raw/legacy timelines now show measured body only.
+Only a timeline explicitly converted with the exact controller mapping and
+declaring `body_model_representation=absolute_joint_radians_hardware_order` may
+provide a blue pose. The converter does not invent that conversion.
+
+```bash
+# 1. on the robot, run the controller with logging on
+./g1_deploy_onnx_ref ... --enable-csv-logs --logs-dir logs/run-01
+
+# 2. bring the directory to the host with the viewer assets
+
+# 3. build a compact timeline (recommended: it is ~100 KB per 3 s)
+python3 src/md_wla_deploy_kit/prepare_viewer_replay.py \
+  --logs logs/run-01 --output assets/viewer/replay-run-01.json
+
+# 4. serve it; no model and no robot are touched
+python3 scripts/md_wla_viewer.py --replay assets/viewer/replay-run-01.json --port 19078
+```
+
+The page shows `ROBOT LOG REPLAY`. Rows are paired on the CSV `index` column only;
+a tick present in one file and absent in the other is dropped, never interpolated.
+
+What each file supplies:
+
+| File | Meaning | Strength |
+| --- | --- | --- |
+| `q.csv` | measured joint positions written per tick | strong |
+| `action.csv` | raw policy-order decoder action, not absolute joint radians | strong |
+| `left_hand_q.csv` / `right_hand_q.csv` | measured hand channels | medium |
+| `left_hand_act.csv` / `right_hand_act.csv` | hand target the agent was sent | medium |
+
+Live target telemetry is preferred when comparing physical poses: it records
+the actual conversion and final write instead of reconstructing them from logs.
 
 ### The hand pose is an impression, not a measurement
 
@@ -201,6 +324,21 @@ and the page loads no CDN resource and needs no Node build.
 
 ## Deployment note
 
+2026-10-26 deployment completed: Thor modules/static content match this repository;
+the robot's final `assets/native-controller/g1_deploy_onnx_ref` advertises
+`body_targets_telemetry=true` and passed no-device engine/argv checks. The formal
+release remains `md_wla-g1-controller-native-v4`, SHA-256 `b5ce53a4...8917e9`.
+The model user service is now `md_wla-thor.service`, installed from
+`deploy/md_wla-thor.service` with canonical diagnostics enabled. A real recorded
+inference returned `[50,29]` raw canonical body values with every body mask false.
+See [deployment validation](../deploy/native-v4-deployment.json).
+
+No robot controller or sender was started during this deployment. Restore the
+Thor wired address/route before a live test; management Wi-Fi access is not a
+replacement for the configured `.123.222` / `.123.164` action data path. Live
+body target telemetry and physical behavior of this updated binary still need
+on-site acceptance.
+
 `sync_deployment.py` transfers flat `.py` files only, so it delivers
 `scripts/md_wla_viewer.py` but **not** `scripts/viewer_static/` or
 `assets/viewer/`. Copy those two trees by hand:
@@ -212,6 +350,15 @@ rsync -av assets/viewer/ <thor>:<repo>/assets/viewer/
 
 Then start the sender with `--viewer` (add `--viewer-assets` if the payload is
 not at `<repo>/assets/viewer`).
+
+For the new body target streams, a Python/static-file sync is **not sufficient**:
+when deploying again, regenerate the `native_v4` controller with this repository, build/test it using
+the existing no-device checks, and install the reviewed binary during a planned
+robot shutdown. Its `--md-wla-build-info` reports body-target telemetry capability.
+For canonical capture, sync `md_wla_canonical_diagnostics.py` and the serving owner,
+enable the opt-in environment above, and restart the model service in a planned
+window. Restart the Thor sender to load the new observation adapter. No changes
+are applied to running services merely by editing this repository.
 
 ## Tests
 

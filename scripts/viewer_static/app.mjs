@@ -17,6 +17,10 @@ const state = {
   windowSeconds: 30,
   invert: false,
   body: null,
+  bodyModel: null,
+  bodyCommanded: null,
+  historyRows: [],
+  canonicalRows: [],
   overlay: null,
   lastSnapshotAt: 0,
   // Stable DOM handles, so a 20 Hz refresh never rebuilds an interactive node.
@@ -77,6 +81,104 @@ function ageClass(milliseconds) {
   return 'unavailable';
 }
 
+const BODY_VIEWS = [
+  { key: 'measured', field: 'q', age: 'age_ms', control: 'show-body', model: 'body' },
+  { key: 'model', field: 'model_q', age: 'model_age_ms', control: 'show-body-model', model: 'bodyModel' },
+  { key: 'commanded', field: 'commanded_q', age: 'commanded_age_ms', control: 'show-body-commanded', model: 'bodyCommanded' },
+];
+
+function hasBodyValues(values) {
+  return Array.isArray(values) && values.length === 29 && values.some(Number.isFinite);
+}
+
+function renderBodyStreams(snapshot) {
+  const body = snapshot?.body ?? {};
+  for (const stream of BODY_VIEWS) {
+    const values = body[stream.field];
+    const available = hasBodyValues(values);
+    const model = state[stream.model];
+    if (model) {
+      // Only absolute hardware-order radians enter FK. Missing joints remain
+      // null so their branch is hidden, never replaced with a zero pose.
+      if (available) model.apply(values.map(value => Number.isFinite(value) ? value : null));
+      model.group.visible = available && element(stream.control).checked;
+    }
+    const availability = element('body-' + stream.key + '-availability');
+    availability.textContent = available
+      ? 'available (' + values.filter(Number.isFinite).length + '/29)'
+      : 'unavailable';
+    availability.className = available ? stream.key : 'unavailable';
+    const milliseconds = fixed(body[stream.age], 0);
+    const age = element('body-' + stream.key + '-age');
+    age.textContent = milliseconds === null ? 'unavailable' : milliseconds + ' ms';
+    age.className = ageClass(body[stream.age]);
+    const source = stream.key === 'measured'
+      ? snapshot?.mode === 'demo' ? 'synthetic demo'
+        : ['replay', 'recorded-inference'].includes(snapshot?.mode) ? 'recorded observation'
+          : snapshot?.mode === 'live' ? 'robot feedback' : 'unavailable'
+      : text(stream.key === 'commanded' ? body.commanded_source : body.target_source);
+    element('body-' + stream.key + '-source').textContent = source;
+  }
+  element('body-command-status').textContent = 'DDS command status: '
+    + (hasBodyValues(body.commanded_q) ? text(body.command_acknowledgement) : 'unavailable')
+    + '. Amber is a successful write, not a preview or acknowledgement of motion.';
+}
+
+function syncBodyControls() {
+  renderBodyStreams(state.snapshot);
+  for (const chart of state.charts.values()) {
+    for (const stream of BODY_VIEWS) chart.setEnabled(stream.key, element(stream.control).checked);
+  }
+}
+
+function buildCanonicalTable() {
+  const table = element('canonical-body-rows');
+  for (let index = 0; index < 29; index += 1) {
+    const row = document.createElement('tr');
+    const cells = Array.from({ length: 5 }, () => document.createElement('td'));
+    cells[0].textContent = String(78 + index);
+    cells[1].textContent = String(index);
+    cells[2].textContent = 'unavailable';
+    cells[3].textContent = 'unavailable';
+    cells[4].textContent = 'unknown';
+    row.append(...cells);
+    table.append(row);
+    state.canonicalRows.push({ row, nameCell: cells[2], valueCell: cells[3], activeCell: cells[4] });
+  }
+}
+
+function renderCanonicalBody(snapshot) {
+  const canonical = snapshot?.canonical_body;
+  const supported = canonical?.representation === 'raw_canonical_model_output_before_decode'
+    && canonical?.source === 'model_output' && canonical?.start === 78 && canonical?.stop === 107;
+  const available = supported && canonical.status === 'available'
+    && Array.isArray(canonical.values) && canonical.values.length === 29;
+  const status = !canonical ? 'unsupported by this service (canonical_body absent; old service)'
+    : !supported ? 'unsupported canonical body schema'
+      : available ? 'available' : 'unavailable';
+  element('canonical-body-status').textContent = status
+    + (canonical?.reason ? ': ' + canonical.reason : '');
+  element('canonical-body-metadata').textContent = 'source: ' + text(canonical?.source)
+    + ' | representation: ' + text(canonical?.representation)
+    + ' | normalization: ' + text(canonical?.normalization, 'unknown')
+    + ' | unit: ' + text(canonical?.unit, 'unknown')
+    + ' | plan row index: ' + text(canonical?.frame_index)
+    + ' | time valid: ' + text(canonical?.time_valid)
+    + ' | age: ' + (fixed(canonical?.age_ms, 0) === null ? 'unavailable' : fixed(canonical.age_ms, 0) + ' ms');
+  const names = supported && Array.isArray(canonical.joint_names) && canonical.joint_names.length === 29
+    ? canonical.joint_names : null;
+  const mask = supported && Array.isArray(canonical.active_mask) && canonical.active_mask.length === 29
+    ? canonical.active_mask : null;
+  for (const [index, entry] of state.canonicalRows.entries()) {
+    entry.nameCell.textContent = typeof names?.[index] === 'string' ? names[index] : 'unavailable';
+    entry.valueCell.textContent = available ? fixed(canonical.values[index], 5) ?? 'unavailable' : 'unavailable';
+    const active = mask?.[index];
+    entry.activeCell.textContent = active === true ? 'active (raw, not pose)'
+      : active === false ? 'inactive / untrained - not pose' : 'unknown';
+    entry.row.classList.toggle('inactive', active === false);
+  }
+}
+
 async function fetchJson(url) {
   const response = await fetch(url, { cache: 'no-store' });
   if (!response.ok) throw new Error(url + ' -> ' + response.status);
@@ -87,7 +189,7 @@ async function fetchJson(url) {
 function renderViewportNotice(snapshot) {
   const notice = element('viewport-empty');
   if (!notice) return;
-  if (snapshot?.has_body === true) {
+  if (BODY_VIEWS.some(stream => hasBodyValues(snapshot?.body?.[stream.field]))) {
     notice.hidden = true;
     notice.textContent = '';
     return;
@@ -98,8 +200,8 @@ function renderViewportNotice(snapshot) {
     ? 'waiting for the first sample'
     : snapshot?.mode === 'demo'
       ? 'demo is running but has not published a sample yet'
-      : 'no measured body data yet: the page is connected, but this sender has '
-        + 'no body/29-joint sample. Start the robot side, or run the viewer with '
+      : 'no body data yet: the page is connected, but this sender has '
+        + 'no measured, decoded or commanded 29-joint sample. Start the robot side, or run the viewer with '
         + '--demo to check the page itself.';
   notice.hidden = false;
 }
@@ -108,9 +210,57 @@ function renderMode(snapshot) {
   const badge = element('mode');
   if (!badge) return;
   const mode = snapshot?.mode;
+  element('provenance-note').hidden = true;
+  element('published-label').textContent = 'published hand';
+  element('infer-note').textContent = 'infer ms · last 120 samples';
+  document.querySelector('.joint-table-head').textContent = 'body joints, measured / decoded target / DDS commanded (rad)';
+  element('body-stream-note').textContent = 'Green: measured body. Blue: robot-decoded '
+    + 'absolute target. Amber: final command successfully written to DDS. All use '
+    + 'hardware joint order in radians; unavailable streams stay hidden. The robot '
+    + 'decoder is distinct from WLA canonical raw output below, which is never a pose.';
   if (mode === 'demo') {
     badge.textContent = 'SYNTHETIC DEMO';
     badge.className = 'badge demo';
+    element('body-stream-note').textContent += ' DEMO: provided samples are synthetic, '
+      + 'not robot feedback or evidence of a real DDS write.';
+  } else if (mode === 'recorded-inference') {
+    badge.textContent = 'REAL INFERENCE / RECORDED INPUT / NOT SENT';
+    badge.className = 'badge demo';
+    const note = element('provenance-note');
+    note.hidden = false;
+    note.textContent = 'Body and camera: recorded input, not robot feedback. '
+      + 'Hand blue: real model target. Hand amber: local command codec preview, NOT sent. '
+      + 'No robot command sockets. Body streams appear only when explicitly supplied.';
+    element('published-label').textContent = 'command preview (NOT SENT)';
+    element('infer-note').textContent = 'HTTP model-service round trip (not pure GPU time)';
+    document.querySelector('.joint-table-head').textContent = 'body joints, recorded input / available streams (rad)';
+    element('body-stream-note').textContent += ' Recorded input is not live feedback. '
+      + 'Hand command preview is NOT a DDS-written body command.';
+    if (!state.recordedPreviewConfigured && state.overlay) {
+      state.recordedPreviewConfigured = true;
+      element('stream-measured').checked = false;
+      element('stream-published').checked = true;
+      state.overlay.setEnabled('measured', false);
+      state.overlay.setEnabled('published', true);
+    }
+    if (snapshot.provenance?.error) showFatal(snapshot.provenance.error);
+  } else if (mode === 'replay') {
+    badge.textContent = 'ROBOT LOG REPLAY';
+    badge.className = 'badge demo';
+    const note = element('provenance-note');
+    note.hidden = false;
+    const replay = snapshot.replay ?? {};
+    const progress = replay.tick === null || replay.tick === undefined
+      ? 'starting'
+      : 'tick ' + replay.tick + ' of ' + replay.ticks;
+    note.textContent = 'Recorded logs from the robot controller. Old action.csv contains '
+      + 'raw decoder action, not an absolute pose. A blue decoded body target appears '
+      + 'only when log metadata declares body_model_representation='
+      + 'absolute_joint_radians_hardware_order; old logs may show measured body only. '
+      + 'No robot is connected. ' + progress
+      + (replay.duration_s ? ' · ' + replay.duration_s + ' s' : '') + '.';
+    element('body-stream-note').textContent += ' REPLAY: these are recorded streams, '
+      + 'not current robot commands.';
   } else if (mode === 'live') {
     badge.textContent = 'live';
     badge.className = 'badge';
@@ -257,7 +407,9 @@ function renderChannels(snapshot) {
   const measured = snapshot?.hands?.measured ?? {};
   const model = snapshot?.hands?.model ?? {};
   const published = snapshot?.hands?.published ?? {};
-  const head = ['channel', 'meas L', 'meas R', 'model L', 'model R', 'pub L', 'pub R'];
+  const isPreview = snapshot?.mode === 'recorded-inference';
+  const head = ['channel', 'meas L', 'meas R', 'model L', 'model R',
+    isPreview ? 'preview L' : 'pub L', isPreview ? 'preview R' : 'pub R'];
   const body = order.map((channel, index) => {
     const cell = (sample, side) => {
       const values = sample?.[side];
@@ -284,11 +436,17 @@ function updateJointTable(snapshot) {
   if (!state.tablesBuilt) return;
   const values = snapshot?.body?.q;
   const velocities = snapshot?.body?.dq;
+  const decoded = snapshot?.body?.model_q;
+  const commanded = snapshot?.body?.commanded_q;
   for (const [index, entry] of state.jointRows.entries()) {
     entry.positionCell.textContent = Array.isArray(values)
       ? fixed(values[index], 3) ?? 'n/a' : 'n/a';
     entry.velocityCell.textContent = Array.isArray(velocities)
       ? fixed(velocities[index], 3) ?? 'n/a' : 'n/a';
+    entry.modelCell.textContent = Array.isArray(decoded)
+      ? fixed(decoded[index], 3) ?? 'n/a' : 'n/a';
+    entry.commandedCell.textContent = Array.isArray(commanded)
+      ? fixed(commanded[index], 3) ?? 'n/a' : 'n/a';
   }
 }
 
@@ -364,7 +522,7 @@ function buildJointTables() {
   table.replaceChildren();
   const thead = document.createElement('thead');
   const headRow = document.createElement('tr');
-  for (const title of ['curve', 'joint', 'measured', 'velocity']) {
+  for (const title of ['curve', 'joint', 'measured', 'decoded target', 'DDS commanded', 'velocity']) {
     const th = document.createElement('th');
     th.textContent = title;
     headRow.append(th);
@@ -387,9 +545,16 @@ function buildJointTables() {
     positionCell.textContent = 'n/a';
     const velocityCell = document.createElement('td');
     velocityCell.textContent = 'n/a';
-    row.append(pickCell, nameCell, positionCell, velocityCell);
+    positionCell.className = 'measured';
+    const modelCell = document.createElement('td');
+    modelCell.className = 'model';
+    modelCell.textContent = 'n/a';
+    const commandedCell = document.createElement('td');
+    commandedCell.className = 'commanded';
+    commandedCell.textContent = 'n/a';
+    row.append(pickCell, nameCell, positionCell, modelCell, commandedCell, velocityCell);
     tbody.append(row);
-    state.jointRows.push({ row, box, positionCell, velocityCell });
+    state.jointRows.push({ row, box, positionCell, modelCell, commandedCell, velocityCell });
   });
   table.append(thead, tbody);
 
@@ -456,6 +621,8 @@ function addChart(jointIndex) {
   });
   chart.card = card;
   chart.canvas = canvas;
+  for (const stream of BODY_VIEWS) chart.setEnabled(stream.key, element(stream.control).checked);
+  chart.setRows(state.historyRows);
 
   // Keep the cards in joint order regardless of the order they were picked, so
   // the same selection always looks the same.
@@ -496,13 +663,8 @@ async function pollSnapshot() {
     renderInference(snapshot);
     renderChannels(snapshot);
     updateJointTable(snapshot);
-    if (state.body && Array.isArray(snapshot?.body?.q)) {
-      state.body.apply(snapshot.body.q);
-      state.body.group.visible = element('show-body').checked;
-    } else if (state.body) {
-      // Hide rather than draw a guessed pose, and let the notice explain why.
-      state.body.group.visible = false;
-    }
+    renderBodyStreams(snapshot);
+    renderCanonicalBody(snapshot);
     if (state.overlay) {
       state.overlay.update(snapshot, { invertDirection: state.invert });
     }
@@ -519,7 +681,8 @@ async function pollSnapshot() {
 async function pollHistory() {
   try {
     const history = await fetchJson('/api/history?after=0');
-    for (const chart of state.charts.values()) chart.setRows(history.rows);
+    state.historyRows = Array.isArray(history.rows) ? history.rows : [];
+    for (const chart of state.charts.values()) chart.setRows(state.historyRows);
   } catch (error) {
     /* the snapshot badge already reports the connection state */
   }
@@ -540,7 +703,8 @@ async function pollCamera() {
     image.style.display = 'block';
     image.dataset.url = url;
     if (previous) URL.revokeObjectURL(previous);
-    element('camera-note').textContent = 'newest available frame';
+    element('camera-note').textContent = state.snapshot?.mode === 'recorded-inference'
+      ? 'recorded input frame (not live)' : 'newest available frame';
   } catch (error) {
     element('camera-note').textContent = 'camera unavailable';
   }
@@ -550,9 +714,7 @@ function bindControls() {
   element('reset-view').addEventListener('click', () => {
     if (viewport) viewport.resetView(state.body ? state.body.group : null);
   });
-  element('show-body').addEventListener('change', event => {
-    if (state.body) state.body.group.visible = event.target.checked;
-  });
+  for (const stream of BODY_VIEWS) element(stream.control).addEventListener('change', syncBodyControls);
   element('show-hands').addEventListener('change', event => {
     if (state.overlay) state.overlay.setVisible(event.target.checked);
   });
@@ -626,13 +788,32 @@ async function startThreeDimensional() {
   state.robot = robot;
   state.hands = hands;
   state.body = await buildModel(robot, {
+    color: [0.36, 0.83, 0.61],
     onProgress: (done, total) => setViewportDiagnostic(
       '3D loading meshes ' + done + '/' + total),
   });
+  state.body.group.visible = false;
   viewport.add(state.body.group);
+  // Both overlays share parsed geometry; only absolute radian streams are
+  // applied, independent of mode and of the availability of measured feedback.
+  state.bodyModel = await buildModel(robot, {
+    geometries: state.body.geometries, color: [0.42, 0.62, 0.95], opacity: 0.45,
+  });
+  state.bodyModel.group.visible = false;
+  viewport.add(state.bodyModel.group);
+  state.bodyCommanded = await buildModel(robot, {
+    geometries: state.body.geometries, color: [0.95, 0.71, 0.32], opacity: 0.30,
+    wireframe: true,
+  });
+  state.bodyCommanded.group.visible = false;
+  viewport.add(state.bodyCommanded.group);
   // The box is drawn for diagnosis only; the camera uses the reviewed home view
   // so no bounds arithmetic can blank the scene.
+  // Expose the reference geometry only during synchronous bounds calculation;
+  // the animation loop must never display a zero-initialized stand-in sample.
+  state.body.group.visible = true;
   const framed = viewport.bounds(state.body.group);
+  state.body.group.visible = false;
   viewport.home();
   state.overlay = await new HandOverlay(viewport, hands, robot, state.body.nodes).build();
   const loadedMeshes = state.body.meshCount;
@@ -684,6 +865,9 @@ async function startThreeDimensional() {
 }
 
 async function start() {
+  buildCanonicalTable();
+  renderCanonicalBody(null);
+  renderBodyStreams(null);
   bindControls();
 
   // The tables, camera and curves are plain DOM and must survive a 3D failure.

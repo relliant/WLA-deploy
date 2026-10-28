@@ -23,6 +23,7 @@ from md_wla_live_control import load_clock
 from md_wla_plan_bridge import BridgeError, SECOND_NS, read_json, save_json, http_call, validate_receipt
 from md_wla_revo2_live import Revo2HandCommandSender
 from md_wla_stream_runtime import InferencePump, ShadowSource, history_not_ready_types
+from md_wla_viewer_telemetry import body_target_fields, canonical_body_row
 
 # Auto-start retries arm/enable on this cadence instead of every control tick
 # (the loop runs at ~2 ms). Long enough to stay readable, short enough that a
@@ -151,17 +152,19 @@ def viewer_body_state(source):
 
 
 def viewer_body_measured(source):
-    """Newest measured 29 joint positions and velocities, or (None, None)."""
+    """Read measured positions from the observation cache's (stamp, q) rows.
+
+    R3SensorMixin stores only the joint-position array, not the raw wire packet.
+    Velocities are not retained there, so leave them unavailable rather than
+    inventing zero velocities or deriving them from arrival times.
+    """
     samples = getattr(getattr(source, 'sensors', None), 'body', None)
     if not samples:
         return None, None
-    snapshot = samples[-1][1]
-    positions = getattr(snapshot, 'body_q', None)
-    velocities = getattr(snapshot, 'body_dq', None)
+    positions = samples[-1][1]
     if positions is None:
         return None, None
-    return ([float(value) for value in positions],
-            [float(value) for value in velocities] if velocities is not None else None)
+    return [float(value) for value in positions], None
 
 
 def viewer_camera(source):
@@ -201,7 +204,7 @@ def viewer_counters(pump, sink, hands):
     }
 
 
-def publish_viewer_sample(viewer, source, hands, row, now, counters=None):
+def publish_viewer_sample(viewer, source, hands, row, now, counters=None, *, pump=None):
     """Push one coherent sample into the read-only store.
 
     Never raises: a viewer problem must not disturb token publication or the
@@ -236,8 +239,19 @@ def publish_viewer_sample(viewer, source, hands, row, now, counters=None):
         ages = observation_ages(source, now) or {}
         if camera is not None and camera[1] is not None:
             ages['camera_ms'] = camera[1]
+        if ages.get('body_ms') is not None and not 0 <= ages['body_ms'] < 500:
+            body_q = body_dq = None
+        target_fields = body_target_fields(getattr(source, 'sensors', None), now)
+        responses = getattr(pump, 'responses', None)
+        response = responses[-1] if responses else None
+        canonical = canonical_body_row(response, now, row)
+        body_samples = getattr(getattr(source, 'sensors', None), 'body', None)
         viewer.store.update(
             body_q=body_q, body_dq=body_dq,
+            body_sample_ns=body_samples[-1][0] if body_samples and body_q is not None else None,
+            body_index=getattr(getattr(source, 'sensors', None), 'body_index', None),
+            **target_fields,
+            canonical_body=canonical,
             hand_measured=measured, hand_model=model, hand_published=published,
             hand_mode=hand_mode, hand_target_source=target_source,
             hand_agent_mode=agent_mode, hand_agent_fault=agent_fault,
@@ -506,7 +520,7 @@ def run(args, *, selection, refresh_clock):
                     pump.request_next(prepare)
                     next_request = now + 400_000_000
             publish_viewer_sample(viewer, source, hands, row, now,
-                                  viewer_counters(pump, sink, hands))
+                                  viewer_counters(pump, sink, hands), pump=pump)
             if now - last_health >= SECOND_NS:
                 last_health = now
                 report.update(published_body_packets=sink.published_packets,

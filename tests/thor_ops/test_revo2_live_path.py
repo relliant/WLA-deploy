@@ -416,6 +416,49 @@ def test_robot_launcher_keeps_glove_by_default_and_switches_to_policy_explicitly
     assert policy[0] == launcher.VENV_PYTHON
 
 
+def test_hand_serial_node_names_the_adapter_the_agent_is_told_to_verify():
+    """The node this launcher opens and the identity the agent checks must agree.
+
+    A kernel or hub change can rename a by-path node, adding or dropping a
+    "-portN" suffix. While the node was hardcoded, that rename only surfaced at
+    runtime: the agent's preflight refused to start with "left adapter path does
+    not exist", and the body controller was never attempted. Deriving the node
+    from the identity path keeps both sides on one physical port, and site.json
+    stays the documented override for hosts whose udev naming differs.
+    """
+    argv = launcher.build_argv("policy", controller_id=CONTROLLER,
+                               body_control_run_id=CONTROLLER_RUN_ID,
+                               stamp="20261015T160000Z")
+    derived = {
+        "left": launcher.SERIAL_BY_PATH + "/" + launcher.LEFT_ADAPTER_ID_PATH,
+        "right": launcher.SERIAL_BY_PATH + "/" + launcher.RIGHT_ADAPTER_ID_PATH,
+    }
+    for side in ("left", "right"):
+        port = argv[argv.index("--" + side + "-port") + 1]
+        identity = argv[argv.index("--" + side + "-adapter-id-path") + 1]
+        assert identity == derived[side].rpartition("/")[2]
+        assert port == derived[side] == launcher.SERIAL_BY_PATH + "/" + identity
+        # The agent verifies the bridge chip before it opens a hand, so the pin
+        # has to name the adapter that is actually plugged in.
+        assert argv[argv.index("--" + side + "-adapter-vid") + 1] == launcher.ADAPTER_VID
+        assert argv[argv.index("--" + side + "-adapter-pid") + 1] == launcher.ADAPTER_PID
+
+
+def test_archived_site_file_does_not_override_the_launcher_with_a_stale_node():
+    """The robot loads site.json over the launcher defaults, so it must agree.
+
+    site.json is the per-site override, and an override wins: a stale value there
+    reintroduces the same startup failure even after the launcher default is
+    fixed. The archive under deploy/g1/ is the copy that is installed on the
+    robot, so it is the one worth pinning.
+    """
+    site = json.loads((ROOT / "deploy/g1/deploy/site.json").read_text())
+    assert site["left_port"] == launcher.SERIAL_BY_PATH + "/" + launcher.LEFT_ADAPTER_ID_PATH
+    assert site["right_port"] == launcher.SERIAL_BY_PATH + "/" + launcher.RIGHT_ADAPTER_ID_PATH
+    assert site["left_adapter_id_path"] == launcher.LEFT_ADAPTER_ID_PATH
+    assert site["right_adapter_id_path"] == launcher.RIGHT_ADAPTER_ID_PATH
+
+
 def test_robot_launcher_requires_the_shared_controller_id_in_policy_mode():
     with pytest.raises(ValueError):
         launcher.build_argv("policy")

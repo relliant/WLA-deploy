@@ -2,18 +2,25 @@
 
 这是当前唯一运行链路。身体控制器用 SONIC 自己的 `--input-type zmq` 与
 protocol v4 token 输入；Thor 只负责推理并发布 token，不再有任何租约、会话身份、
-反重放或跨机时钟。
+反重放或动作授权用的跨机时钟。观测与只读目标遥测仍使用时钟映射，不能混淆。
 
 ## 0. 验收状态
 
-**身体 token 交权已现场验收（2026-10-21，release `native-v4`）。** 操作者确认按 `[` 后 Thor
-token 被正常消费，机器人被成功驱动。部署二进制 `a47055f5…`、5,772,176 字节；
-记录见 `deploy/g1/evidence/native-v4/ACCEPTANCE.md`。
+**当前安装（2026-10-26）：发布名仍为 `md_wla-g1-controller-native-v4`，profile `native_v4`。**
+二进制为 `b5ce53a4655783365d1fb4352e1f54b8581dc1f4f14349e70e6c630e6f8917e9`、
+5,777,120 字节，正式路径仍是 `assets/native-controller/g1_deploy_onnx_ref`。
+已完成机器人本机构建、库路径检查、encoder/decoder CUDA graph 自检与入口 dry-run，
+没有启动控制器或发送动作。目标遥测能力 `body_targets_telemetry=true`。
+本次部署记录见 [deploy/native-v4-deployment.json](../deploy/native-v4-deployment.json)。
 
-已现场验证的两项：身体 token 交权，以及**断流回退**——Thor 发送器退出后，控制器在 token
+**历史身体 token 交权验收（2026-10-21）** 对应旧二进制 `a47055f5…`、5,772,176 字节，
+不是本次新构建的物理验收。历史记录见 `deploy/g1/evidence/native-v4/ACCEPTANCE.md`。
+
+历史构建现场验证的两项：身体 token 交权，以及**断流回退**——Thor 发送器退出后，控制器在 token
 过期后自动回到本地静止参考闭环，身体保持授权，无故障无停机。
 
-**未验证，不得视为通过**：双手实际动作、`o`/`O` 停止、长时间运行、跨机器人迁移。
+**新构建尚未验证，不得视为通过**：实机交权/回退、三路实时遥测、双手实际动作、
+`o`/`O` 停止、长时间运行、跨机器人迁移。
 这些项目需要单独验收，本页其余内容描述设计意图，不是验收结论。
 
 调试时看每秒一行状态即可判断链路所处阶段：
@@ -74,18 +81,25 @@ flowchart TD
 
 ## 4. 启动
 
+当前部署后的现场前置：恢复 Thor `192.168.123.222` 的有线配置及到机器人
+`192.168.123.164` 的直连路由。本次安装走机器人管理 Wi-Fi `192.168.103.74`；
+管理 SSH 可达不是动作数据面验证，不要直接按下列有线命令启动。
+机器人 `eth1` 已有 `.123.164`，需检查 Thor 一侧，不自动改绑为 Wi-Fi。
+
 机器人（前台交互式终端；先确认相机与双手串口独占）：
 
 ```bash
 cd /home/unitree/lsy/md_wla_deploy
-python3 -B tools/md_wla_robot_session.py --enable-hands
+python3 -B tools/md_wla_robot_session.py --enable-hands --thor-address 192.168.123.222
 ```
 
 Thor（默认持续运行，`--duration-s 0`）：
 
 ```bash
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
-bash tools/md_wla_thor_live.sh '<本次任务指令>'
+bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
+  --thor-address 192.168.123.222 --robot-address 192.168.123.164 \
+  --auto-hand-sequence --viewer
 ```
 
 需要手部在无 Thor 动作时也能使能时，Thor 侧追加：
@@ -146,6 +160,10 @@ assets/native-controller/g1_deploy_onnx_ref --md-wla-build-info
 
 `--md-wla-build-info` 应返回 `controller_profile=native_v4`、`remote_stop_supported=false`、
 `token_max_age_ms=500`、`total_duration_limit_seconds=0`。
+本次遥测构建还返回 `body_targets_telemetry=true`、
+`body_targets_schema=md_wla.body_targets.v1`。蓝色目标在转换到硬件顺序绝对弧度之后、
+混合之前取样；琥珀色目标在最终 DDS payload 写入成功后取样，不是执行器确认。
+完整字段、过期处理及 canonical raw 数据边界见 [Web viewer](md_wla_web_viewer.md)。
 
 ## 7. 生成新候选
 
@@ -156,20 +174,33 @@ python3 src/md_wla_deploy_kit/prepare_md_wla_native.py --native-v4 \
 
 生成器只在独立目录里组装源码，不编译、不部署。构建仍在机器人上完成（GCC9/CUDA11.4/
 TensorRT8.5），产物先落到独立目录，验证通过后再 rename 到 `assets/native-controller/`。
+构建目录是临时产物，不成为新的正式发布名称。远端地址显式选择：
+
+```bash
+python3 src/md_wla_deploy_kit/build_md_wla_native_remote.py \
+  --candidate /tmp/md_wla-native-<新时间戳> \
+  --ssh-alias unitree@192.168.103.74 --jump mondo-thor
+```
 
 ## 8. 部署到 assets/native-controller
 
 生成器只组装源码，构建在机器人上完成。构建产物**不能直接拷进** `assets/native-controller/`：
 CMake 会把构建树的依赖目录写进 RUNPATH，`/tmp` 清理后二进制就起不来。必须先改成随包库路径。
 
-在机器人上（把 `<新目录>` 换成 `/tmp/md_wla-native-*` 的实际名字）：
+优先使用本仓库 `deploy/g1/install-native-v4.sh`，它拒绝覆盖既有 staging/rollback，
+修正 RUNPATH 并在切换前运行无设备检查。本次旧版本保留在
+`assets/native-controller-rollback-20261026`；不是新的日常启动入口。
+
+以下是等价步骤的说明，不要对已经完成的安装重复执行。在机器人上
+（把 `<新目录>` 换成 `/tmp/md_wla-native-*` 的实际名字）：
 
 ```bash
 A=/home/unitree/lsy/md_wla_deploy/assets
 S=$A/sonic
 STAGE=$A/native-controller-v4-staging
 
-rm -rf "$STAGE"; mkdir -p "$STAGE/lib"
+test ! -e "$STAGE" || { echo 'inspect existing staging first'; exit 1; }
+mkdir -p "$STAGE/lib"
 cp <新目录>/sonic-controller/target/release/g1_deploy_onnx_ref "$STAGE/g1_deploy_onnx_ref"
 cp -p "$A/native-controller/lib/"* "$STAGE/lib/"
 chmod 755 "$STAGE/g1_deploy_onnx_ref"
@@ -191,7 +222,9 @@ ldd "$STAGE/g1_deploy_onnx_ref" | grep -E "/tmp|sonic-build-deps" || echo clean
 全部通过后才做原子替换（不同文件系统上 rename 会失败，所以暂存目录放在 `assets/` 内）：
 
 ```bash
-mv "$A/native-controller" "$A/native-controller-pre-v4-$(date -u +%Y%m%dT%H%M%SZ)"
+BACKUP="$A/native-controller-rollback-$(date -u +%Y%m%d)"
+test ! -e "$BACKUP" || { echo 'preserve existing rollback first'; exit 1; }
+mv "$A/native-controller" "$BACKUP"
 mv "$STAGE" "$A/native-controller"
 ```
 
@@ -205,5 +238,9 @@ mv "$STAGE" "$A/native-controller"
 
 ## 9. 回退
 
-改造前的链路保存在 `deploy/g1/snapshots/pre-native-v4-20261021/`，回退必须同时替换
+本次遥测更新的上一版是机器人 `assets/native-controller-rollback-20261026/`，
+同为 `native_v4`，缺少可选目标遥测时当前 Thor 接收器仍兼容。回退前必须停止所有
+身体控制器，保留当前载荷，不覆盖既有回退目录。新构建的物理验收不沿用旧结论。
+
+更早改造前的链路保存在 `deploy/g1/snapshots/pre-native-v4-20261021/`，回退必须同时替换
 `assets/native-controller/` 与 `tools/`（二进制与入口是成对的）。步骤见该目录 `README.md`。

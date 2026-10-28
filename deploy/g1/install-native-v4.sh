@@ -4,9 +4,9 @@
 # Run this ON THE ROBOT. It refuses to swap anything until the staged binary
 # resolves its libraries from its own lib/ directory and still passes both
 # no-device checks. The previous controller is kept as
-# assets/native-controller-pre-v4-<UTC timestamp>, so the swap is reversible.
+# assets/native-controller-rollback-<UTC date>, so the swap is reversible.
 #
-#   bash install-native-v4.sh /tmp/md_wla-native-v4-r6
+#   bash install-native-v4.sh /tmp/md_wla-native-20261026-telemetry
 #
 # Why the staging step exists: CMake writes the build tree's dependency
 # directories into RUNPATH, so a binary copied straight out of /tmp stops
@@ -19,6 +19,7 @@ DEPLOY=/home/unitree/lsy/md_wla_deploy
 ASSETS="$DEPLOY/assets"
 SONIC="$ASSETS/sonic"
 STAGE="$ASSETS/native-controller-v4-staging"
+BACKUP="$ASSETS/native-controller-rollback-$(date -u +%Y%m%d)"
 NEW_BIN="$BUILD_DIR/sonic-controller/target/release/g1_deploy_onnx_ref"
 
 fail() { echo "REFUSED: $*" >&2; exit 1; }
@@ -26,12 +27,13 @@ fail() { echo "REFUSED: $*" >&2; exit 1; }
 [ -x "$NEW_BIN" ] || fail "no built binary at $NEW_BIN"
 [ -f "$SONIC/model_decoder.onnx" ] || fail "missing decoder under $SONIC"
 [ -f "$SONIC/model_encoder.onnx" ] || fail "missing encoder under $SONIC"
+[ ! -e "$STAGE" ] && [ ! -L "$STAGE" ] || fail "staging already exists; inspect it before retrying"
+[ ! -e "$BACKUP" ] && [ ! -L "$BACKUP" ] || fail "rollback directory already exists; preserve it before retrying"
 if pgrep -f '[g]1_deploy_onnx_ref' >/dev/null; then
   fail "a controller is running; stop it before replacing the payload"
 fi
 
 echo "== staging into $STAGE"
-rm -rf "$STAGE"
 mkdir -p "$STAGE/lib"
 cp "$NEW_BIN" "$STAGE/g1_deploy_onnx_ref"
 cp -p "$ASSETS"/native-controller/lib/*.so* "$STAGE/lib/"
@@ -59,6 +61,9 @@ echo "== checking no-device entry points"
 "$STAGE/g1_deploy_onnx_ref" --md-wla-build-info \
   | grep -q '"controller_profile":"native_v4"' \
   || fail "build-info does not report the native_v4 profile"
+"$STAGE/g1_deploy_onnx_ref" --md-wla-build-info \
+  | grep -q '"body_targets_telemetry":true' \
+  || fail "build-info does not report body target telemetry"
 
 echo "== checking engines (loads TensorRT, constructs no controller)"
 "$STAGE/g1_deploy_onnx_ref" --local-policy-engine-check \
@@ -67,13 +72,15 @@ echo "== checking engines (loads TensorRT, constructs no controller)"
 echo "== the staged binary passed every check; swapping in md_wla-g1-controller-native-v4"
 # Stable, publishable backup name: a dated suffix here would accumulate one
 # directory per install attempt and make rollbacks ambiguous.
-BACKUP="$ASSETS/native-controller-rollback-$(date -u +%Y%m%d)"
 mv "$ASSETS/native-controller" "$BACKUP"
-mv "$STAGE" "$ASSETS/native-controller"
+if ! mv "$STAGE" "$ASSETS/native-controller"; then
+  mv "$BACKUP" "$ASSETS/native-controller"
+  fail "install rename failed; previous controller restored"
+fi
 echo "previous controller kept at $BACKUP"
 echo "record the new sha256 in assets/native-controller/manifest.json (binary.sha256/bytes)"
 sha256sum "$ASSETS/native-controller/g1_deploy_onnx_ref"
-echo "rollback: rm -rf $ASSETS/native-controller && mv $BACKUP $ASSETS/native-controller"
+echo "rollback: stop all controllers, preserve the current payload, then restore $BACKUP"
 echo
 echo "next: sync tools/ from the repository, then"
 echo "  python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run"

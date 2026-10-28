@@ -27,6 +27,24 @@
 
 以后只要动了插接位置（换 hub、换口、换线），先按这个方法重测一次再改启动器，不要凭 `by-path` 名字推断左右。
 
+### 2026-10-26 适配器换成 WCH `1a86:55d3` 后的复核
+
+这一天的启动失败（`HandIdentityError: left adapter path does not exist`）不是把手坏了，是**两根 USB 串口适配器被换成了不同芯片**，于是所有跟 udev 名字绑定的值一起失效：
+
+| | 2026-10-16 记录 | 现在实测 |
+| --- | --- | --- |
+| 芯片 / 驱动 | `1a86:7523`（CH340，`ch341`） | `1a86:55d3`（WCH "USB Single Serial"，`cdc_acm`） |
+| 节点 | `ttyUSB0` / `ttyUSB1` | `ttyACM0` / `ttyACM1` |
+| `by-path` | `…:2.3.1:1.0-port0` | `…:2.3.1:1.0`（**无 `-port0` 后缀**） |
+| `by-id` | 仅左手可见 `usb-1a86_USB_Serial-if00-port0` | 两侧都有 `usb-1a86_USB_Single_Serial_<chip serial>-if00` |
+| `ID_PATH` | `platform-3610000.xhci-usb-0:2.3.1:1.0` | 未变，仍是 `2.3.1` / `2.3.3` |
+
+`-port0` 后缀是 `ttyUSB`（usb-serial）的命名，CDC-ACM 设备不带；所以换芯片后**物理口没变、名字全变**。`ID_PATH` 是唯一没变的那一层，因此启动器现在由它派生节点名（`SERIAL_BY_PATH + "/" + ADAPTER_ID_PATH`），两者不会再各自漂移。
+
+适配器的 VID/PID 也要跟着改：agent 在开串口前用 udev 的 `ID_VENDOR_ID`/`ID_MODEL_ID` 比对 `--*-adapter-vid/pid`，钉成 `1a86:7523` 会在路径修好之后紧接着报 VID:PID 不匹配。现在钉的是 `1a86:55d3`。
+
+**左右对应仍需重测**：`by-path` 只跟 hub 端口走、不跟手走，换适配器属于"动了插接"，按上一节的方法对每个端口分别以 `slave_id` 126/127 读设备信息确认。好在 agent 会自己核对 `hand_serial`，如果左右接反会直接拒绝启动，而不是驱动错的那只手。
+
 ## 双手连接和数值含义
 
 两只手都是 **Revo2Touch，每只手 6 个独立控制通道**。

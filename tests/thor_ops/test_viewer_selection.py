@@ -155,3 +155,18 @@ def test_the_picker_groups_cover_every_joint_once():
         covered.extend(indices)
     assert sorted(covered) == list(range(29))
     assert len(covered) == len(set(covered))
+
+
+def test_the_page_distinguishes_robot_targets_from_canonical_raw_slots():
+    """Three physical poses must not be confused with raw WLA slot values."""
+    page = (STATIC / 'index.html').read_text()
+    assert 'id="body-stream-note"' in page
+    assert 'body measured' in page
+    assert 'body decoded target' in page
+    assert 'body DDS commanded' in page
+    assert 'hands (3 streams)' in page
+    app = (STATIC / 'app.mjs').read_text()
+    assert 'body-stream-note' in app
+    assert 'decoded on the robot' in page
+    assert 'canonical' in page
+    assert 'unknown normalization' in page

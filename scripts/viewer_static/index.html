@@ -18,6 +18,7 @@
 </header>
 
 <div class="fatal" id="fatal" hidden></div>
+<p class="caveat" id="provenance-note" hidden></p>
 
 <main>
   <section class="viewport-wrap">
@@ -29,14 +30,19 @@
     </div>
     <div class="viewport-bar">
       <button type="button" id="reset-view">reset view</button>
-      <label><input type="checkbox" id="show-body" checked> body</label>
-      <label><input type="checkbox" id="show-hands" checked> hands</label>
+      <label class="stream" title="Toggle measured body in 3D and joint curves">
+        <input type="checkbox" id="show-body" checked><i class="sw measured"></i>body measured</label>
+      <label class="stream" id="body-model-wrap" title="Toggle absolute robot-decoded target in 3D and curves">
+        <input type="checkbox" id="show-body-model" checked><i class="sw model"></i>body decoded target</label>
+      <label class="stream" title="Toggle final successfully DDS-written body command in 3D and curves">
+        <input type="checkbox" id="show-body-commanded" checked><i class="sw published"></i>body DDS commanded</label>
+      <label><input type="checkbox" id="show-hands" checked> hands (3 streams)</label>
       <label class="stream"><input type="checkbox" id="stream-measured" checked>
-        <i class="sw measured"></i>measured</label>
+        <i class="sw measured"></i>measured hand</label>
       <label class="stream"><input type="checkbox" id="stream-model" checked>
-        <i class="sw model"></i>model target</label>
+        <i class="sw model"></i>model hand target</label>
       <label class="stream"><input type="checkbox" id="stream-published">
-        <i class="sw published"></i>published</label>
+        <i class="sw published"></i><span id="published-label">published hand</span></label>
       <label class="invert" title="Flip the finger bend direction in this preview only">
         <input type="checkbox" id="invert-fingers"> flip finger direction</label>
     </div>
@@ -44,6 +50,23 @@
       Hand pose is a six-channel impression scaled onto each joint's URDF limit.
       It is not a measured joint angle and not a calibrated coupling inverse.
     </p>
+    <p class="caveat" id="body-stream-note">
+      Green: measured body. Blue: absolute joint targets decoded on the robot.
+      Amber: final body command successfully written to DDS, not a preview.
+      All are hardware-order radians. The robot decoder is distinct from WLA
+      canonical raw output below; raw values with unknown normalization are never a pose.
+    </p>
+    <div class="body-stream-summary">
+      <table class="body-streams" aria-label="Body stream availability and freshness">
+        <thead><tr><th>body stream</th><th>availability</th><th>source</th><th>age</th></tr></thead>
+        <tbody>
+          <tr><th class="measured">measured</th><td id="body-measured-availability">unavailable</td><td id="body-measured-source">unavailable</td><td id="body-measured-age">unavailable</td></tr>
+          <tr><th class="model">decoded target</th><td id="body-model-availability">unavailable</td><td id="body-model-source">unavailable</td><td id="body-model-age">unavailable</td></tr>
+          <tr><th class="commanded">DDS commanded</th><td id="body-commanded-availability">unavailable</td><td id="body-commanded-source">unavailable</td><td id="body-commanded-age">unavailable</td></tr>
+        </tbody>
+      </table>
+      <p class="muted" id="body-command-status">DDS command status: unavailable</p>
+    </div>
   </section>
 
   <aside class="side">
@@ -95,8 +118,23 @@
   </div>
   <div class="chart-grid" id="chart-grid"></div>
   <div class="joint-table-wrap">
-    <div class="joint-table-head">body joints, measured (rad)</div>
+    <div class="joint-table-head">body joints, measured / decoded target / DDS commanded (rad)</div>
     <table class="joints" id="joint-table"></table>
+  </div>
+</section>
+
+<section class="canonical-body panel" aria-labelledby="canonical-body-title">
+  <h2 id="canonical-body-title">WLA canonical raw body output [78:107]</h2>
+  <p class="canonical-warning">Raw canonical model output before decode; normalization: unknown; unit: unknown.
+    These values are NOT joint radians or a robot pose.
+    Inactive / untrained slots are not pose targets. These values never drive 3D forward kinematics.</p>
+  <p id="canonical-body-status" role="status">waiting for service schema</p>
+  <p class="muted" id="canonical-body-metadata">representation: unavailable | normalization: unknown | unit: unknown | plan row index / age: unavailable</p>
+  <div class="canonical-table-scroll">
+    <table class="canonical-values" aria-label="29 canonical raw body values">
+      <thead><tr><th>canonical index</th><th>body slot</th><th>reported joint name</th><th>raw value</th><th>training / active mask</th></tr></thead>
+      <tbody id="canonical-body-rows"></tbody>
+    </table>
   </div>
 </section>
 

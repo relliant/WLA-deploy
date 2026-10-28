@@ -1,13 +1,16 @@
 # md_wla：Thor + G1 部署仓库
 
-> **当前发布：`md_wla-g1-controller-native-v4`。** 身体链路已现场验收（2026-10-21）：
-> 操作者确认按 `[` 后 Thor protocol-v4 token 正常消费、机器人被成功驱动。
-> 二进制 `a47055f5…`、5,772,176 字节，清单见 `deploy/g1/assets/native-controller/manifest.json`。
+> **正式发布名：`md_wla-g1-controller-native-v4`，控制器 profile：`native_v4`。**
+> 历史身体链路验收（2026-10-21）：操作者确认按 `[` 后 Thor protocol-v4 token 正常消费、
+> 机器人被成功驱动；当时二进制为 `a47055f5…`、5,772,176 字节。
+> 新遥测构建已部署到最终路径 `assets/native-controller/g1_deploy_onnx_ref`，5,777,120 字节，不另起发布名；
+> SHA-256：`b5ce53a4655783365d1fb4352e1f54b8581dc1f4f14349e70e6c630e6f8917e9`。
+> **新二进制尚未物理验收**，不能沿用历史哈希或物理验收结论；字节身份应与本次构建、部署回执核对。
 >
 > 控制器用 SONIC 原生 `--input-type zmq` 消费 protocol v4 token；无 token 时回到本地静止参考
 > 闭环持续运行，**无总时长限制、无 60 秒窗口、过期 token 只丢弃**。
 >
-> **验收范围：身体 token 交权与断流回退。** 双手实际动作、`o`/`O` 停止、长时间运行、
+> **历史验收范围：身体 token 交权与断流回退。** 双手实际动作、`o`/`O` 停止、长时间运行、
 > 跨机迁移均未验证，不得据本次结论视为通过。
 >
 > 权威操作说明：[docs/md_wla_native_v4_controller.md](docs/md_wla_native_v4_controller.md)
@@ -52,30 +55,130 @@
 
 ## 快速开始
 
-机器人身体控制器。前台交互式终端，先确认可靠支撑与硬件急停在位：
+> **本轮部署成功：Thor 与机器人最终二进制均已核验，但有线控制网络尚未恢复，不能启动硬件。**
+> Thor 代码 26/26 与 viewer 静态文件核对通过；用户单元 `md_wla-thor.service` active，
+> canonical 诊断已启用，真实 recorded-smoke 已通过。旧 `md-wla-brainco-approved-r2.service`
+> 已停止并禁用，发送器已按批准手动停止。
+> 通过机器人 Wi-Fi 管理地址 `192.168.103.74` 完成重建与最终路径安装，机器人工具 10/10 一致；
+> build-info 确认 `body_targets_telemetry=true`，`$ORIGIN/lib` 及无设备引擎检查通过
+> （decoder 994 / encoder 1762 / token 64，零电机命令）。
+> 机器人会话 `--enable-hands --thor-address 192.168.123.222 --dry-run` 已通过相机身份检查，
+> 并输出 `Verified dry-run argv:`；仅预检，没有启动控制。
+> **本轮未启动机器人动作，新二进制未物理验收。** 代码与引擎通过不等于控制网络或现场安全已就绪。
+
+以下按 **模型服务就绪 → 机器人预检与前台会话 → `]` 站立 → Thor 发送 → `[` 交权**
+执行。部署与只读检查本身不自动启动机器人动作；实际动作必须由现场操作者确认安全后触发。
+有线数据面：Thor `192.168.123.222`，机器人 `192.168.123.164`。两端的
+`--thor-address` 必须一致。部署根的 `depoly` 是 Thor 上的实际拼写，不要改名。
+
+**启动硬件前的硬门：先恢复有线控制网络。** 本次发现 Thor 到 `192.168.123.164` 的路由
+错误地经 `192.168.103.1`，缺少预期有线直连路由；机器人 `eth1` 已 UP，地址为
+`192.168.123.164`，并非该接口未启用。须确认 Thor 的 `192.168.123.222`
+已绑定在正确接口、到机器人的路由走正确有线接口且双向可达，才可继续机器人启动与动作步骤。
+可先在 Thor 用 `ip -br address`、`ip route get 192.168.123.164` 只读核对；路由仍经
+`192.168.103.1` 时停止。Wi-Fi 管理 SSH 可达仅证明可部署，**不会自动修复、绑定或回退控制网络**；
+以下命令也不会自动切换地址。若要改用其他数据面，必须显式配置并重新核对两端全部观测与命令地址。
+
+### 1. Thor：先确认模型服务就绪
+
+当前模型服务是用户单元 **`md_wla-thor.service`**，来自仓库 `deploy/md_wla-thor.service`。
+旧单元已停止并禁用，不要重新启动或同时运行两份模型服务。
+先检查稳定单元，再用指定 bundle 的 `status` 判断接口就绪：
+
+```bash
+systemctl --user status md_wla-thor.service --no-pager -l
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+source .venv-md_wla-thor/bin/activate
+python tools/md_wla_thor_ops.py status --root "$PWD" \
+  --bundle releases/md_wla-revo2-job65887-step2200/bundle --output "$PWD/experiments/operations"
+```
+
+仅在没有常驻模型服务占用端口、且明确需要前台调试时启动以下命令；模型服务本身不发机器人动作：
+
+```bash
+MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1 \
+python tools/launch_thor_model_service.py --root "$PWD" \
+  --bundle releases/md_wla-revo2-job65887-step2200/bundle \
+  --model-path releases/md_wla-revo2-job65887-step2200/backbone
+```
+
+`MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1` 是可选的原始 canonical 诊断开关，默认关闭。
+本轮常驻服务已启用并加载该诊断；以后调整时，要在服务自己的启动环境中设置并重启，
+只在发送器终端 `export` 不会改变已运行的模型。
+重启后先做只读推理，确认响应含 `canonical_body` 且 `status=ok`；缺失表示该次服务没有提供此能力，
+不能用解码关节或实测值冒充。此诊断不改变模型输出或执行路径。
+
+本轮真实录制输入推理已通过（首次冷启动请求过期后重试）：`canonical_body.status=ok`，
+原始切片形状 `[50][29]`，`active_mask` 合计为 0；`model_and_device_copy_ns=345323036`。
+这证明服务实际返回了诊断，不证明 inactive 槽位具有关节语义，也不证明机器人执行或任务效果。
+
+动作前可选录制输入 smoke（只推理，不使用当前机器人观测、不打开串口、不发动作）：
+
+```bash
+python tools/md_wla_thor_ops.py recorded-smoke --root "$PWD" \
+  --bundle releases/md_wla-revo2-job65887-step2200/bundle \
+  --request assets/inputs/recorded-request.json --output "$PWD/experiments/operations"
+```
+
+### 2. 机器人：预检后启动前台会话
+
+先确认可靠支撑与硬件急停在位。只读预检不会启动控制器或手部代理：
 
 ```bash
 cd /home/unitree/lsy/md_wla_deploy
+python3 -B tools/md_wla_robot_session.py --enable-hands \
+  --thor-address 192.168.123.222 --dry-run
+```
+
+有线网络门与预检均通过后，在**保持打开的交互式机器人终端**执行：
+
+```bash
 python3 -B tools/md_wla_robot_session.py --enable-hands --thor-address 192.168.123.222
 ```
 
-入口先查相机帧、启动手部代理、再进入前台控制器。现场动作顺序：
+入口先查相机帧，启动并等待手部代理就绪，再进入前台身体控制器。
+**`]` 才开始 ramp 到默认站姿并进入 CONTROL；不要把按键前的等待状态当成站立保持。**
+现场确认安全后按 `]`，确认站稳，再启动下一步的 Thor 发送器。
 
-1. 机器人终端按 `]`：ramp 到默认站姿并进入 CONTROL，确认机器人站稳。
-2. Thor 终端出现 `BODY_STREAM_PUBLISHING` 后，机器人终端按一次 `[` 交权。
-3. 状态行出现 `source=thor_token` 且 `token_age_ms` 为个位数，说明 token 正在被消费。
-4. Thor 终端输入 `arm`，确认接受后再输入 `enable`。**如果启动时加了
-   `--auto-hand-sequence`，第 3、4 步由发送器自动完成**，不需要输入。
-
-`]` 之前身体由本地静止参考闭环控制，可以一直站着；按 `[` 之后才消费 Thor token。
-没有新 token 时身体自动回到本地参考闭环，**不会停机**。
-
-地址来源：`--thor-address` 优先取 `deploy/site.json`（当前 `192.168.123.222`），
-代码里的兜底常量是 `192.168.103.188`。**Thor 侧必须使用同一地址**，否则 5556/5560 连不上。
-
+机器人前台会话管理自己的控制器与手部代理子进程，**关闭该终端会结束其子进程**；
+不要把它当作后台常驻服务。机器人入口只用标准库（Python ≥ 3.8）。
 `--body-control-run-id` 默认 `20261015000000000000000000000000`，与手部代理共用，日常不用传。
 
-从其他终端停止（`o`/`O` 是软件停止，硬件急停另算）：
+### 3. Thor：启动发送器与只读 viewer
+
+稳定入口固定 bundle、两个动作许可与手部 controller id，并自行激活 bridge 环境。
+以下命令会建立动作发布链路，只能在现场准备完成后执行：
+
+```bash
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
+  --thor-address 192.168.123.222 --robot-address 192.168.123.164 \
+  --auto-hand-sequence --viewer
+```
+
+- `0` 表示持续运行，不是零动作；正数表示发送器运行时限。
+- Thor 出现 `BODY_STREAM_PUBLISHING` 后，操作者在**机器人终端手动按一次 `[`**，才交权给 Thor token。
+  该发布提示不证明接收端已执行；确认机器人状态为 `source=thor_token`，并核对 token 新鲜度。
+- **`--auto-hand-sequence` 仅自动推进手部 `arm` → `enable`，绝不替代身体的 `]` 或 `[`。**
+  不加该参数时，在 Thor 终端依次手动输入 `arm`、确认接受后输入 `enable`。
+  `disarm`/`hold` 会让自动推进让位；无计划行时自动 enable 等待下一行，不会拿空目标使能。
+- `--thor-address` 决定身体 token（5556）与手部命令（5560）的绑定地址；
+  `--robot-address` 决定相机（5555）、身体观测（5557）、手部反馈（5561）的来源。
+- 观测租约 `--observation-lease-ms` 默认 500 ms；传 200 恢复原契约，理由与代价见
+  [双机启动说明](docs/md_wla_thor_robot_startup.md) 的“观测租约”小节。
+
+打开只读监控页 <http://192.168.103.188:19077>。**只看实测数据不需要按 `[`**，
+不要为了让 viewer 出图而交权。身体三路分别是 **native 解码目标、最终 DDS 写入目标、实测关节**，
+不能互相代替；canonical 原始诊断另列，其 inactive 槽位不是关节弧度或控制目标。
+查看 [只读 Web 监控页](docs/md_wla_web_viewer.md) 了解可用性与字段解释。
+
+已按 `]` 进入 CONTROL 后，无 token 时由本地静止参考闭环保持；交权后 token 过期或断流也回到
+本地参考，**不会因此停机**。这不是冻结关节，从其他姿态回退会主动动作。
+
+### 4. 停止：机器人必须单独处理
+
+**Thor 终端的 `STOP` 只停止发布，不停止机器人。** 机器人终端 `o`/`O` 是软件停止，
+硬件急停另算；结束机器人前台会话会清理它的子进程。需要从机器人另一终端请求软件停止时：
 
 ```bash
 cd /home/unitree/lsy/md_wla_deploy
@@ -83,87 +186,23 @@ python3 -B tools/stop_native.py stop \
   --binary assets/native-controller/g1_deploy_onnx_ref
 ```
 
-**Thor 终端的 `STOP` 不停止机器人**，它只停止发布。停机器人只有机器人本地 `o`/`O` 与硬件急停。
+### 可选：真实观测、不发动作的预热
 
-机器人侧入口只用标准库（Python ≥ 3.8），激活哪个环境只影响解释器来源。
-
-### Thor：模型服务（常驻用 systemd，前台调试用下面的命令）
-
-```bash
-cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
-source .venv-md_wla-thor/bin/activate
-python tools/launch_thor_model_service.py --root "$PWD" \
-  --bundle releases/md_wla-revo2-job65887-step2200/bundle \
-  --model-path releases/md_wla-revo2-job65887-step2200/backbone
-```
-
-
-
-### Thor：只读检查与录制输入推理
-
-```bash
-cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
-source .venv-md_wla-thor/bin/activate
-python tools/md_wla_thor_ops.py status --root "$PWD" \
-  --bundle releases/md_wla-revo2-job65887-step2200/bundle --output "$PWD/experiments/operations"
-python tools/md_wla_thor_ops.py recorded-smoke --root "$PWD" \
-  --bundle releases/md_wla-revo2-job65887-step2200/bundle \
-  --request assets/inputs/recorded-request.json --output "$PWD/experiments/operations"
-```
-
-
-
-### Thor：真实观测、不发动作的预热入口
+模型服务与机器人观测已就绪时，可在启动动作发送器前运行以下命令；不传两个动作许可，
+所以不发身体或手部动作。它不是实机动作验收：
 
 ```bash
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
 source .venv-md_wla-bridge/bin/activate
 python tools/run_entry.py md_wla_thor_start.py \
-  --instruction 'Collect the plates into the dishwasher.' --duration-s 8 --accept-host-observed-diagnostic
+  --bundle releases/md_wla-revo2-job65887-step2200/bundle \
+  --instruction '<本次任务指令>' --duration-s 8 --accept-host-observed-diagnostic \
+  --thor-address 192.168.123.222 --robot-address 192.168.123.164
 ```
 
 `run_entry.py` 只是把 `tools/` 加入导入路径后转交同名脚本，方便从部署根目录直接运行。
 
-### Thor：前台入口
-
-模型、两个 permit 与手部 controller id 都固定在脚本里，脚本自己激活环境，从任何目录都能调用：
-
-```bash
-cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
-bash tools/md_wla_thor_live.sh 'Pick up the white block and place it on the blue plate.' 0 \
-  --thor-address 192.168.123.222 --robot-address 192.168.123.164
-```
-
-- 时长 `0` 表示持续运行（脚本默认值），给正数则在到点后正常结束。
-- `--thor-address` 决定 Thor 在哪个地址绑身体 token（5556）与手部命令（5560），
-  必须等于机器人侧的 `--thor-address`。
-- `--robot-address` 决定 Thor 从哪读相机（5555）、身体观测（5557）、手部反馈（5561）。
-- 观测租约 `--observation-lease-ms` 默认 500 ms，用于容忍链路突发到达；传 200 恢复原契约。
-  理由与代价见 [双机启动说明](docs/md_wla_thor_robot_startup.md) 的“观测租约”小节。
-
-### 免手动 arm/enable
-
-加 `--auto-hand-sequence`，身体心跳变成 `enabled` 之后发送器自己按代理反馈的已确认模式推进
-`arm` → `enable`，操作者不需要在 Thor 终端输入任何东西：
-
-```bash
-bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
-  --thor-address 192.168.123.222 --robot-address 192.168.123.164 \
-  --auto-hand-sequence
-```
-
-日志会打印 `hand arm: automatic (agent accepted_mode=disarm)` 随后
-`hand enable: automatic (agent accepted_mode=arm, target_source=plan_row)`。
-
-- `target_source=plan_row` 表示手部目标来自模型计划行（抓取任务正常路径）。
-- 若某次 `enable` 时正好没有可用计划行（token 间隙），发送器**跳过并重试**，不会中断；
-  它每 200 ms 重试一次，等下一行到达。
-- 如果操作者在 Thor 终端手动输入 `disarm`/`hold`，自动推进立即让位，不会覆盖操作者意图。
-
-需要在没有 Thor 动作时也能使能（例如单独试手），再加上 `--enable-at-measured-hold`：
-`enable` 的目标改取手部反馈里的当前实测位置，不产生动作。
-
- 完整门槛、硬件前置与现场步骤见 [双机启动说明](docs/md_wla_thor_robot_startup.md)，
+完整门槛、硬件前置与现场步骤见 [正式控制器说明](docs/md_wla_native_v4_controller.md)，
 换模型流程见 [模型切换说明](docs/model_switching.md)。
 
 ## 环境
@@ -189,7 +228,8 @@ uv pip install --no-deps -r deploy/thor-runtime.txt \
 ```bash
 cd /home/sia_luo/Project/md_wla_brainco
 python3 src/md_wla_deploy_kit/sync_deployment.py --host thor  --target-root /home/nvidia/lsy/md_wla_depoly/g1_brainco
-python3 src/md_wla_deploy_kit/sync_deployment.py --host robot --target-root /home/unitree/lsy/md_wla_deploy --jump mondo-thor
+python3 src/md_wla_deploy_kit/sync_deployment.py --host robot --target-root /home/unitree/lsy/md_wla_deploy \
+  --jump mondo-thor --ssh-alias unitree@192.168.103.74
 ```
 
 同步工具按 SHA-256 逐文件核对**代码副本**（这是工作站的搬运手段，不是运行期校验）：
@@ -198,6 +238,8 @@ python3 src/md_wla_deploy_kit/sync_deployment.py --host robot --target-root /hom
 
 同步只覆盖代码，不传模型、二进制、运行时或 `deploy/g1` 归档；那些走归档与
 `install-native-v4.sh`。
+正式模型服务定义在 `deploy/md_wla-thor.service`，部署回执在
+[deploy/native-v4-deployment.json](deploy/native-v4-deployment.json)。
 
 ## 如何验证
 
@@ -207,7 +249,8 @@ python3 src/md_wla_deploy_kit/sync_deployment.py --host robot --target-root /hom
 MD_WLA_JSON_INCLUDE=/path/to/include python3 -B -m pytest tests -q -p no:cacheprovider
 ```
 
-当前基线 295 passed / 1 skipped。跳过项是需要从机器人取回完整手部源码的校验。
+本轮部署工具修改后的项目回归为 **454 passed / 2 skipped**；这是本地测试结果，
+不是新遥测构建的远端部署回执或物理动作验收。
 
 机器人上的无设备检查（都不构造控制器、不初始化 DDS、不打开串口）：
 
@@ -234,7 +277,11 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 - **归档的 `assets/`、`tools/`、`evidence/`、`snapshots/` 被 gitignore**，克隆仓库得不到可运行的
   归档；迁移必须复制整个 `deploy/g1/` 目录（或另打 tarball）。
 
-回退时控制器与入口必须**成对**替换，否则参数名对不上：机器人侧
+本次上一版 native_v4 二进制保留在机器人
+`assets/native-controller-rollback-20261026/`，新旧均使用正式入口；旧版缺失的可选
+目标遥测会显示 unavailable。回退前须停止控制器，保留现有载荷，不覆盖备份。
+
+更早租约版本回退时控制器与入口必须**成对**替换，否则参数名对不上：机器人侧
 `assets/native-controller-rollback-20261021/`（改造前 r18，`bf6dc4ee…`）配归档里
 `deploy/g1/snapshots/pre-native-v4-20261021/tools/`。完整步骤见该快照的 `README.md`。
 
@@ -244,7 +291,7 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 
 | 缺失 | 后果 |
 | --- | --- |
-| 远端 STOP | Thor 终端的 `STOP` 只停止发布，不动机器人；停止只能靠机器人本地 `o`/`O` 与硬件急停 |
+| 远端 STOP | Thor 终端的 `STOP` 只停止发布，不动机器人；机器人软件停止须走本地入口，硬件急停另算 |
 | 会话身份 | 没有 session key，任何能连 5556 并按 protocol v4 发包的进程都能驱动身体 |
 | 反重放 | 不做序号/时间防重放，重复包会被当作新动作 |
 | 跨机时钟 | 身体只用本地接收时间判断 token 新鲜度（默认 500 ms） |
@@ -265,8 +312,9 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 恒等手部映射（SDK 归一化六通道，无标定矩阵），观测由 `scripts/md_wla_revo2_live.py` 装配成
 `raw_state41`，动作侧由同一入口把计划行作为 `revo2.command.v3` 目标发布给手部代理。
 两个契约都不允许把一种手部语义套用到另一种上。
-- Revo2 的手部动作只在**显式** `--permit-hand-actuation`、并且操作者先输入 `arm` 再输入 `enable`
-之后才发送；发送端持有 200 ms 租约心跳，停止或失联时手部代理会自行回到 disarm。
+- Revo2 的手部动作只在**显式** `--permit-hand-actuation`、并且按序完成 `arm` → `enable`
+之后才发送；该顺序可由操作者输入，或显式选择 `--auto-hand-sequence` 自动推进。
+发送端持有 200 ms 租约心跳，停止或失联时手部代理会自行回到 disarm。
 `--hand-controller-id` 必须等于手部代理启动日志里的 `controller_id`，两侧不一致时命令会被拒绝。
 - 模型服务没有热切换接口：换 bundle 必须先 `stop` 再启动；
 - `status` 只证明"加载与接口就绪"。物理控制、双手动作、时钟与任务效果都需要现场验收，
@@ -278,6 +326,7 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 
 当前运行：
 
+- [运行时数据流：从推理到电机](docs/md_wla_runtime_pipeline.md) — 每步的输入输出形状、单位与转换
 - [正式控制器：SONIC 原生 protocol v4](docs/md_wla_native_v4_controller.md) — 权威操作说明
 - [双机检查与分阶段启动](docs/md_wla_thor_robot_startup.md)
 - [Revo2 手部命令链](docs/md_wla_revo2_hand_control.md)
@@ -287,6 +336,7 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 
 部署与迁移：
 
+- [部署链路分析](docs/md_wla_deployment_chain.md) — 代码/资产/环境/模型/执行五层，投递手段、验证与回退
 - [迁移归档说明](deploy/g1/README.md)
 - [现场操作步骤](deploy/g1/OPERATION.md)
 - [回退快照索引](deploy/g1/SNAPSHOTS.md)
@@ -297,5 +347,4 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 - [手部状态交接](docs/hand_status_handoff.md)
 - [部署交接](docs/md_wla_brainco_deployment_handoff.md)
 - [训练配置检查交接](docs/md_wla_training_config_check_handoff.md)
-- [命名与目录约定](docs/md_wla_naming_map.md)
 - [清理记录](docs/cleanup_log.md)
