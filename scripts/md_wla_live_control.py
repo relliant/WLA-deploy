@@ -42,6 +42,9 @@ FIELDS = [
     {"name": "token_state", "dtype": "f32", "shape": [1, 64]},
     {"name": "frame_index", "dtype": "i64", "shape": [1]},
 ]
+HEADER_BYTES = 1280
+# topic + fixed header + f32[1,64] + i64[1]
+PACKET_BYTES = len(TOPIC) + HEADER_BYTES + 64 * 4 + 8
 
 
 def session_identity(value):
@@ -121,6 +124,32 @@ def row_start_ns(anchor_ns, index):
     return anchor_ns + (index * SECOND_NS + 29) // 30
 
 
+def encode_v4_packet(token, frame_index, *, wla=None):
+    """Serialize one protocol-v4 token64 packet.
+
+    The header is metadata only: the native receiver reads ``v``/``endian``/
+    ``count``/``fields`` and ignores ``wla``. Callers that are not a model plan
+    (for example a recorded-dataset replay) must still use this exact envelope,
+    so the decoder sees the same bytes as production.
+    """
+    integer(frame_index, "frame_index")
+    if not isinstance(token, (list, tuple)) or len(token) != 64:
+        raise BridgeError("token must have 64 elements")
+    values = tuple(finite_f32(v) for v in token)
+    header_fields = dict(v=4, endian="le", count=1, fields=FIELDS)
+    if wla is not None:
+        if not isinstance(wla, dict):
+            raise BridgeError("wla metadata must be an object")
+        header_fields["wla"] = wla
+    header = json.dumps(header_fields, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(header) >= HEADER_BYTES:
+        raise BridgeError("leased header exceeds native 1280-byte capacity")
+    packet = TOPIC + header.ljust(HEADER_BYTES, b"\0") + struct.pack("<64fq", *values, frame_index)
+    if len(packet) != PACKET_BYTES:
+        raise BridgeError("protocol-v4 packet has an unexpected length")
+    return packet
+
+
 def encode_leased_packet(plan, tick, frame_index, *, now_ns, clock, robot_boot_id, stop=False):
     """Preserve the v4 payload; add strictly typed original-window metadata."""
     session_identity(plan.binding.session_id)
@@ -156,14 +185,7 @@ def encode_leased_packet(plan, tick, frame_index, *, now_ns, clock, robot_boot_i
                uncertainty_ns=clock.uncertainty_ns,
                clock_valid_until_ns=clock.robot_valid_until_ns,
                index=tick.index, stop=stop)
-    header = json.dumps(dict(v=4, endian="le", count=1, fields=FIELDS, wla=wla),
-                        separators=(",", ":"), allow_nan=False).encode("utf-8")
-    if len(header) >= 1280:
-        raise BridgeError("leased header exceeds native 1280-byte capacity")
-    if len(tick.motion) != 64:
-        raise BridgeError("token must contain 64 elements")
-    token = tuple(finite_f32(v) for v in tick.motion)
-    return TOPIC + header.ljust(1280, b"\0") + struct.pack("<64fq", *token, frame_index)
+    return encode_v4_packet(tick.motion, frame_index, wla=wla)
 
 
 class BodyPlanStream:
