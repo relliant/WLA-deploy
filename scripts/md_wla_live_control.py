@@ -213,6 +213,15 @@ class BodyPlanStream:
         self.last_sent_ns = -1
         self.next_due_ns = None
         self.grid_anchor_ns = None
+        self.previous_clock = None
+        self.plan_clock = None
+        self.clock_plan = None
+
+    def renew_clock(self, mapping):
+        """Renew evidence without changing an already-emitted plan's mapping."""
+        if mapping.robot_boot_id != self.robot_boot_id:
+            raise BridgeError('robot boot identity changed during clock renewal')
+        self.previous_clock, self.clock = self.clock, mapping
 
     def emit_once(self, *, now_ns=time.monotonic_ns):
         if self.closed:
@@ -226,15 +235,24 @@ class BodyPlanStream:
                     self.stop("no unexpired plan", now_ns=now_ns)
                 return None
             plan = self.session.active_plan
+            if plan is not self.clock_plan:
+                mapping = self.clock
+                if plan.binding.anchor_ns < mapping.local_start_ns:
+                    mapping = self.previous_clock
+                if mapping is None:
+                    raise BridgeError('plan has no measured clock mapping')
+                self.clock_plan, self.plan_clock = plan, mapping
+            self.plan_clock.require(now, self.robot_boot_id)
             if self.next_due_ns is not None and now < self.next_due_ns:
                 return None
             # No catch-up burst after scheduler stalls. Every emission selects
             # the current row using the original observation anchor.
             frame = self.next_frame
             packet = encode_leased_packet(plan, tick, frame, now_ns=now,
-                                          clock=self.clock, robot_boot_id=self.robot_boot_id)
+                                          clock=self.plan_clock, robot_boot_id=self.robot_boot_id)
             checked = now_ns()
             self.clock.require(checked, self.robot_boot_id)
+            self.plan_clock.require(checked, self.robot_boot_id)
             current = self.session.select(checked)
             if current is None:
                 if not self.continuous:

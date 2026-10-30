@@ -1,0 +1,105 @@
+{
+  "schema": "md_wla.sonic_version_switch.v1",
+  "date": "2026-10-29",
+  "controller_profile": "native_v4",
+  "release_name": "md_wla-g1-controller-native-v4",
+  "sonic": {
+    "from": "sonic_v1.0",
+    "to": "sonic_v1.1",
+    "source": {
+      "repository": "huggingface.co/nvidia/GEAR-SONIC",
+      "revision": "6733128a3d8a523b1418b06bca3cdf61c8b0987f",
+      "directory": "sonic_v1_1/",
+      "local_copy_on_robot": "/home/unitree/lsy/sonic/GR00T-WholeBodyControl/gear_sonic_deploy/policy/sonic_v1_1"
+    },
+    "contract": {
+      "encoder_input_dimensions": 1751,
+      "decoder_input_dimensions": 994,
+      "token_dimensions": 64,
+      "anchor_orientation": "motion_anchor_orientation_heading_10frame_step5",
+      "previous_encoder_input_dimensions": 1762
+    },
+    "payload": {
+      "robot_directory": "assets/sonic-v1_1",
+      "model_encoder.onnx": "fb97de22819b2057b41459802128d91723d91a25f0ad73e7bfc41a9cf8365bae",
+      "model_decoder.onnx": "34bae8570d4a4421a5391a5c2befd745d4a02d182ec539e5f9da44c091c67509",
+      "observation_config.yaml": "4a67713b310932e50aca81f19188c8d76013148e98b15c8b5bbea995f12e59f0"
+    },
+    "previous_payload_kept_at": "assets/sonic",
+    "model_rollback": "point tools/md_wla_controller.py SONIC_ASSET_DIRNAME back at assets/sonic"
+  },
+  "build": {
+    "source_candidate": "/tmp/md_wla-native-20261029-sonic-v11",
+    "built_on_robot": true,
+    "build_seconds": 91.8,
+    "binary_bytes": 5773376,
+    "binary_sha256_installed": "9cf13cdb43447c4de324cf5352cb55c5bc56a9ee491d29866c23d34640ff54ad",
+    "installed_at": "assets/native-controller/g1_deploy_onnx_ref",
+    "previous_controller_kept_at": "assets/native-controller-rollback-20261029",
+    "controller_started": false,
+    "robot_commands_sent": 0
+  },
+  "no_device_checks_passed": {
+    "payload_identity_sha256": true,
+    "runpath_origin_lib": true,
+    "library_resolution_no_build_tree": true,
+    "build_info_profile_native_v4": true,
+    "build_info_sonic_contract_v1_1": true,
+    "observation_contract_check": {
+      "passed": true,
+      "schema": "md_wla.sonic_contract.v1",
+      "encoder_input_dimensions": 1751,
+      "decoder_input_dimensions": 994,
+      "token_dimensions": 64
+    },
+    "engine_check": {
+      "passed": true,
+      "decoder_input": 994,
+      "encoder_input": 1751,
+      "token_dimensions": 64,
+      "sonic_contract": "sonic_v1.1",
+      "controller_constructed": false,
+      "robot_commands_sent": 0
+    },
+    "robot_tools_sync": {
+      "passed": true,
+      "receipt": "tools/source-receipt.json",
+      "receipt_sha256": "f1d221c96571c8bb33334db6871a42f04d080efbb232af51983816ea0bc16c26"
+    },
+    "formal_profile_argv": {
+      "passed": true,
+      "binary": "assets/native-controller/g1_deploy_onnx_ref",
+      "decoder": "assets/sonic-v1_1/model_decoder.onnx",
+      "encoder": "assets/sonic-v1_1/model_encoder.onnx",
+      "obs_config": "assets/sonic-v1_1/observation_config.yaml",
+      "reference_motions": "assets/sonic/reference (shared with v1.0)",
+      "token_max_age_ms": 500,
+      "enable_hands": true,
+      "controller_constructed": false,
+      "hardware_io": false
+    },
+    "v1_0_payload_untouched": {
+      "model_encoder.onnx": "013ab0287236aa2721e13f1e936d699db982302d0de0bfcdae76d5c3245362d3",
+      "model_decoder.onnx": "c7241a123eaa36b5d64bad19540efde93cac1ad443bd4572fd12ca99898118ed",
+      "observation_config.yaml": "466d05947c78af6c76388adfb86e3a2a77b2a1d921a64883ed3d085ebf58de1b"
+    }
+  },
+  "local_verification": {
+    "contract_header_compiled_with_stub_types": true,
+    "v1_1_config_accepted": true,
+    "v1_0_config_refused": true,
+    "project_tests": {"passed": 462, "skipped": 2}
+  },
+  "pending": {
+    "robot_session_dry_run": "md_wla_robot_session.py --dry-run stops at the camera gate: no listener on 5555 (composed_camera_server.service is not running). The formal profile argv was validated directly instead.",
+    "workstation_archive_refresh": "deploy/g1/assets/native-controller still holds the 2026-10-26 binary and manifest; the installed 9cf13cdb binary could not be fetched again while the management link was down",
+    "physical_acceptance": "not attempted: no motor authorization, no hand actuation, no o/O stop test"
+  },
+  "not_verified": [
+    "physical standing on the v1.1 encoder/decoder pair",
+    "Thor token handover and starvation fallback on v1.1",
+    "hand arm/enable against a running v1.1 body",
+    "o/O software stop and long-duration running",
+    "motor gain tuning the official v1.1 deployment applies (--motor-kp-scale 4,10=1.5 / --motor-kd-scale 4,10=1.5); this profile has no gain-scaling flag yet"
+  ]
+}

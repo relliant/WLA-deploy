@@ -15,6 +15,7 @@ import pytest
 import importlib.util
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "wla_model_selection.py"
+sys.path.insert(0, str(SCRIPT.parent))
 spec = importlib.util.spec_from_file_location("wla_model_selection", SCRIPT)
 selection = importlib.util.module_from_spec(spec)
 # dataclasses on Python 3.14 resolves annotations through sys.modules.
@@ -161,3 +162,104 @@ def test_selection_module_stays_standard_library_only():
         assert forbidden not in sources
     proc = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT)], capture_output=True, text=True)
     assert proc.returncode == 0
+
+
+def legacy_revo2_assets():
+    descriptor = revo2_descriptor()
+    del descriptor['train_source_episode_ids']
+    unsigned = {field: value for field, value in descriptor.items() if field != 'statistics_hash'}
+    descriptor['statistics_hash'] = selection.hashlib.sha256(
+        json.dumps(unsigned, sort_keys=True, separators=(',', ':'),
+                   ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+    config = revo2_config(split_hash=descriptor['split_hash'],
+                          statistics_hash=descriptor['statistics_hash'],
+                          view_hash='33' * 32, decoder_sha256='44' * 32)
+    fingerprints = {'mapping': revo2_contract().codec, 'split': config['split_hash'],
+                    'statistics': config['statistics_hash'], 'view': config['view_hash'],
+                    'decoder': config['decoder_sha256']}
+    return config, descriptor, fingerprints
+
+
+def test_legacy_episode_metadata_requires_approval_for_exact_statistics_hash(monkeypatch):
+    from md_wla_revo2_compat import APPROVAL_ENVIRONMENT
+    config, descriptor, fingerprints = legacy_revo2_assets()
+    monkeypatch.delenv(APPROVAL_ENVIRONMENT, raising=False)
+    with pytest.raises(ValueError, match='normalization fields'):
+        revo2_contract().validate_normalization(config, descriptor, fingerprints, revo2_contract())
+    monkeypatch.setenv(APPROVAL_ENVIRONMENT, '99' * 32)
+    with pytest.raises(ValueError, match='normalization fields'):
+        revo2_contract().validate_normalization(config, descriptor, fingerprints, revo2_contract())
+    monkeypatch.setenv(APPROVAL_ENVIRONMENT, descriptor['statistics_hash'])
+    original_descriptor = copy.deepcopy(descriptor)
+    revo2_contract().validate_normalization(config, descriptor, fingerprints, revo2_contract())
+    assert descriptor == original_descriptor
+
+
+def test_legacy_approval_still_rejects_edited_statistics_and_wrong_fingerprints(monkeypatch):
+    from md_wla_revo2_compat import APPROVAL_ENVIRONMENT
+    config, descriptor, fingerprints = legacy_revo2_assets()
+    monkeypatch.setenv(APPROVAL_ENVIRONMENT, descriptor['statistics_hash'])
+    edited = copy.deepcopy(descriptor)
+    edited['body_mean'][0] += 0.5
+    with pytest.raises(ValueError, match='statistics payload hash mismatch'):
+        revo2_contract().validate_normalization(config, edited, fingerprints, revo2_contract())
+    fingerprints['decoder'] = '99' * 32
+    with pytest.raises(ValueError, match='fingerprint mismatch'):
+        revo2_contract().validate_normalization(config, descriptor, fingerprints, revo2_contract())
+
+
+def revo2_selection_assets(*, source_dirty):
+    contract = revo2_contract()
+    descriptor = revo2_descriptor()
+    config = revo2_config(split_hash=descriptor["split_hash"],
+                          statistics_hash=descriptor["statistics_hash"],
+                          view_hash="33" * 32, decoder_sha256="44" * 32)
+    fingerprints = {"mapping": contract.codec, "split": descriptor["split_hash"],
+                    "statistics": descriptor["statistics_hash"], "view": "33" * 32,
+                    "decoder": "44" * 32, "data": "55" * 32}
+    manifest = {"training_source": "78a690d74d2d4cb7c5f3e5b67c00af16fd4795be",
+                "backbone_revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"}
+    assets = {"resolved_config": config,
+              "revisions": {"source": manifest["training_source"],
+                            "backbone": manifest["backbone_revision"],
+                            "source_dirty": source_dirty},
+              "codec": dict(contract.codec_expectation),
+              "normalization": descriptor,
+              "fingerprints": fingerprints}
+    return manifest, assets
+
+
+def test_dirty_source_requires_approval_bound_to_the_exact_asset_identity(monkeypatch):
+    from md_wla_revo2_compat import SOURCE_APPROVAL_ENVIRONMENT, revo2_source_identity
+    manifest, assets = revo2_selection_assets(source_dirty=True)
+    monkeypatch.delenv(SOURCE_APPROVAL_ENVIRONMENT, raising=False)
+    with pytest.raises(ValueError, match="Dirty training source"):
+        selection._validate_semantics(manifest, assets, revo2_contract())
+    assert selection.dirty_source_approved(assets) is False
+
+    identity = revo2_source_identity(assets)
+    monkeypatch.setenv(SOURCE_APPROVAL_ENVIRONMENT, identity)
+    selection._validate_semantics(manifest, assets, revo2_contract())
+    assert selection.dirty_source_approved(assets) is True
+
+    # Any other token - including a truncated or non-hex one - revokes the approval.
+    for rejected in ("0" * 64, identity[:63], "not-a-hash"):
+        monkeypatch.setenv(SOURCE_APPROVAL_ENVIRONMENT, rejected)
+        with pytest.raises(ValueError, match="Dirty training source"):
+            selection._validate_semantics(manifest, assets, revo2_contract())
+
+    # The approval covers these assets only: editing one revoked nothing but the
+    # identity, so the edited checkpoint must be rejected again.
+    monkeypatch.setenv(SOURCE_APPROVAL_ENVIRONMENT, identity)
+    edited = copy.deepcopy(assets)
+    edited["normalization"]["body_mean"][0] += 0.5
+    with pytest.raises(ValueError, match="Dirty training source"):
+        selection._validate_semantics(manifest, edited, revo2_contract())
+
+
+def test_clean_source_needs_no_approval_and_never_reports_one(monkeypatch):
+    from md_wla_revo2_compat import SOURCE_APPROVAL_ENVIRONMENT, revo2_source_identity
+    manifest, assets = revo2_selection_assets(source_dirty=False)
+    monkeypatch.setenv(SOURCE_APPROVAL_ENVIRONMENT, revo2_source_identity(assets))
+    selection._validate_semantics(manifest, assets, revo2_contract())
+    assert selection.dirty_source_approved(assets) is False

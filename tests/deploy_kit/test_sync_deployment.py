@@ -29,10 +29,11 @@ def files_payload(names):
     return payload
 
 
-def run_remote(root, files, check=False, replace=False, receipt=None):
+def run_remote(root, files, check=False, replace=False, receipt=None, replace_files=()):
     tools = Path(root) / sync.DIRECTORY
     payload = {"tools": str(tools), "files": files, "check": check, "replace": replace,
-               "receipt": receipt if receipt is not None else {"schema": sync.SCHEMA}}
+               "receipt": receipt if receipt is not None else {"schema": sync.SCHEMA},
+               "replace_files": list(replace_files)}
     proc = subprocess.run([sys.executable, "-I", "-B", "-c", sync.REMOTE_PROGRAM],
                           input=json.dumps(payload).encode(), capture_output=True)
     report = json.loads(proc.stdout) if proc.stdout else None
@@ -59,9 +60,30 @@ def test_thor_live_wrapper_keeps_the_explicit_consent_flags():
     text = (sync.LOCAL_DIR / "md_wla_thor_live.sh").read_text()
     for fixed in ("--accept-host-observed-diagnostic", "--permit-body-actuation",
                   "--permit-hand-actuation", "--hand-controller-id pico-revo2-policy-r1",
-                  "releases/md_wla-revo2-job65887-step2200/bundle",
+                  "releases/md_wla-revo2-job76639-step540/bundle",
+                  # The current checkpoint was trained from a dirty tree; its
+                  # per-checkpoint approval belongs with the other consents.
+                  "export MD_WLA_ALLOW_DIRTY_REVO2_SOURCE=",
                   "tools/run_entry.py md_wla_thor_start.py"):
         assert fixed in text, fixed
+
+
+def test_thor_live_wrapper_selects_the_bundle_per_run():
+    """The bundle names the trained model, so it must not require editing the file.
+
+    It stays a reviewed default (the bridge still refuses a bundle that differs
+    from the model service receipt) but an operator points a run at another model
+    with MD_WLA_BUNDLE instead of patching a deployed script.
+    """
+    text = (sync.LOCAL_DIR / "md_wla_thor_live.sh").read_text()
+    assert 'bundle=${MD_WLA_BUNDLE:-releases/md_wla-revo2-job76639-step540/bundle}' in text
+    assert '--bundle "$bundle"' in text
+    # The permits stay literal: a bundle override must not become a general
+    # passthrough for the actuation flags.
+    assert '--permit-body-actuation' in text
+    assert '--permit-hand-actuation' in text
+    # Exactly one call site passes the bundle, and it passes the variable.
+    assert text.count("--bundle") == 1
 
 
 def test_writes_once_then_reports_match(tmp_path):
@@ -110,6 +132,27 @@ def test_differing_target_needs_replace(tmp_path):
     assert code == 0
     assert report["files"]["md_wla_robot_start.py"]["state"] == "written"
     assert target.read_bytes() == (sync.LOCAL_DIR / "md_wla_robot_start.py").read_bytes()
+
+
+def test_scoped_replace_writes_only_the_named_file(tmp_path):
+    """A proven-superset update must not become licence to rewrite the host tree."""
+    files = files_payload(sync.ROBOT_FILES)
+    run_remote(tmp_path, files)
+    approved = tmp_path / "tools" / "md_wla_robot_start.py"
+    untouched = tmp_path / "tools" / "stop_native.py"
+    approved.write_bytes(b"# stale copy\n")
+    untouched.write_bytes(b"# host hotfix, not ours\n")
+
+    code, report, _ = run_remote(tmp_path, files,
+                                 replace_files=["md_wla_robot_start.py"])
+    assert code == 1, "an unresolved divergence must still fail the run"
+    assert report["replace_files"] == ["md_wla_robot_start.py"]
+    assert report["files"]["md_wla_robot_start.py"]["state"] == "written"
+    assert report["files"]["stop_native.py"]["state"] == "differs"
+    assert report["refused"] == ["stop_native.py"]
+    assert approved.read_bytes() == (sync.LOCAL_DIR / "md_wla_robot_start.py").read_bytes()
+    assert untouched.read_bytes() == b"# host hotfix, not ours\n"
+    assert report["receipt"] is None, "no receipt while the tree is not fully in sync"
 
 
 def test_leaves_unrelated_target_files_alone(tmp_path):

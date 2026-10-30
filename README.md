@@ -28,14 +28,14 @@
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `scripts/`                  | 人执行的入口 + 必须随主机扁平发布的运行时模块（`run_entry.py`、身体/Thor 入口、模型服务 launcher/runner、`md_wla_thor_ops.py`、`stop_native.py`、选包模块 `wla_model_selection.py`） |
 | `tests/`                    | 本地回归测试（`tests/thor_ops/` 覆盖 `scripts/` 入口与契约表，`tests/deploy_kit/` 覆盖 `src/md_wla_deploy_kit/` 工具）；不随部署发布                                     |
-| `src/md_wla_deploy_kit/`    | 工作站工具：代码同步、原生候选生成/构建/部署/观察、证据比对、可移植打包、依赖轮子恢复，以及它们的测试与 systemd 模板                                                                             |
-| `assets/`                   | 被代码引用的不可变载荷（当前只有 `agx-sonic-source-20261012-r1/`，带 `promotion.json` 记录来源、时间与逐文件 SHA-256）                                              |
+| `src/md_wla_deploy_kit/`    | 工作站工具：代码同步、模型 OSS 中转投递、原生候选生成/构建/部署/观察、证据比对、可移植打包、依赖轮子恢复，以及它们的测试与 systemd 模板                                                                 |
+| `assets/`                   | 被代码引用的不可变载荷（当前只有 `agx-sonic-source-20261012-r1/`，带 `promotion.json` 记录来源、时间与逐文件 SHA-256）                                                     |
 | `deploy/`                   | 环境冻结清单（`thor-runtime.txt`、`bridge-runtime.txt`、`local-*-runtime.txt`）与部署资产（手部映射 JSON）                                                        |
 | `runtime-deps/`、`releases/` | 轮子集与已构建产物                                                                                                                                    |
 | `config/`、`native/`         | site / source-lock 配置与原生头文件                                                                                                                  |
 | `docs/`                     | 操作说明与命名约定（不放实验数据）                                                                                                                            |
-| `deploy/g1/`                | 工作站迁移归档：正式控制器与模型、`tools/` 副本、验收证据、回退快照、安装与恢复脚本（大载荷不入库）                                                          |
-| `deploy/g1/snapshots/`      | 改造前的只读回退快照（`pre-native-v4-20261021/`），含 r17d/r18 的冻结证据                                                                                   |
+| `deploy/g1/`                | 工作站迁移归档：正式控制器与模型、`tools/` 副本、验收证据、回退快照、安装与恢复脚本（大载荷不入库）                                                                                       |
+| `deploy/g1/snapshots/`      | 改造前的只读回退快照（`pre-native-v4-20261021/`），含 r17d/r18 的冻结证据                                                                                       |
 
 
 **本仓库不保留** `experiments/`, 一次性产物写到 `/tmp` ；
@@ -43,22 +43,53 @@
 主机侧布局（Thor `/home/nvidia/lsy/md_wla_depoly/g1_brainco`，机器人 `/home/unitree/lsy/md_wla_deploy`）：
 
 
-| 路径             | 作用                                                          |
-| -------------- | ----------------------------------------------------------- |
-| `tools/`       | 唯一代码副本，由同步工具按 SHA-256 写入，并留 `source-receipt.json`           |
-| `assets/`      | 不可变载荷（`native-controller/`、`sonic/`、`runs/` 等） |
-| `service/`     | 可变运行状态：启动锁、`current-run.json`                               |
-| `experiments/` | 纯运行证据，可随时整目录删除                                              |
+| 路径             | 作用                                                |
+| -------------- | ------------------------------------------------- |
+| `tools/`       | 唯一代码副本，由同步工具按 SHA-256 写入，并留 `source-receipt.json` |
+| `assets/`      | 不可变载荷（`native-controller/`、`sonic/`、`runs/` 等）    |
+| `service/`     | 可变运行状态：启动锁、`current-run.json`                     |
+| `experiments/` | 纯运行证据，可随时整目录删除                                    |
 
 
 
+
+## 切换模型（最常用）
+
+日常换模型只需要**一个 checkpoint 路径**。一条命令走完 h100 导出 → OSS 中转 → Thor 拉取校验 →
+打印启用命令，回执留在 Thor `experiments/relay-<stamp>/deployment.json`。
+
+模型推理服务是**前台进程**：工具不启动、不重启、不停止它，也不写 systemd 单元。跑完照回执里的
+`service.start` 在 Thor 上人工起进程，Ctrl+C 停；`md_wla-thor.service` 已 `stop` + `disable`（文件保留）。
+
+```bash
+cd /home/sia_luo/Project/md_wla_brainco
+python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
+  --checkpoint /data/nas_ray/home/allen.he/md_wla_revo2_runs/<run>/checkpoints/step-540 \
+  --release-name md_wla-revo2-job76639-step540 \
+  --thor-root /home/nvidia/lsy/md_wla_depoly/g1_brainco
+```
+
+
+| 场景                                     | 加什么参数                                                            |
+| -------------------------------------- | ---------------------------------------------------------------- |
+| 模型进程已在跑、想复核这个 release                  | 原命令加 `--verify-only --smoke`（只校验 + 录制输入推理，不重跑 22G；`--checkpoint` 仍必填） |
+| 拉取成功但报 `Missing/escaping bundle asset` | `--repair-release`（只补缺失文件）                                       |
+| 上次中途断了                                 | 原命令重跑（源码同步幂等，导出/上传/下载都会续）                                        |
+| checkpoint 声明脏训练源码                     | `--allow-dirty-training-source <64位资产身份>`（不传时工具会把它打印出来）          |
+| 切回旧模型                                  | Ctrl+C 停当前进程，用旧 release 的 `service.start` 再起一次                   |
+| 先看它会做什么                                | `--dry-run`                                                      |
+
+
+两条硬前提：Thor 剩余空间 ≥ bundle×1.02+0.5G；h100 上的 OSS 凭证文件可读写。
+完整使用方法、参数速查、故障排查见
+[切换 Thor 上的模型（使用方法）](docs/model_relay_to_thor.md)。
 
 ## 快速开始
 
 > **本轮部署成功：Thor 与机器人最终二进制均已核验，但有线控制网络尚未恢复，不能启动硬件。**
-> Thor 代码 26/26 与 viewer 静态文件核对通过；用户单元 `md_wla-thor.service` active，
-> canonical 诊断已启用，真实 recorded-smoke 已通过。旧 `md-wla-brainco-approved-r2.service`
-> 已停止并禁用，发送器已按批准手动停止。
+> Thor 代码 26/26 与 viewer 静态文件核对通过；模型推理服务改为**前台命令行进程**（不再开机自启），
+> 真实 recorded-smoke 已通过。旧 `md-wla-brainco-approved-r2.service` 与 `md_wla-thor.service`
+> 均已停止并禁用（单元文件保留），发送器已按批准手动停止。
 > 通过机器人 Wi-Fi 管理地址 `192.168.103.74` 完成重建与最终路径安装，机器人工具 10/10 一致；
 > build-info 确认 `body_targets_telemetry=true`，`$ORIGIN/lib` 及无设备引擎检查通过
 > （decoder 994 / encoder 1762 / token 64，零电机命令）。
@@ -66,10 +97,10 @@
 > 并输出 `Verified dry-run argv:`；仅预检，没有启动控制。
 > **本轮未启动机器人动作，新二进制未物理验收。** 代码与引擎通过不等于控制网络或现场安全已就绪。
 
-以下按 **模型服务就绪 → 机器人预检与前台会话 → `]` 站立 → Thor 发送 → `[` 交权**
+以下按 **（可选）换模型 → 模型服务就绪 → 机器人预检与前台会话 →** `]` **站立 → Thor 发送 →** `[` **交权**
 执行。部署与只读检查本身不自动启动机器人动作；实际动作必须由现场操作者确认安全后触发。
-有线数据面：Thor `192.168.123.222`，机器人 `192.168.123.164`。两端的
-`--thor-address` 必须一致。部署根的 `depoly` 是 Thor 上的实际拼写，不要改名。
+有线数据面：Thor `192.168.123.222`，机器人 `192.168.123.164`。两端的 `--thor-address` 必须一致。
+部署根的 `depoly` 是 Thor 上的实际拼写，不要改名。
 
 **启动硬件前的硬门：先恢复有线控制网络。** 本次发现 Thor 到 `192.168.123.164` 的路由
 错误地经 `192.168.103.1`，缺少预期有线直连路由；机器人 `eth1` 已 UP，地址为
@@ -79,33 +110,70 @@
 `192.168.103.1` 时停止。Wi-Fi 管理 SSH 可达仅证明可部署，**不会自动修复、绑定或回退控制网络**；
 以下命令也不会自动切换地址。若要改用其他数据面，必须显式配置并重新核对两端全部观测与命令地址。
 
-### 1. Thor：先确认模型服务就绪
+### 0. 换模型（可选；不换模型直接跳到第 1 步）
 
-当前模型服务是用户单元 **`md_wla-thor.service`**，来自仓库 `deploy/md_wla-thor.service`。
-旧单元已停止并禁用，不要重新启动或同时运行两份模型服务。
-先检查稳定单元，再用指定 bundle 的 `status` 判断接口就绪：
+在工作站跑一条命令，把 checkpoint 投到 Thor 并打印启动命令。它**不启动、不重启、不停止模型进程**，
+也不写 systemd 单元：
 
 ```bash
-systemctl --user status md_wla-thor.service --no-pager -l
-cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
-source .venv-md_wla-thor/bin/activate
-python tools/md_wla_thor_ops.py status --root "$PWD" \
-  --bundle releases/md_wla-revo2-job65887-step2200/bundle --output "$PWD/experiments/operations"
+cd /home/sia_luo/Project/md_wla_brainco
+python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
+  --checkpoint /data/nas_ray/home/allen.he/md_wla_revo2_runs/<run>/checkpoints/step-540 \
+  --release-name md_wla-revo2-job76639-step540 \
+  --thor-root /home/nvidia/lsy/md_wla_depoly/g1_brainco
 ```
 
-仅在没有常驻模型服务占用端口、且明确需要前台调试时启动以下命令；模型服务本身不发机器人动作：
+成功时终端打印 `**************done*****************`，随后给出两条命令
+（`[relay] start the model process ...` 与 `stop it with ...`），与 Thor 回执
+`experiments/relay-<stamp>/deployment.json` 里的 `service.start` / `service.stop` 完全一致。
+
+**下次换模型时，把第 1 步的启动命令整体换成打印出来的 `service.start`**——它已经带上该 bundle
+需要的 `MD_WLA_ALLOW_MISSING_REVO2_EPISODES` / `MD_WLA_ALLOW_DIRTY_REVO2_SOURCE`，不要手工拼。
+发送端也要换：见第 3 步的 `MD_WLA_BUNDLE`。
+
+高级用法（`--verify-only --smoke` 复核、`--repair-release` 补文件、断点续跑、故障排查）见
+[切换 Thor 上的模型（使用方法）](docs/model_relay_to_thor.md)。
+
+### 1. Thor：先确认模型服务就绪
+
+模型服务是**前台命令行进程**，由操作者在一个专用终端里启动，日志直接可见，Ctrl+C 停止。
+`md_wla-thor.service` 已 `stop` + `disable`（文件保留，便于回退查阅），不要重新 `enable`，
+也不要同时跑两份模型服务。
+
+起进程前先确认 18077 没人占，再用指定 bundle 的 `status` 判断接口就绪：
+
+```bash
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+# 当前要服务的 release / backbone：换模型时只改这两行
+BUNDLE=$PWD/releases/md_wla-revo2-job76639-step540/bundle
+BACKBONE=$PWD/releases/md_wla-revo2-job65887-step2200/backbone
+echo "serving: $BUNDLE"
+ss -ltnp | grep 18077 || echo "port 18077 is free"
+python tools/md_wla_thor_ops.py status --root "$PWD" \
+  --bundle "$BUNDLE" --output "$PWD/experiments/operations"
+```
+
+启动（前台，日志在本终端；`MD_WLA_ALLOW_*` 两条许可按 checkpoint 身份需要时再加前缀）：
 
 ```bash
 MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1 \
-python tools/launch_thor_model_service.py --root "$PWD" \
-  --bundle releases/md_wla-revo2-job65887-step2200/bundle \
-  --model-path releases/md_wla-revo2-job65887-step2200/backbone
+  .venv-md_wla-thor/bin/python -B tools/launch_thor_model_service.py \
+  --root "$PWD" --bundle "$BUNDLE" --model-path "$BACKBONE" \
+  --python "$PWD/.venv-md_wla-thor/bin/python"
 ```
 
+换模型的完整命令（含 `MD_WLA_ALLOW_MISSING_REVO2_EPISODES` / `MD_WLA_ALLOW_DIRTY_REVO2_SOURCE`
+是否需要）由 relay 工具打印，见 [切换 Thor 上的模型](docs/model_relay_to_thor.md)。
+模型服务本身不发机器人动作。
+
+停止这个进程：在该终端按 `Ctrl+C`，或另开终端用 relay 打印的 `stop it with ...` 那条
+（即 `tools/md_wla_thor_ops.py stop`）。**换模型必须先停旧的再起新的**：旧进程持
+`service/launcher.lock`，新进程在锁未释放时会拒绝启动。
+
 `MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1` 是可选的原始 canonical 诊断开关，默认关闭。
-本轮常驻服务已启用并加载该诊断；以后调整时，要在服务自己的启动环境中设置并重启，
+以后调整时，要在进程自己的启动命令里设置并重起该进程，
 只在发送器终端 `export` 不会改变已运行的模型。
-重启后先做只读推理，确认响应含 `canonical_body` 且 `status=ok`；缺失表示该次服务没有提供此能力，
+重起后先做只读推理，确认响应含 `canonical_body` 且 `status=ok`；缺失表示该次服务没有提供此能力，
 不能用解码关节或实测值冒充。此诊断不改变模型输出或执行路径。
 
 本轮真实录制输入推理已通过（首次冷启动请求过期后重试）：`canonical_body.status=ok`，
@@ -116,9 +184,11 @@ python tools/launch_thor_model_service.py --root "$PWD" \
 
 ```bash
 python tools/md_wla_thor_ops.py recorded-smoke --root "$PWD" \
-  --bundle releases/md_wla-revo2-job65887-step2200/bundle \
-  --request assets/inputs/recorded-request.json --output "$PWD/experiments/operations"
+  --bundle "$BUNDLE" --request assets/inputs/recorded-request.json \
+  --output "$PWD/experiments/operations"
 ```
+
+
 
 ### 2. 机器人：预检后启动前台会话
 
@@ -137,7 +207,7 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --thor-address 192.168.1
 ```
 
 入口先查相机帧，启动并等待手部代理就绪，再进入前台身体控制器。
-**`]` 才开始 ramp 到默认站姿并进入 CONTROL；不要把按键前的等待状态当成站立保持。**
+`]` **才开始 ramp 到默认站姿并进入 CONTROL；不要把按键前的等待状态当成站立保持。**
 现场确认安全后按 `]`，确认站稳，再启动下一步的 Thor 发送器。
 
 机器人前台会话管理自己的控制器与手部代理子进程，**关闭该终端会结束其子进程**；
@@ -157,17 +227,20 @@ bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
 ```
 
 - `0` 表示持续运行，不是零动作；正数表示发送器运行时限。
-- Thor 出现 `BODY_STREAM_PUBLISHING` 后，操作者在**机器人终端手动按一次 `[`**，才交权给 Thor token。
-  该发布提示不证明接收端已执行；确认机器人状态为 `source=thor_token`，并核对 token 新鲜度。
-- **`--auto-hand-sequence` 仅自动推进手部 `arm` → `enable`，绝不替代身体的 `]` 或 `[`。**
-  不加该参数时，在 Thor 终端依次手动输入 `arm`、确认接受后输入 `enable`。
-  `disarm`/`hold` 会让自动推进让位；无计划行时自动 enable 等待下一行，不会拿空目标使能。
+- 发送端 bundle 默认 `releases/md_wla-revo2-job76639-step540/bundle`；换模型时用
+`MD_WLA_BUNDLE=releases/<release>/bundle bash tools/md_wla_thor_live.sh ...` 覆盖，不必改脚本。
+回执里的 `sender_bundle_environment` 正是这一条，保证发送端与服务端用同一个 release。
+- Thor 出现 `BODY_STREAM_PUBLISHING` 后，操作者在**机器人终端手动按一次** `[`，才交权给 Thor token。
+该发布提示不证明接收端已执行；确认机器人状态为 `source=thor_token`，并核对 token 新鲜度。
+- `--auto-hand-sequence` **仅自动推进手部** `arm` **→** `enable`**，绝不替代身体的** `]` **或** `[`**。**
+不加该参数时，在 Thor 终端依次手动输入 `arm`、确认接受后输入 `enable`。
+`disarm`/`hold` 会让自动推进让位；无计划行时自动 enable 等待下一行，不会拿空目标使能。
 - `--thor-address` 决定身体 token（5556）与手部命令（5560）的绑定地址；
-  `--robot-address` 决定相机（5555）、身体观测（5557）、手部反馈（5561）的来源。
+`--robot-address` 决定相机（5555）、身体观测（5557）、手部反馈（5561）的来源。
 - 观测租约 `--observation-lease-ms` 默认 500 ms；传 200 恢复原契约，理由与代价见
-  [双机启动说明](docs/md_wla_thor_robot_startup.md) 的“观测租约”小节。
+[双机启动说明](docs/md_wla_thor_robot_startup.md) 的“观测租约”小节。
 
-打开只读监控页 <http://192.168.103.188:19077>。**只看实测数据不需要按 `[`**，
+打开只读监控页 [http://192.168.103.188:19077](http://192.168.103.188:19077)。**只看实测数据不需要按** `[`，
 不要为了让 viewer 出图而交权。身体三路分别是 **native 解码目标、最终 DDS 写入目标、实测关节**，
 不能互相代替；canonical 原始诊断另列，其 inactive 槽位不是关节弧度或控制目标。
 查看 [只读 Web 监控页](docs/md_wla_web_viewer.md) 了解可用性与字段解释。
@@ -177,7 +250,7 @@ bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
 
 ### 4. 停止：机器人必须单独处理
 
-**Thor 终端的 `STOP` 只停止发布，不停止机器人。** 机器人终端 `o`/`O` 是软件停止，
+**Thor 终端的** `STOP` **只停止发布，不停止机器人。** 机器人终端 `o`/`O` 是软件停止，
 硬件急停另算；结束机器人前台会话会清理它的子进程。需要从机器人另一终端请求软件停止时：
 
 ```bash
@@ -185,6 +258,8 @@ cd /home/unitree/lsy/md_wla_deploy
 python3 -B tools/stop_native.py stop \
   --binary assets/native-controller/g1_deploy_onnx_ref
 ```
+
+
 
 ### 可选：真实观测、不发动作的预热
 
@@ -195,7 +270,7 @@ python3 -B tools/stop_native.py stop \
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
 source .venv-md_wla-bridge/bin/activate
 python tools/run_entry.py md_wla_thor_start.py \
-  --bundle releases/md_wla-revo2-job65887-step2200/bundle \
+  --bundle "$BUNDLE" \
   --instruction '<本次任务指令>' --duration-s 8 --accept-host-observed-diagnostic \
   --thor-address 192.168.123.222 --robot-address 192.168.123.164
 ```
@@ -203,7 +278,8 @@ python tools/run_entry.py md_wla_thor_start.py \
 `run_entry.py` 只是把 `tools/` 加入导入路径后转交同名脚本，方便从部署根目录直接运行。
 
 完整门槛、硬件前置与现场步骤见 [正式控制器说明](docs/md_wla_native_v4_controller.md)，
-换模型流程见 [模型切换说明](docs/model_switching.md)。
+换模型的一条命令见 [切换 Thor 上的模型（使用方法）](docs/model_relay_to_thor.md)，
+手工步骤与契约细节见 [模型切换说明](docs/model_switching.md)。
 
 ## 环境
 
@@ -238,8 +314,9 @@ python3 src/md_wla_deploy_kit/sync_deployment.py --host robot --target-root /hom
 
 同步只覆盖代码，不传模型、二进制、运行时或 `deploy/g1` 归档；那些走归档与
 `install-native-v4.sh`。
-正式模型服务定义在 `deploy/md_wla-thor.service`，部署回执在
-[deploy/native-v4-deployment.json](deploy/native-v4-deployment.json)。
+模型推理服务不再由 systemd 管理：`deploy/md_wla-thor.service` 仅作历史参考（现场已
+`stop` + `disable`，文件保留）。日常用 `tools/launch_thor_model_service.py` 前台启动。
+部署回执在 [deploy/native-v4-deployment.json](deploy/native-v4-deployment.json)。
 
 ## 如何验证
 
@@ -249,8 +326,8 @@ python3 src/md_wla_deploy_kit/sync_deployment.py --host robot --target-root /hom
 MD_WLA_JSON_INCLUDE=/path/to/include python3 -B -m pytest tests -q -p no:cacheprovider
 ```
 
-本轮部署工具修改后的项目回归为 **454 passed / 2 skipped**；这是本地测试结果，
-不是新遥测构建的远端部署回执或物理动作验收。
+本轮新增的数据集回放测试为 28 项，全部通过。全量回归随工作区其他未提交改动变化，
+以实际运行为准；这是本地测试结果，不是新遥测构建的远端部署回执或物理动作验收。
 
 机器人上的无设备检查（都不构造控制器、不初始化 DDS、不打开串口）：
 
@@ -267,6 +344,9 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 `--dry-run` 出现 `Verified dry-run argv:` 才代表 `--local-policy-validate-argv` 通过；
 该行会打印完整 argv，可逐项核对 `--input-type zmq`、`--token-max-age-ms`、`--enable-hands`。
 
+用数据集动作验证这条链路（真值回放、数据集观测驱动真实模型、默认不发动作）见
+[数据集动作回放](docs/md_wla_dataset_replay.md)。
+
 ## 归档、发布与回退
 
 工作站归档在 `deploy/g1/`：正式控制器与模型、`tools/`/`thor-tools/` 副本、验收证据、
@@ -274,8 +354,8 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 
 - 发布清单：`deploy/g1/assets/native-controller/manifest.json`
 - 验收记录：`deploy/g1/evidence/native-v4/ACCEPTANCE.md`
-- **归档的 `assets/`、`tools/`、`evidence/`、`snapshots/` 被 gitignore**，克隆仓库得不到可运行的
-  归档；迁移必须复制整个 `deploy/g1/` 目录（或另打 tarball）。
+- **归档的** `assets/`**、**`tools/`**、**`evidence/`**、**`snapshots/` **被 gitignore**，克隆仓库得不到可运行的
+归档；迁移必须复制整个 `deploy/g1/` 目录（或另打 tarball）。
 
 本次上一版 native_v4 二进制保留在机器人
 `assets/native-controller-rollback-20261026/`，新旧均使用正式入口；旧版缺失的可选
@@ -289,12 +369,14 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 
 这条 wire 上有四条能力是**刻意没有**的，使用时必须知道：
 
-| 缺失 | 后果 |
-| --- | --- |
-| 远端 STOP | Thor 终端的 `STOP` 只停止发布，不动机器人；机器人软件停止须走本地入口，硬件急停另算 |
-| 会话身份 | 没有 session key，任何能连 5556 并按 protocol v4 发包的进程都能驱动身体 |
-| 反重放 | 不做序号/时间防重放，重复包会被当作新动作 |
-| 跨机时钟 | 身体只用本地接收时间判断 token 新鲜度（默认 500 ms） |
+
+| 缺失      | 后果                                                  |
+| ------- | --------------------------------------------------- |
+| 远端 STOP | Thor 终端的 `STOP` 只停止发布，不动机器人；机器人软件停止须走本地入口，硬件急停另算    |
+| 会话身份    | 没有 session key，任何能连 5556 并按 protocol v4 发包的进程都能驱动身体 |
+| 反重放     | 不做序号/时间防重放，重复包会被当作新动作                               |
+| 跨机时钟    | 身体只用本地接收时间判断 token 新鲜度（默认 500 ms）                   |
+
 
 另外这条链路**不做运行期 SHA-256 或 Git 校验**：入口只检查结构（存在、非符号链接、在部署根内、
 二进制可执行）与编译期能力（build-info、无参数校验）。这能挡住装错版本，但不提供字节级防篡改证明。
@@ -326,6 +408,7 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 
 当前运行：
 
+- [切换 Thor 上的模型（使用方法）](docs/model_relay_to_thor.md) — 一条命令从训练 checkpoint 到服务就绪，含续跑、回滚与故障排查
 - [运行时数据流：从推理到电机](docs/md_wla_runtime_pipeline.md) — 每步的输入输出形状、单位与转换
 - [正式控制器：SONIC 原生 protocol v4](docs/md_wla_native_v4_controller.md) — 权威操作说明
 - [双机检查与分阶段启动](docs/md_wla_thor_robot_startup.md)

@@ -250,6 +250,18 @@ def launch(root, bundle, model_path, python=None):
                   'recorded_inference_checked': False, 'strict_numerical_parity_passed': False,
                   'physical_control_ready': False}
         publish(run_fd, 'selection.json', selection.as_record())
+        from md_wla_revo2_compat import APPROVAL_ENVIRONMENT, SOURCE_APPROVAL_ENVIRONMENT
+        overrides = {}
+        if environment.get(APPROVAL_ENVIRONMENT):
+            overrides['missing_revo2_episode_metadata_statistics_hash'] = (
+                environment[APPROVAL_ENVIRONMENT])
+        if environment.get(SOURCE_APPROVAL_ENVIRONMENT):
+            # The approval is what made a dirty-source checkpoint selectable at all;
+            # the receipt must not look like an ordinary clean-source launch.
+            overrides['dirty_revo2_training_source_asset_identity'] = (
+                environment[SOURCE_APPROVAL_ENVIRONMENT])
+        if overrides:
+            record['compatibility_overrides'] = overrides
         publish(run_fd, 'launch.json', record)
         publish(run_fd, 'state.json', record, replace=True)
         publish(service_fd, 'current-run.json', record, replace=True)

@@ -39,6 +39,11 @@ class PendingPolicy:
 
 
 def load_runtime(bundle_dir):
+    from md_wla_revo2_compat import (
+        enable_dirty_revo2_source, enable_legacy_revo2_normalization,
+    )
+    enable_dirty_revo2_source()
+    enable_legacy_revo2_normalization()
     # Bundle environment is applied BEFORE these model imports. The installed
     # loader rehashes the complete bundle, strictly loads raw model weights,
     # builds checkpoint-owned config/processor, and uses BF16/no-autocast.

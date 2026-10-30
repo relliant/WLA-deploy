@@ -83,6 +83,7 @@ class InferencePump:
         self.requests = []
         self.responses = []
         self.late_responses = 0
+        self.warming_up_responses = 0
         self.overdue_logged = False
         self.ticks = []
         self.events = []
@@ -237,6 +238,21 @@ class InferencePump:
                     self.phase = 'infer'
                     self.phase_started_ns = now
                 else:
+                    status = result.get('status') if type(result) is dict else None
+                    if status == 'warming_up':
+                        # The service has not yet collected enough observation history.
+                        # This is the normal answer to the first requests after a restart,
+                        # so drop the slot and retry on the next cadence instead of
+                        # treating a missing plan as a malformed one.
+                        self.warming_up_responses += 1
+                        self.phase = None
+                        self.session.pending = None
+                        self.events.append(dict(event='model_warming_up', now_ns=now,
+                                                reason=result.get('reason')))
+                        return None
+                    if status != 'ok':
+                        raise BridgeError('model answered %s: %s'
+                                          % (status, result.get('reason')))
                     if now >= result['valid_until_ns']:
                         # Same case as above, discovered only when the call returned.
                         self.late_responses += 1

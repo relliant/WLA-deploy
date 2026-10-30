@@ -68,7 +68,15 @@ THOR_FILES = (
     'md_wla_viewer.py',
     'md_wla_viewer_telemetry.py',
     'md_wla_viewer_recorded.py',
+    # Dataset replay: validated dataset plan loader and the replay runtime that
+    # publishes recorded or model-predicted actions through the same v4 wire.
+    'md_wla_dataset_source.py',
+    'md_wla_dataset_replay.py',
+    # Runs on the data host as well, but Thor has the training package installed
+    # so a single copied episode can be prepared there without another round trip.
+    'prepare_revo2_replay.py',
     'thor_model_service.py',
+    'md_wla_revo2_compat.py',
     'md_wla_canonical_diagnostics.py',
     'wla_model_selection.py',
 )
@@ -89,7 +97,9 @@ import base64, datetime, hashlib, json, os, pathlib, sys
 payload = json.load(sys.stdin)
 tools = pathlib.Path(payload['tools'])
 mode = 0o644
+replace_files = set(payload.get('replace_files') or ())
 report = {'tools': str(tools), 'check': payload['check'], 'replace': payload['replace'],
+          'replace_files': sorted(replace_files),
           'files': {}, 'refused': [], 'receipt': None}
 if tools.name != 'tools':
     raise SystemExit('target directory must be named tools')
@@ -111,7 +121,10 @@ for name, entry in payload['files'].items():
         current = None
     report['files'][name] = {'state': state[name], 'expected_sha256': entry['sha256'],
                              'observed_sha256': current}
-    if state[name] == 'differs' and not payload['replace']:
+    # A blanket --replace is the operator saying "every divergence is mine". The
+    # narrower grant is per file, so a proven-superset update does not have to
+    # overwrite unrelated host copies that came from a deployment patch.
+    if state[name] == 'differs' and not payload['replace'] and name not in replace_files:
         report['refused'].append(name)
 if payload['check']:
     report['changed'] = sorted(n for n, s in state.items() if s != 'match')
@@ -225,6 +238,9 @@ def main(argv=None):
                         help='report per-file state and write nothing; exit 1 on any difference')
     parser.add_argument('--replace', action='store_true',
                         help='overwrite target files whose content differs (otherwise refused)')
+    parser.add_argument('--replace-file', action='append', default=[], metavar='NAME',
+                        help='overwrite only this differing target file (repeatable); '
+                             'use after diffing the host copy and proving it is a subset')
     parser.add_argument('--dry-run', action='store_true', help='print the payload summary only')
     parser.add_argument('--jump', help='SSH jump host; explicit, never inferred')
     parser.add_argument('--ssh-alias', help='SSH destination alias or user@host')
@@ -239,7 +255,8 @@ def main(argv=None):
         raise SystemExit('--target-root must be an absolute path without traversal')
     sources, receipt = build_sources(args.host)
     payload = {'tools': str(root / DIRECTORY), 'files': sources, 'check': args.check,
-               'replace': args.replace, 'receipt': receipt}
+               'replace': args.replace, 'receipt': receipt,
+               'replace_files': list(args.replace_file)}
     if args.dry_run:
         print(json.dumps({'host': args.host, 'tools': payload['tools'],
                           'files': sorted(sources), 'git_commit': receipt['git_commit'],

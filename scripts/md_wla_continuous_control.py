@@ -55,6 +55,37 @@ def revoke_hands(hands):
         hands.last_row = None
 
 
+class BodyPauseHands:
+    """Mirror robot p/[ into hand hold/resume without rearming a disarmed hand."""
+    def __init__(self):
+        self.paused = False
+        self.resume_enable = False
+        self.auto_enable_blocked = False
+
+    def update(self, source, hands, now, command=None):
+        sample = getattr(source.sensors, 'body_operator_paused', None)
+        # Missing/stale telemetry cannot clear an already observed pause.
+        if sample is not None and 0 <= now - sample[1] < 500_000_000:
+            self.paused = sample[0]
+        if command in ('disarm', 'hold'):
+            self.resume_enable = False
+            self.auto_enable_blocked = True
+        elif command in ('arm', 'enable') and not self.paused:
+            self.auto_enable_blocked = False
+        if self.paused and hands.mode == 'enable':
+            self.resume_enable = command not in ('disarm', 'hold')
+            hands.request_mode('hold')
+        return self.paused
+
+    def resume(self, hands, body_ready, now):
+        if not self.paused and self.resume_enable:
+            if hands.mode != 'hold':
+                self.resume_enable = False
+            elif body_ready and hands.can_enable(now):
+                hands.request_mode('enable')
+                self.resume_enable = False
+
+
 def _field(container, name):
     """Read one field from an object or a mapping, or None.
 
@@ -304,6 +335,8 @@ def run(args, *, selection, refresh_clock):
     handlers = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='clock-renewal')
     pending = None
+    warming = None
+    pause_hands = BodyPauseHands()
     source = pump = sink = hands = None
     epoch = 0
     next_probe = 0
@@ -317,25 +350,24 @@ def run(args, *, selection, refresh_clock):
     site_path, binding_path = args.site, args.observation_binding
     session = uuid.uuid4().hex
 
-    def save_epoch():
+    def save_epoch(reason=None):
         if pump:
             save_json(output / ('epoch-%04d.json' % epoch),
-                      dict(session=session, reason=pump.reason, events=list(pump.events),
+                      dict(session=session, reason=reason or pump.reason, events=list(pump.events),
                            late_responses=pump.late_responses, recent_ticks=list(pump.ticks)))
 
-    def open_epoch():
-        nonlocal source, pump, next_probe
-        binding = read_json(binding_path)
-        source = ShadowSource(site_path, selection=selection, observation_binding=binding,
-                              clock=clock, hand_command_session=session if hands else None,
+    def make_source(new_clock, new_site, new_binding):
+        binding = read_json(new_binding)
+        replacement = ShadowSource(new_site, selection=selection, observation_binding=binding,
+                              clock=new_clock, hand_command_session=session if hands else None,
                               observation_lease_ms=args.observation_lease_ms,
                               hand_state_hold_ms=args.hand_state_hold_ms)
         if hands:
             # Feedback from an earlier epoch may still be in flight; accept its
             # measurements, never its command authority.
             previous_session = hands.session_id
-            source.sensors.accepted_hand_sessions = (
-                source.sensors.accepted_hand_sessions | frozenset((previous_session,)))
+            replacement.sensors.accepted_hand_sessions = (
+                replacement.sensors.accepted_hand_sessions | frozenset((previous_session,)))
             if previous_session != session:
                 # Safety net only: this run keeps one hand session for its whole
                 # lifetime, because a new session id makes the agent force-disarm.
@@ -350,6 +382,11 @@ def run(args, *, selection, refresh_clock):
                       + '; the agent disarms on a new session, so arm is re-sent',
                       flush=True)
             hands.session_id = session
+        return replacement
+
+    def open_epoch():
+        nonlocal source, pump, next_probe
+        source = make_source(clock, site_path, binding_path)
         pump = InferencePump(session, clock, sink, selection=selection,
                              robot_boot_id=args.robot_boot_id, continuous=True)
         next_probe = clock.local_start_ns + 60 * SECOND_NS
@@ -388,10 +425,10 @@ def run(args, *, selection, refresh_clock):
                 break
             if command == 'done':
                 break
-            if pending is None and now >= next_probe:
+            if pending is None and warming is None and now >= next_probe:
                 pending = worker.submit(refresh_clock)
                 next_probe = now + 10 * SECOND_NS
-            if pending is not None and pending.done() and (pump.future is None or pump.future.done()):
+            if pending is not None and pending.done():
                 try:
                     renewed = pending.result()
                 except Exception as error:
@@ -399,25 +436,48 @@ def run(args, *, selection, refresh_clock):
                     print('Clock refresh unavailable: ' + str(error), flush=True)
                     next_probe = now + 10 * SECOND_NS
                 else:
-                    pump.stop('clock_epoch_complete', close_sink=False)
-                    save_epoch()
-                    source.close()
-                    clock, site_path, binding_path = renewed
-                    epoch += 1
-                    open_epoch()
-                    # The body ignores every clock and session field on this wire,
-                    # so a renewal only re-pairs observations. It is not a stop:
-                    # hands keep their mode and the robot keeps standing.
-                    print('CLOCK_RENEWED: new measured map for observation pairing; '
-                          'body source unchanged, hands not disturbed.', flush=True)
+                    # Pair new samples under the new measured map while the old
+                    # source and inference pump keep serving valid action rows.
+                    old_identity = read_json(binding_path)
+                    new_identity = read_json(renewed[2])
+                    old_identity.pop('clock_evidence_sha256', None)
+                    new_identity.pop('clock_evidence_sha256', None)
+                    if old_identity != new_identity:
+                        raise BridgeError('clock renewal changed observation identity; restart sender')
+                    warming = (make_source(*renewed), renewed, now)
                 pending = None
+            if warming is not None:
+                replacement, renewed, warm_started = warming
+                replacement.poll()
+                now = time.monotonic_ns()
+                try:
+                    replacement.frozen_prepare(now)
+                except history_not_ready_types(selection):
+                    pass
+                else:
+                    renewed[0].require(now, args.robot_boot_id)
+                    save_epoch('clock_epoch_complete')
+                    previous = source
+                    source = replacement
+                    clock, site_path, binding_path = renewed
+                    pump.stream.renew_clock(clock)
+                    # Keep plan deadlines, pending inference, request sequence,
+                    # packet cadence and hand session; no replay or retiming.
+                    pump.events.clear()
+                    pump.ticks.clear()
+                    epoch += 1
+                    report['clock_epochs'] += 1
+                    report['clock_warmup_ms'] = round((now - warm_started) / 1e6, 1)
+                    next_probe = clock.local_start_ns + 60 * SECOND_NS
+                    warming = None
+                    previous.close()
+                    print('CLOCK_RENEWED: warmed observations switched; active plan and '
+                          'inference preserved, no intentional stream gap.', flush=True)
             if now >= clock.local_end_ns - clock.uncertainty_ns:
                 # An expired mapping cannot pair new observations, so no new plan
                 # is built. It does not revoke the body or the hands: the robot
                 # keeps standing on its local reference and the sender keeps its
                 # already-bounded behaviour of publishing nothing.
-                if not pump.closed:
-                    pump.stop('clock_unavailable', close_sink=False)
                 report['clock_gap_ms'] = round(
                     (now - (clock.local_end_ns - clock.uncertainty_ns)) / 1_000_000, 1)
                 stop.wait(0.02)
@@ -430,10 +490,12 @@ def run(args, *, selection, refresh_clock):
                 print('BODY_STREAM_PUBLISHING ' + sink.endpoint, flush=True)
             if hands:
                 body_ready = hand_body_ready(source, now)
+                paused = pause_hands.update(source, hands, now, command)
                 if row is not None:
                     # The row keeps its own validity; the sender stops renewing it
                     # after ROW_TARGET_VALID_NS and holds the last target instead.
                     hands.offer_row(row)
+                pause_hands.resume(hands, body_ready, now)
                 if not body_ready:
                     # The body heartbeat is the hand interlock. Without it the
                     # agent refuses arm, so nothing is renewed and its own 200 ms
@@ -451,7 +513,9 @@ def run(args, *, selection, refresh_clock):
                 if command == 'disarm':
                     revoke_hands(hands)
                 elif command in ('arm', 'enable', 'hold'):
-                    if body_ready:
+                    if paused and command == 'enable':
+                        print('hand enable refused: robot is paused; [ resumes.', flush=True)
+                    elif body_ready:
                         accepted, detail = request_hand_mode(hands, source, command)
                         print('hand ' + command + ': ' + detail, flush=True)
                     else:
@@ -469,13 +533,19 @@ def run(args, *, selection, refresh_clock):
                         print('hand auto: waiting for body heartbeat enabled (' + reason
                               + '); hands stay disarmed', flush=True)
                 elif (command is None and body_ready
+                      and not paused
+                      and not pause_hands.auto_enable_blocked
                       and getattr(args, 'auto_hand_sequence', False)
                       and now >= next_auto_hand_ns):
                     # Same two-step interlock the body-control console used, now
-                    # driven by the agent's own acknowledged mode. Re-sending arm
-                    # while the agent still reports disarm is deliberate: a first
-                    # arm can be rejected while the body heartbeat has not settled,
-                    # and the old logic then matched neither branch and stuck.
+                    # driven by the agent's own acknowledged mode. There is no
+                    # local-mode gate on the arm step: this process' mode is
+                    # optimistic and can run ahead of the agent, because a 200 ms
+                    # command-lease expiry disarms the agent without telling us.
+                    # Gating arm on the local mode therefore deadlocked the
+                    # sequence (mode='enable' with reported='disarm' matched
+                    # neither branch, so the hands stayed down for the rest of
+                    # the run); the arm is re-sent on the retry cadence instead.
                     reported, fault = hand_agent_reported(source)
                     if fault:
                         next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
@@ -484,7 +554,7 @@ def run(args, *, selection, refresh_clock):
                             print('hand auto: agent reports fault ' + repr(fault)
                                   + '; hands stay disarmed', flush=True)
                     if not fault:
-                        if hands.mode in (None, 'arm') and reported == 'disarm':
+                        if reported == 'disarm':
                             hands.request_mode('arm')
                             next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
                             print('hand arm: automatic (agent accepted_mode=disarm)', flush=True)
@@ -511,7 +581,7 @@ def run(args, *, selection, refresh_clock):
                                           'every ' + str(AUTO_HAND_RETRY_NS // 1_000_000)
                                           + ' ms', flush=True)
                                 next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
-            if pump.future is None and now >= next_request and not (pending is not None and pending.done()):
+            if pump.future is None and now >= next_request:
                 try:
                     prepare = source.frozen_prepare(now)
                 except history_not_ready_types(selection):
@@ -524,6 +594,8 @@ def run(args, *, selection, refresh_clock):
             if now - last_health >= SECOND_NS:
                 last_health = now
                 report.update(published_body_packets=sink.published_packets,
+                              operator_paused=pause_hands.paused,
+                              timing=pump.timing(),
                               discarded_expired_rows=pump.session.expired_rows,
                               observation_ages=observation_ages(source, now))
                 if hands:
@@ -565,6 +637,8 @@ def run(args, *, selection, refresh_clock):
             cleanup(save_epoch)
         if source:
             cleanup(source.close)
+        if warming is not None:
+            cleanup(warming[0].close)
         if hands:
             cleanup(hands.close)
             report['hand_commands_sent'] = hands.sent_packets

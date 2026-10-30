@@ -205,8 +205,11 @@ class PlanSession:
                 raise BridgeError("response has no outstanding request")
             if not isinstance(response, dict) or response.get("status") != "ok":
                 raise BridgeError("model rejected or failed the request")
+            # The response is matched on request identity and wire schema only. The
+            # model identity check lives on the service side; mirroring it here
+            # refused every run whose sender bundle did not name the served release
+            # and duplicated a decision the service already owns.
             expected = dict(schema=self.selection.contract.response_schema,
-                            bundle_id=self.selection.bundle_id,
                             session_id=binding.session_id, plan_id=binding.request_id,
                             history_id=binding.history_id, anchor_ns=binding.anchor_ns)
             if any(type(response.get(k)) is not type(v) or response[k] != v

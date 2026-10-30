@@ -13,10 +13,13 @@ camera probe), so they pin the decisions that matter off-host:
 """
 import importlib.util
 import io
+import os
+import signal
 import subprocess
 from pathlib import Path
 import sys
 import types
+import time
 
 import pytest
 
@@ -151,6 +154,39 @@ def test_frames_probe_runs_under_the_hand_venv_and_parses_json(monkeypatch, tmp_
     assert "TypeError: boom" in error
 
 
+@pytest.mark.skipif(not hasattr(os, 'fork'), reason='POSIX process-group ownership')
+def test_hand_shutdown_timeout_cleans_its_child_group(tmp_path):
+    """A wedged launcher must not leave its serial-worker analogue running."""
+    marker = tmp_path / 'child-pid'
+    program = (
+        'import os,signal,time,pathlib; '
+        'signal.signal(signal.SIGTERM,signal.SIG_IGN); '
+        'child=os.fork(); '
+        f'pathlib.Path({str(marker)!r}).write_text(str(child)) if child else None; '
+        'time.sleep(60)'
+    )
+    agent = session.HandAgent([sys.executable, '-c', program], tmp_path / 'agent.log').start()
+    try:
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        child = int(marker.read_text())
+        assert os.getpgid(agent.process.pid) == agent.process.pid
+        assert os.getpgid(child) == agent.process.pid
+        assert agent.stop(timeout_s=0) == 'killed_after_timeout'
+        assert agent.process.poll() is not None
+        state = Path('/proc') / str(child) / 'stat'
+        # An orphan may briefly remain as a zombie, which owns no serial fd.
+        assert not state.exists() or state.read_text().split()[2] == 'Z'
+    finally:
+        try:
+            os.killpg(agent.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        agent.process.wait(timeout=5)
+        agent._close()
+
+
 class FakeAgent:
     """Stands in for the launcher child so the hook ordering is testable."""
     def __init__(self, argv, log_path):
@@ -169,6 +205,42 @@ class FakeAgent:
     def stop(self, timeout_s):
         self.stopped = timeout_s
         return "stopped_by_sigterm"
+
+
+def test_startup_retries_only_the_observed_register_timeout(monkeypatch, tmp_path):
+    created = []
+    def factory(argv, path):
+        agent = FakeAgent(argv, path)
+        if not created:
+            agent.wait_ready = lambda _: (False, 'right_worker_fault:connect_or_identity_failed: '
+                'read_holding_registers(address: 901, count: 1) failed after 2 attempts')
+        created.append(agent)
+        return agent
+    pauses = []
+    monkeypatch.setattr(session, 'HandAgent', factory)
+    monkeypatch.setattr(session.time, 'sleep', pauses.append)
+    hooks = session.SessionHooks(argv=['hand'], ready_timeout_s=1, stop_timeout_s=2)
+    report = {}
+    hooks.before_controller(report, tmp_path)
+    assert len(created) == 2 and created[0].stopped == 2
+    assert created[1].stopped is None
+    assert pauses == [3.0]
+    assert report['hand_agent_ready'] and len(report['hand_agent_attempts']) == 2
+    assert created[0].log_path != created[1].log_path
+
+
+def test_identity_mismatch_is_not_retried(monkeypatch, tmp_path):
+    created = []
+    def factory(argv, path):
+        agent = FakeAgent(argv, path)
+        agent.wait_ready = lambda _: (False, 'connect_or_identity_failed: hand serial mismatch')
+        created.append(agent)
+        return agent
+    monkeypatch.setattr(session, 'HandAgent', factory)
+    hooks = session.SessionHooks(argv=['hand'], ready_timeout_s=1, stop_timeout_s=2)
+    with pytest.raises(ValueError, match='not starting the controller'):
+        hooks.before_controller({}, tmp_path)
+    assert len(created) == 1 and created[0].stopped == 2
 
 
 def test_hooks_start_then_stop_the_agent_and_report_the_ports(monkeypatch, tmp_path):

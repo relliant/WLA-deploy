@@ -1,7 +1,7 @@
 """Local-only checks for the OSS model relay.
 
-Nothing here contacts a host or an OSS bucket: the signing, path, unit-file and
-space rules are exercised in-process against throwaway directories, so every
+Nothing here contacts a host or an OSS bucket: the signing, path, service-command
+and space rules are exercised in-process against throwaway directories, so every
 refusal path is covered without SSH or credentials.
 """
 import base64
@@ -26,7 +26,6 @@ relay = load_module("relay_model_to_thor")
 puller = load_module("relay_thor_puller")
 uploader = load_module("relay_h100_uploader")
 
-TEMPLATE = (KIT.parents[1] / "deploy" / "md_wla-thor.service").read_text()
 RELEASE = "md_wla-revo2-job76639-step540"
 ROOT = "/home/nvidia/lsy/md_wla_depoly/g1_brainco"
 
@@ -49,98 +48,57 @@ def test_release_name_override_is_validated():
             relay.derive_release_name("/x/checkpoints/step-1", bad_name)
 
 
-# ----------------------------------------------------------------------- unit file
+# --------------------------------------------------------------- service commands
 
-def test_unit_template_parses_into_one_bundle_and_one_model_path():
-    paths = relay.unit_paths(TEMPLATE)
-    # The template names whichever model is current, so assert the shape only.
-    assert "/releases/" in paths["bundle"] and paths["bundle"].endswith("/bundle")
-    assert "/releases/" in paths["model_path"] and paths["model_path"].endswith("/backbone")
-    assert set(paths) == {"bundle", "model_path", "episodes", "dirty_source"}
-
-
-def test_unit_template_without_both_flags_is_refused():
-    with pytest.raises(relay.RelayError):
-        relay.unit_paths(TEMPLATE.replace("--model-path", "--other-path"))
+def service_args(**overrides):
+    args = relay.parse_arguments(["--checkpoint", f"{ROOT}/checkpoints/step-540",
+                                  "--thor-root", ROOT])
+    for name, value in overrides.items():
+        setattr(args, name, value)
+    return args
 
 
-def test_render_unit_rewrites_only_the_model_paths():
-    rendered = relay.render_unit(TEMPLATE, f"{ROOT}/releases/{RELEASE}/bundle",
-                                 f"{ROOT}/releases/shared/backbone",
-                                 relay.unit_paths(TEMPLATE)["episodes"],
-                                 relay.unit_paths(TEMPLATE)["dirty_source"])
-    paths = relay.unit_paths(rendered)
-    assert paths["bundle"] == f"{ROOT}/releases/{RELEASE}/bundle"
-    assert paths["model_path"] == f"{ROOT}/releases/shared/backbone"
-    assert relay.unit_paths(rendered)["episodes"] == relay.unit_paths(TEMPLATE)["episodes"]
-    assert "MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1" in rendered
+def test_start_command_serves_the_release_as_a_foreground_process():
+    commands = relay.service_commands(service_args(), RELEASE)
+    start = commands["start"]
+    assert start.startswith("cd " + ROOT)
+    assert "tools/launch_thor_model_service.py" in start
+    assert f"--bundle {ROOT}/releases/{RELEASE}/bundle" in start
+    assert "--model-path" in start and "backbone" in start
+    assert commands["foreground"] is True
+    assert "not started on boot" in commands["note"]
 
 
-def test_render_unit_can_install_a_new_episode_waiver():
-    waiver = "f" * 64
-    rendered = relay.render_unit(TEMPLATE, "/b", "/m", waiver,
-                                 relay.unit_paths(TEMPLATE)["dirty_source"])
-    assert f"MD_WLA_ALLOW_MISSING_REVO2_EPISODES={waiver}" in rendered
+def test_start_command_never_mentions_systemd():
+    commands = relay.service_commands(service_args(), RELEASE)
+    for value in commands.values():
+        assert "systemctl" not in str(value)
 
 
-def test_render_unit_keeps_an_approval_line_it_was_not_given():
-    # Approvals are identity-scoped: a value naming another checkpoint is inert,
-    # and the template documents why it stays.
-    rendered = relay.render_unit(TEMPLATE, "/b", "/m")
-    assert "MD_WLA_ALLOW_MISSING_REVO2_EPISODES" in rendered
-    assert "MD_WLA_ALLOW_DIRTY_REVO2_SOURCE" in rendered
-    assert "MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1" in rendered
+def test_start_command_carries_the_episode_waiver_as_an_environment_prefix():
+    waiver = "a" * 64
+    commands = relay.service_commands(service_args(), RELEASE, waiver)
+    assert commands["start"].startswith(f"cd {ROOT} && MD_WLA_ALLOW_MISSING_REVO2_EPISODES={waiver}")
 
 
-def test_render_unit_sets_the_dirty_source_approval():
-    identity = "d" * 64
-    rendered = relay.render_unit(TEMPLATE, "/b", "/m", None, identity)
-    assert f"MD_WLA_ALLOW_DIRTY_REVO2_SOURCE={identity}" in rendered
+def test_start_command_carries_the_dirty_source_approval():
+    identity = "b" * 64
+    commands = relay.service_commands(
+        service_args(allow_dirty_training_source=identity), RELEASE)
+    assert f"MD_WLA_ALLOW_DIRTY_REVO2_SOURCE={identity}" in commands["start"]
 
 
-def test_render_unit_refuses_a_waiver_the_template_cannot_carry():
-    stripped = "\n".join(line for line in TEMPLATE.splitlines()
-                         if "MD_WLA_ALLOW_MISSING_REVO2_EPISODES" not in line) + "\n"
-    with pytest.raises(relay.RelayError):
-        relay.render_unit(stripped, "/b", "/m", "a" * 64)
+def test_stop_command_is_bound_to_the_same_bundle():
+    commands = relay.service_commands(service_args(), RELEASE)
+    stop = commands["stop"]
+    assert "tools/md_wla_thor_ops.py stop" in stop
+    assert f"--bundle {ROOT}/releases/{RELEASE}/bundle" in stop
 
 
-def test_installed_unit_that_only_differs_in_paths_is_not_drift():
-    installed = relay.render_unit(TEMPLATE, f"{ROOT}/releases/other/bundle",
-                                  f"{ROOT}/releases/shared/backbone")
-    assert relay.unit_drift(installed, TEMPLATE) is None
-
-
-def test_installed_unit_without_the_new_approval_line_is_not_drift():
-    # The host still runs the previous model, whose unit carries no dirty-source
-    # line; adopting the template must not look like an operator edit.
-    installed = relay.render_unit(TEMPLATE, f"{ROOT}/releases/old/bundle",
-                                  f"{ROOT}/releases/old/backbone", None, None)
-    assert relay.unit_drift(installed, TEMPLATE) is None
-
-
-def test_template_comments_are_not_drift():
-    # A unit installed before the template gained its explanatory comments is not
-    # an operator edit: only directives count.
-    installed = "\n".join(
-        line for line in TEMPLATE.splitlines()
-        if not line.strip().startswith("#")
-        and "MD_WLA_ALLOW_DIRTY_REVO2_SOURCE" not in line) + "\n"
-    assert relay.unit_drift(installed, TEMPLATE) is None
-
-
-def test_a_real_extra_directive_is_still_drift():
-    installed = TEMPLATE.replace("KillMode=mixed", "KillMode=mixed\nLimitNOFILE=65535")
-    assert relay.unit_drift(installed, TEMPLATE) is not None
-
-
-def test_installed_unit_with_an_extra_setting_is_drift():
-    installed = TEMPLATE.replace("TimeoutStopSec=60", "TimeoutStopSec=90")
-    assert relay.unit_drift(installed, TEMPLATE) is not None
-
-
-def test_unit_without_both_flags_is_reported_as_drift():
-    assert relay.unit_drift("[Service]\nExecStart=/bin/true\n", TEMPLATE) is not None
+def test_an_explicit_model_path_overrides_the_shared_backbone():
+    commands = relay.service_commands(
+        service_args(model_path="/elsewhere/backbone"), RELEASE)
+    assert "--model-path /elsewhere/backbone" in commands["start"]
 
 
 # ---------------------------------------------------------------- bundle semantics
@@ -229,6 +187,26 @@ def test_work_directory_follows_the_release_name():
     assert relay.work_dir_for(args) == "/root/md_wla_relay/md_wla-revo2-c-step540"
 
 
+def test_success_banner_names_the_release_and_points_at_the_next_step():
+    banner = relay.success_summary({
+        "ok": True, "release": RELEASE,
+        "selection": {"bundle_id": "d43f4a41"},
+        "service": {"bundle": "/releases/x/bundle"},
+        "receipt": {"evidence": "/evidence/relay-1"}})
+    first = banner.splitlines()[0]
+    assert "done" in first and first.startswith("*") and first.endswith("*")
+    assert RELEASE in banner
+    assert "d43f4a41" in banner
+    assert "start the model process" in banner
+    assert "/evidence/relay-1" in banner
+
+
+def test_success_banner_stays_quiet_about_a_service_it_did_not_touch():
+    banner = relay.success_summary({"ok": True, "release": RELEASE,
+                                    "selection": {"bundle_id": "x"}, "receipt": None})
+    assert "restarted" not in banner and "activated" not in banner
+
+
 def test_arguments_require_absolute_paths():
     with pytest.raises(SystemExit):
         relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-1", "--thor-root", "relative"])
@@ -255,11 +233,6 @@ def test_arguments_default_to_the_documented_hosts_and_bucket():
     assert args.stage_only is False
     assert args.allow_dirty_exporter is False
     assert args.allow_dirty_training_source is None
-
-
-def test_rollback_requires_both_paths():
-    with pytest.raises(relay.RelayError):
-        relay.rollback(relay.parse_arguments(["--thor-root", ROOT, "--rollback"]))
 
 
 # ----------------------------------------------------------------- thor puller

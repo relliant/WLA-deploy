@@ -338,35 +338,30 @@ python tools/md_wla_plan_bridge.py recorded-smoke \
 
 ## 5. Thor：仅在获准管理该模型服务时启动或停止
 
-现场有两份单元定义，名字不同、职责不同，不要混用：
+**模型服务是前台命令行进程，不再由 systemd 管理。** 2026-10-30 起现场三份单元都已
+`stop` + `disable`（单元文件保留，只作回退查阅）：
 
-| 单元 | 状态（2026-10-15） | 指向 |
+| 单元 | 状态 | 说明 |
 | --- | --- | --- |
-| `md-wla-job61877-brainco-approved-r2.service` | enabled、inactive | 旧 r2 入口；其 launcher 校验的 runner 已归档到 `experiments/_archive-20261014/tools/`，因此**该单元已无法重启服务** |
-| `md-wla-brainco-approved-r2.service` | enabled、inactive（最近一次 2026-10-15 12:07 以 job65887 运行并正常退出） | 参数化入口 `tools/launch_thor_model_service.py` + `.venv-md_wla-thor`，与 [模型切换说明](model_switching.md) 一致 |
+| `md-wla-job61877-brainco-approved-r2.service` | 已停止并禁用 | 旧 r2 入口；其 launcher 校验的 runner 已归档到 `experiments/_archive-20261014/tools/`，**该单元已无法重启服务** |
+| `md-wla-brainco-approved-r2.service` | 已停止并禁用 | 参数化入口 `tools/launch_thor_model_service.py` + `.venv-md_wla-thor` |
+| `md_wla-thor.service` | 已停止并禁用 | 上一代参数化入口 |
 
-正在运行的服务不要为“刷新”而重启。查看旧单元：
+不要把这些单元 `enable` 回去，也不要同时跑两份模型服务。启动方式：
 
 ```bash
-UNIT=md-wla-job61877-brainco-approved-r2.service
-systemctl --user cat "$UNIT"
-systemctl --user show "$UNIT" -p ActiveState -p SubState -p MainPID
-journalctl --user -u "$UNIT" -n 60 --no-pager
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+# --bundle / --model-path 与两条 MD_WLA_ALLOW_* 许可照抄 relay 回执里的 service.start
+.venv-md_wla-thor/bin/python -B tools/launch_thor_model_service.py \
+  --root "$PWD" --bundle <release>/bundle --model-path <backbone> \
+  --python "$PWD/.venv-md_wla-thor/bin/python"
 ```
 
-查看参数化入口单元（含当前 `--bundle`）：
+日志直接打在终端；`Ctrl+C` 请求正常退出。切换 bundle 是一次现场动作：模型服务没有热切换接口，
+旧进程持 `service/launcher.lock`，新进程在锁未释放时会拒绝启动，所以顺序必须是**先停旧再起新**。
 
 ```bash
-systemctl --user cat md-wla-brainco-approved-r2.service
-systemctl --user show md-wla-brainco-approved-r2.service -p ActiveState -p UnitFileState -p ExecStart
-```
-
-切换 bundle 是一次现场动作：模型服务没有热切换接口，旧进程持 `service/launcher.lock`，新进程在锁未释放时会拒绝启动，所以顺序必须是先停旧再起新。前台入口与单元两者都只允许一个持有者，不要同时使用。
-
-```bash
-# 仅在明确获准停止此模型服务、且没有控制链依赖它时执行
-systemctl --user stop md-wla-brainco-approved-r2.service
-# 或停掉前台实例（其运行目录写在 service/current-run.json 里）
+# 仅在该次发布未获准停止此模型服务、且没有控制链依赖它时执行
 python tools/md_wla_thor_ops.py stop \
   --root "$PWD" --bundle releases/md_wla-revo2-job65887-step2200/bundle \
   --output "$PWD/experiments/operations"

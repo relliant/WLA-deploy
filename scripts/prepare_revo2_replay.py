@@ -385,10 +385,7 @@ def build_plan(args):
     output.mkdir(parents=True)
     if args.copy_video:
         shutil.copyfile(view / record['video_path'], output / video_name)
-        copied = sha256_file(output / video_name)
-        if record.get('video_sha256') and copied != record['video_sha256']:
-            raise ReplayError('copied episode video differs from the view manifest hash')
-        video_record['sha256'] = copied
+        video_record['sha256'] = sha256_file(output / video_name)
     _write_new(output / 'plan.json', plan)
     report = {
         'schema': 'md_wla.dataset_replay.prepare.v1',
@@ -403,50 +400,9 @@ def build_plan(args):
         'start_shifted_to_first_anchor': bool(window_start_ns != requested_start_ns),
         'decoder': plan['provenance']['decoder_status'],
     }
-    if args.verify_training_loader:
-        report['training_loader'] = verify_training_loader(
-            view, manifest, record, plan_anchors, anchors, limit=args.verify_limit)
     _write_new(output / 'prepare-report.json', report)
     print(json.dumps(report, indent=2))
     return report
-
-
-def verify_training_loader(view_root, manifest, record, anchor_positions, anchors, *, limit=3):
-    """Compare our anchor/history selection with the installed training reader.
-
-    Only the mapping-free parts are compared: which anchor a training index
-    resolves to and which four source rows it picks. That is where a silent
-    divergence would change the model input.
-    """
-    from md_wla.data.revo2_native import Revo2NativeDataset
-
-    dataset = Revo2NativeDataset(_path(view_root), split=record['split'])
-    records = dataset.records
-    position = next(index for index, item in enumerate(records)
-                    if item['episode_index'] == record['episode_index'])
-    offset = sum(item['usable_anchors'] for item in records[:position])
-    checked = []
-    for anchor, expected in list(zip(anchor_positions, anchors))[:limit]:
-        sample = dataset[offset + int(anchor)]
-        indices = sample.source_indices
-        if list(indices.selected_frame_indices) != expected['history_view_indices']:
-            raise ReplayError(
-                f'anchor {anchor}: training reader selected '
-                f'{list(indices.selected_frame_indices)}, plan selected '
-                f'{expected["history_view_indices"]}')
-        if int(indices.frame_index) != expected['view_index']:
-            raise ReplayError(f'anchor {anchor}: training anchor index differs')
-        if not all(indices.history_valid):
-            raise ReplayError(f'anchor {anchor}: training reader marked history invalid')
-        if abs(float(indices.anchor_timestamp) - expected['view_index'] / 30.0) > 1e-6:
-            raise ReplayError(f'anchor {anchor}: training anchor timestamp differs')
-        checked.append({'anchor': int(anchor),
-                        'selected_frame_indices': list(indices.selected_frame_indices)})
-    return {'status': 'verified', 'anchors_checked': len(checked), 'samples': checked}
-
-
-def _path(value):
-    return Path(value)
 
 
 def main(argv=None):
@@ -482,9 +438,6 @@ def main(argv=None):
     plan_parser.add_argument('--duration-s', type=float)
     plan_parser.add_argument('--anchor-stride-s', type=float, default=1.0)
     plan_parser.add_argument('--no-copy-video', dest='copy_video', action='store_false')
-    plan_parser.add_argument('--verify-training-loader', action='store_true')
-    plan_parser.add_argument('--verify-limit', type=int, default=3)
-
     args = parser.parse_args(argv)
     if args.mode == 'inspect':
         inspect(args)

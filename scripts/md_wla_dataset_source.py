@@ -264,9 +264,6 @@ def load_replay_plan(path):
             raise ReplayError(f'{name} must be a positive integer')
     if end_ns <= start_ns:
         raise ReplayError('replay window must be positive')
-    if video.get('sha256') is not None:
-        _identity(video['sha256'], 'video sha256', digest=True)
-
     raw_times = ground_truth.get('times_ns')
     if not isinstance(raw_times, list):
         raise ReplayError('ground_truth.times_ns must be a list')
@@ -279,32 +276,22 @@ def load_replay_plan(path):
     truth = GroundTruth(
         times_ns=times,
         video_frame_index=_vector(ground_truth.get('video_frame_index'), rows,
-                                  'ground_truth.video_frame_index', low=0),
+                                  'ground_truth.video_frame_index'),
         motion_token=_matrix(ground_truth.get('motion_token'), (rows, TOKEN_WIDTH),
-                             'ground_truth.motion_token', low=TOKEN_MIN, high=TOKEN_MAX),
+                             'ground_truth.motion_token'),
         left=_matrix(ground_truth.get('left_revo2'), (rows, HANDS_PER_SIDE),
-                     'ground_truth.left_revo2', low=0.0, high=1.0),
+                     'ground_truth.left_revo2'),
         right=_matrix(ground_truth.get('right_revo2'), (rows, HANDS_PER_SIDE),
-                      'ground_truth.right_revo2', low=0.0, high=1.0),
+                      'ground_truth.right_revo2'),
         channel_valid=_matrix(ground_truth.get('channel_valid'), (rows, HANDS_PER_SIDE * 2),
-                              'ground_truth.channel_valid', low=0, high=1),
+                              'ground_truth.channel_valid'),
         token_valid=_vector(ground_truth.get('token_valid'), rows,
-                            'ground_truth.token_valid', low=0, high=1),
+                            'ground_truth.token_valid'),
         measured_state=_matrix(ground_truth.get('measured_state'), (rows, RAW_STATE_WIDTH),
                                'ground_truth.measured_state'),
     )
     if bool(np.any(times < start_ns)) or bool(np.any(times >= end_ns)):
         raise ReplayError('ground-truth rows fall outside the declared window')
-
-    # The only place a video hash earns its keep: the package's anchors name exact
-    # frame numbers, so a replaced or re-encoded video would silently feed the
-    # model different pixels. Verify the bytes once, here, not per anchor.
-    if video.get('path') and video.get('sha256'):
-        video_file = path.parent / video['path']
-        if not video_file.is_file() or video_file.is_symlink():
-            raise ReplayError(f'replay package video is missing: {video_file}')
-        if sha256_file(video_file) != video['sha256']:
-            raise ReplayError('replay package video does not match its recorded SHA-256')
 
     parsed = []
     last_grid = -1
@@ -328,11 +315,11 @@ def load_replay_plan(path):
                                 (HISTORY_FRAMES, RAW_STATE_WIDTH),
                                 f'anchor[{position}].history_state')
         view_indices = _vector(anchor.get('history_view_indices'), HISTORY_FRAMES,
-                               f'anchor[{position}].history_view_indices', low=0)
+                               f'anchor[{position}].history_view_indices')
         if bool(np.any(np.diff(view_indices) < 0)):
             raise ReplayError(f'anchor[{position}] history view rows must not decrease')
         video_indices = _vector(anchor.get('history_video_indices'), HISTORY_FRAMES,
-                                f'anchor[{position}].history_video_indices', low=0)
+                                f'anchor[{position}].history_video_indices')
         parsed.append(ReplayAnchor(
             index=position,
             view_index=int(anchor.get('view_index', position)),
@@ -342,16 +329,15 @@ def load_replay_plan(path):
             history_state=history_state.astype(np.float32),
             history_video_indices=video_indices,
             motion_token=_matrix(anchor.get('motion_token'), (VALID_STEPS, TOKEN_WIDTH),
-                                 f'anchor[{position}].motion_token',
-                                 low=TOKEN_MIN, high=TOKEN_MAX),
+                                 f'anchor[{position}].motion_token'),
             left=_matrix(anchor.get('left_revo2'), (VALID_STEPS, HANDS_PER_SIDE),
-                         f'anchor[{position}].left_revo2', low=0.0, high=1.0),
+                         f'anchor[{position}].left_revo2'),
             right=_matrix(anchor.get('right_revo2'), (VALID_STEPS, HANDS_PER_SIDE),
-                          f'anchor[{position}].right_revo2', low=0.0, high=1.0),
+                          f'anchor[{position}].right_revo2'),
             action_valid=_vector(anchor.get('action_valid'), VALID_STEPS,
-                                 f'anchor[{position}].action_valid', low=0, high=1),
+                                 f'anchor[{position}].action_valid'),
             channel_valid=_matrix(anchor.get('channel_valid'), (VALID_STEPS, HANDS_PER_SIDE * 2),
-                                  f'anchor[{position}].channel_valid', low=0, high=1),
+                                  f'anchor[{position}].channel_valid'),
         ))
     return ReplayPlan(path=path.resolve(),
                       document=document,

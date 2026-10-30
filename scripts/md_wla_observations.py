@@ -170,6 +170,10 @@ class R3SensorMixin:
             raise BridgeError('body measurement clock did not advance')
         self.body.append((stamp,q))
         self.body_index=seq
+        paused = raw.get('operator_paused', False)
+        if type(paused) is not bool:
+            raise BridgeError('operator_paused must be boolean')
+        self.body_operator_paused = (paused, received_ns)
         self.viewer_body_targets = accepted_body_targets(
             raw.get('body_targets'), self.config['body_joint_names'], received_ns, self._time)
 

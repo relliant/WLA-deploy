@@ -28,6 +28,70 @@ def load(name, directory=KIT):
 
 controller = load('md_wla_controller', SCRIPTS)
 
+# The official v1.1 observation contract, trimmed to the keys the entry reads.
+# Kept inline so the tests run without the (gitignored) model payload.
+SONIC_V11_CONFIG = '''# SONIC v1.1 - Observation Configuration
+observations:
+  - name: "token_state"
+    enabled: true
+  - name: "his_base_angular_velocity_10frame_step1"
+    enabled: true
+  - name: "his_body_joint_positions_10frame_step1"
+    enabled: true
+  - name: "his_body_joint_velocities_10frame_step1"
+    enabled: true
+  - name: "his_last_actions_10frame_step1"
+    enabled: true
+  - name: "his_gravity_dir_10frame_step1"
+    enabled: true
+
+encoder:
+  dimension: 64
+  use_fp16: false
+  encoder_observations:
+    - name: "encoder_mode_4"
+      enabled: true
+    - name: "motion_joint_positions_10frame_step5"
+      enabled: true
+    - name: "motion_joint_velocities_10frame_step5"
+      enabled: true
+    - name: "motion_anchor_orientation_heading_10frame_step5"
+      enabled: true
+    - name: "motion_anchor_orientation_heading"
+      enabled: true
+    - name: "motion_joint_positions_lowerbody_10frame_step5"
+      enabled: true
+    - name: "motion_joint_velocities_lowerbody_10frame_step5"
+      enabled: true
+    - name: "vr_3point_local_target"
+      enabled: true
+    - name: "vr_3point_local_orn_target"
+      enabled: true
+    - name: "smpl_joints_10frame_step1"
+      enabled: true
+    - name: "smpl_anchor_orientation_heading_10frame_step1"
+      enabled: true
+    - name: "motion_joint_positions_wrists_10frame_step1"
+      enabled: true
+  encoder_modes:
+    - name: "g1"
+      mode_id: 0
+      required_observations:
+        - encoder_mode_4
+        - motion_joint_positions_10frame_step5
+        - motion_joint_velocities_10frame_step5
+        - motion_anchor_orientation_heading_10frame_step5
+    - name: "teleop"
+      mode_id: 1
+      required_observations:
+        - encoder_mode_4
+        - motion_anchor_orientation_heading
+'''
+
+# The v1.0 contract differs by one input: the plain anchor orientation. A
+# directory rename must not make this pair look valid.
+SONIC_V10_CONFIG = SONIC_V11_CONFIG.replace('motion_anchor_orientation_heading', 'motion_anchor_orientation')
+
 
 class StubEntry:
     """Enough of md_wla_robot_start for the entry to compose an argv."""
@@ -45,8 +109,9 @@ class StubEntry:
     def native_argv_base(self, session, out, body_control_run_id=None,
                          initial_observation_wait_s=None, thor_address=None):
         return [str(ROOT / 'assets/native-controller/g1_deploy_onnx_ref'), 'eth1',
-                str(ROOT / 'assets/sonic/model_decoder.onnx'), str(ROOT / 'assets/sonic/reference'),
-                '--obs-config', str(ROOT / 'assets/sonic/observation_config.yaml'),
+                str(ROOT / 'assets/sonic-v1_1/model_decoder.onnx'),
+                str(ROOT / 'assets/sonic/reference'),
+                '--obs-config', str(ROOT / 'assets/sonic-v1_1/observation_config.yaml'),
                 '--policy-precision', '32', '--input-type', 'zmq', '--output-type', 'zmq',
                 '--zmq-host', '192.168.123.222', '--zmq-port', '5556',
                 '--zmq-topic', 'wla_pose', '--zmq-out-port', '5557',
@@ -55,10 +120,10 @@ class StubEntry:
                 '--hand-backend', 'none', '--logs-dir', str(out / 'native-logs')]
 
 
-def make_assets(tmp_path, *, symlink_binary=False):
+def make_assets(tmp_path, *, symlink_binary=False, config=SONIC_V11_CONFIG):
     assets = tmp_path / 'assets'
     (assets / 'native-controller').mkdir(parents=True, exist_ok=True)
-    (assets / 'sonic').mkdir(parents=True, exist_ok=True)
+    (assets / 'sonic-v1_1').mkdir(parents=True, exist_ok=True)
     binary = assets / 'native-controller/g1_deploy_onnx_ref'
     real = assets / 'native-controller/real-binary'
     if binary.is_symlink():
@@ -67,8 +132,9 @@ def make_assets(tmp_path, *, symlink_binary=False):
         real.unlink()
     binary.write_text('binary')
     binary.chmod(0o755)
-    for name in ('model_encoder.onnx', 'model_decoder.onnx', 'observation_config.yaml'):
-        (assets / 'sonic' / name).write_text('asset')
+    for name in ('model_encoder.onnx', 'model_decoder.onnx'):
+        (assets / 'sonic-v1_1' / name).write_text('asset')
+    (assets / 'sonic-v1_1' / 'observation_config.yaml').write_text(config)
     if symlink_binary:
         binary.rename(real)
         binary.symlink_to(real)
@@ -120,6 +186,22 @@ def test_entry_reads_the_dds_interface_and_token_window_from_site(tmp_path, monk
     assert argv[argv.index('--token-max-age-ms') + 1] == '750'
 
 
+def test_archived_site_widens_the_token_window_past_a_clock_renewal_gap():
+    """The deployed window must outlast the sender's periodic renewal gap.
+
+    Every ~64 s the Thor sender rebuilds its observation source for a clock
+    renewal and stops publishing rows for 0.5-1 s (history warmup plus one
+    inference). At the built-in 500 ms the body left `enabled` on every renewal,
+    which the operator saw as the body going soft and then resuming. The value
+    lives in the site, so reverting it to the default is a decision to re-accept
+    that behaviour, not a tidy-up.
+    """
+    import json
+    site = json.loads((ROOT / 'deploy/g1/deploy/site.json').read_text())
+    assert site['token_max_age_ms'] == 1000
+    assert site['token_max_age_ms'] > controller.DEFAULT_TOKEN_MAX_AGE_MS
+
+
 def test_entry_refuses_a_stale_or_wrong_capability_report(tmp_path, monkeypatch):
     for report in ('{"passed":true,"input_type":"sonic_thor","controller_constructed":false,'
                    '"hardware_io":false}',
@@ -145,7 +227,7 @@ def test_asset_check_is_structural_and_does_not_compare_digests(tmp_path, monkey
     assert len(checked) == 4
     # Different bytes in the same structure must still pass: this chain does not
     # verify content for provenance.
-    (assets / 'sonic/model_decoder.onnx').write_text('rewritten bytes')
+    (assets / 'sonic-v1_1/model_decoder.onnx').write_text('rewritten bytes')
     controller.verify_controller_assets(controller.controller_assets())
 
 
@@ -156,7 +238,7 @@ def test_asset_check_rejects_symlinks_and_missing_files(tmp_path, monkeypatch):
         controller.verify_controller_assets(controller.controller_assets())
     (assets / 'native-controller/g1_deploy_onnx_ref').unlink()
     assets.joinpath('native-controller/g1_deploy_onnx_ref').write_text('binary')
-    (assets / 'sonic/observation_config.yaml').unlink()
+    (assets / 'sonic-v1_1/observation_config.yaml').unlink()
     with pytest.raises(ValueError, match='missing'):
         controller.verify_controller_assets(controller.controller_assets())
 
@@ -388,3 +470,148 @@ def test_body_target_taps_preserve_control_order_and_buffer_source_identity():
     assert 'packet["body_q"] =' not in observation
     assert 'packet["body_dq"] =' not in observation
     assert 'zmq::send_flags::dontwait' in texts[profile.OUTPUT]
+
+
+def test_entry_pairs_the_v1_1_encoder_with_its_own_observation_config(tmp_path, monkeypatch):
+    """v1.1 narrowed the encoder input, so the payload must move as one unit."""
+    assert controller.SONIC_ASSET_DIRNAME == 'assets/sonic-v1_1'
+    make_assets(tmp_path)
+    monkeypatch.setattr(controller, 'ROOT', tmp_path)
+    assets = controller.controller_assets()
+    assert assets['encoder'].parent.name == 'sonic-v1_1'
+    assert assets['decoder'].parent.name == 'sonic-v1_1'
+    assert assets['config'].parent.name == 'sonic-v1_1'
+
+    stub, _ = configure(tmp_path, monkeypatch)
+    argv = stub.native_argv(None, tmp_path / 'out', 'a' * 32, None, None)
+    assert '/assets/sonic-v1_1/model_decoder.onnx' in argv[2]
+    assert argv[argv.index('--obs-config') + 1].endswith('assets/sonic-v1_1/observation_config.yaml')
+    assert argv[argv.index('--encoder-file') + 1].endswith('assets/sonic-v1_1/model_encoder.onnx')
+
+
+def test_entry_refuses_a_v1_0_observation_config_in_the_v1_1_directory(tmp_path, monkeypatch):
+    """A renamed directory must not pass for a v1.1 payload."""
+    make_assets(tmp_path, config=SONIC_V10_CONFIG)
+    monkeypatch.setattr(controller, 'ROOT', tmp_path)
+    monkeypatch.setattr(controller, 'settings', lambda: {})
+    with pytest.raises(ValueError, match='SONIC v1.1'):
+        controller.verify_sonic_v1_1_contract(tmp_path / 'assets/sonic-v1_1/observation_config.yaml')
+
+
+def test_contract_check_reports_the_v1_1_model_widths(tmp_path):
+    assets = make_assets(tmp_path)
+    contract = controller.verify_sonic_v1_1_contract(
+        assets / 'sonic-v1_1/observation_config.yaml')
+    assert contract == {'sonic_version': 'sonic_v1.1', 'encoder_input_dimensions': 1751,
+                        'decoder_input_dimensions': 994, 'token_dimensions': 64}
+
+
+def test_contract_check_ignores_the_smpl_and_teleop_modes():
+    """Only the g1 mode-0 contract feeds local standing; the others stay unused."""
+    config = controller.parse_observation_config(SONIC_V11_CONFIG)
+    names = [mode['name'] for mode in config['encoder_modes']]
+    assert names == ['g1', 'teleop']
+    assert config['encoder_modes'][0]['required_observations'] == list(
+        controller.SONIC_V11_STANDING_OBSERVATIONS)
+    # Policy history observations must not be mistaken for encoder observations.
+    assert config['observations'][0] == ['token_state', True]
+    assert all(name.startswith(('encoder_mode', 'motion_', 'vr_', 'smpl_'))
+               for name, _ in config['encoder_observations'])
+
+
+def test_native_v4_profile_validates_the_v1_1_contract_before_any_motion():
+    preparation = load('prepare_md_wla_native')
+    profile = load('prepare_native_v4')
+    texts = profile.specialize(preparation.base_texts())
+    main = texts[profile.MAIN]
+    reference = main.split('bool PrepareLocalStationaryReference() {', 1)[1].split(
+        'void PrepareNativeV4SourceTransition()', 1)[0]
+    # Widths alone are not enough: the observation names carry the version.
+    assert 'md_wla::ValidateSonicV11ObservationConfig(obs_config_, encoder_config_)' in reference
+    assert 'md_wla::kSonicV11EncoderInput' in reference
+    assert 'md_wla::kSonicV11DecoderInput' in reference
+    assert 'motion_anchor_orientation_10frame_step5' not in reference
+
+
+def test_native_v4_profile_exposes_the_contract_to_no_device_checks():
+    preparation = load('prepare_md_wla_native')
+    profile = load('prepare_native_v4')
+    texts = profile.specialize(preparation.base_texts())
+    main = texts[profile.MAIN]
+    build_info = main.split('"--md-wla-build-info"', 1)[1].split('return 0;', 1)[0]
+    assert '"sonic_contract":"sonic_v1.1"' in build_info
+    assert '"encoder_input_dimensions":1751' in build_info
+    assert '"decoder_input_dimensions":994' in build_info
+    engine = main.split('"--local-policy-engine-check"', 1)[1].split('return 0;', 1)[0]
+    assert 'md_wla::kSonicV11EncoderInput' in engine
+    assert 'SONIC_V1_1_ENGINE_CHECK_FAILED' in engine
+    contract = main.split('"--local-policy-contract-check"', 1)[1].split('return 0;', 1)[0]
+    assert 'ObservationConfigParser::ParseFullConfig(argv[2])' in contract
+    assert 'SONIC_V1_1_CONTRACT_CHECK_FAILED' in contract
+
+
+def test_entry_passes_the_site_gain_factors_to_the_controller(tmp_path, monkeypatch):
+    """Ankle stiffness is site configuration, so it travels as controller argv."""
+    stub, _ = configure(tmp_path, monkeypatch,
+                        site={'motor_kp_scale': '4,10=1.5', 'motor_kd_scale': '4,10=1.5'})
+    argv = stub.native_argv(None, tmp_path / 'out', 'a' * 32, None, None)
+    assert argv[argv.index('--motor-kp-scale') + 1] == '4,10=1.5'
+    assert argv[argv.index('--motor-kd-scale') + 1] == '4,10=1.5'
+
+
+def test_entry_omits_gain_flags_when_the_site_has_none(tmp_path, monkeypatch):
+    """No site value means the built-in gains, exactly as before this change."""
+    stub, _ = configure(tmp_path, monkeypatch)
+    argv = stub.native_argv(None, tmp_path / 'out', 'a' * 32, None, None)
+    assert '--motor-kp-scale' not in argv
+    assert '--motor-kd-scale' not in argv
+
+
+def test_entry_refuses_a_non_string_gain_setting(tmp_path, monkeypatch):
+    stub, _ = configure(tmp_path, monkeypatch, site={'motor_kp_scale': 1.5})
+    with pytest.raises(ValueError, match='motor_kp_scale'):
+        stub.native_argv(None, tmp_path / 'out', 'a' * 32, None, None)
+
+
+def test_native_v4_profile_scales_the_written_command_not_the_builder():
+    """Scaling must cover standing, tokens and the damping stop alike."""
+    preparation = load('prepare_md_wla_native')
+    profile = load('prepare_native_v4')
+    main = profile.specialize(preparation.base_texts())[profile.MAIN]
+    writer = main.split('void WriteLowCommandOnce(', 1)[1].split('void Stop()', 1)[0]
+    assert 'md_wla::ScaledMotorGain(mc->kp.at(i), native_v4_kp_scale, i)' in writer
+    assert 'md_wla::ScaledMotorGain(mc->kd.at(i), native_v4_kd_scale, i)' in writer
+    # The builder still copies the built-in gains; only the write path scales.
+    assert 'motor_command_tmp.kp.at(i) = kps[i];' in main
+    assert 'motor_command_tmp.kd.at(i) = kds[i];' in main
+    build_info = main.split('"--md-wla-build-info"', 1)[1].split('return 0;', 1)[0]
+    assert '"motor_gain_scaling":"per_joint_factor"' in build_info
+    assert '"motor_gain_scale_max":4' in build_info
+
+
+def test_native_v4_profile_rejects_a_malformed_gain_flag():
+    preparation = load('prepare_md_wla_native')
+    profile = load('prepare_native_v4')
+    main = profile.specialize(preparation.base_texts())[profile.MAIN]
+    parser = main.split('std::string(argv[i]) == "--motor-kp-scale"', 1)[1].split(
+        '"--input-type") {', 1)[0]
+    assert 'AddMotorGainScale(argv[++i], scales, gain_error)' in parser
+    assert 'throw std::invalid_argument(flag + ": " + gain_error)' in parser
+    # A missing value must not read past argv.
+    assert 'if (i + 1 >= argc) throw std::invalid_argument' in parser
+    assert 'static_assert(G1_NUM_MOTOR == md_wla::kMotorGainCount' in main
+
+
+def test_native_v4_profile_keeps_the_terminal_readable():
+    """A 50 Hz loop must not bury the operator's own keys in timing lines."""
+    preparation = load('prepare_md_wla_native')
+    profile = load('prepare_native_v4')
+    main = profile.specialize(preparation.base_texts())[profile.MAIN]
+    # The vendor timing line becomes opt-in.
+    assert 'if (NativeV4LoopTimingEnabled() && logging_counter_ % 50 == 0) {' in main
+    assert 'std::getenv("MD_WLA_LOOP_TIMING")' in main
+    # The state line stays, at a five-second cadence instead of every second.
+    report = main.split('void ReportNativeV4Source() {', 1)[1].split(
+        'void PublishNativeV4Observation', 1)[0]
+    assert '5 * md_wla::kSecond' in report
+    assert 'now - native_v4_report_ns_ < md_wla::kSecond) return;' not in report

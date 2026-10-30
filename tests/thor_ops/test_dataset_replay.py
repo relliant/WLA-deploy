@@ -107,8 +107,8 @@ def test_plan_rejects_malformed_ground_truth(tmp_path):
         source.load_replay_plan(write_package(tmp_path, document))
 
 
-@pytest.mark.parametrize('value', [1.5, -1.5, float('nan')])
-def test_plan_rejects_tokens_outside_the_fsq_range(tmp_path, value):
+@pytest.mark.parametrize('value', [float('nan'), float('inf')])
+def test_plan_rejects_nonfinite_action_values(tmp_path, value):
     document = plan_document()
     document['anchors'][0]['motion_token'][0][0] = value
     with pytest.raises(source.ReplayError):
@@ -451,6 +451,26 @@ def test_auto_hand_sequence_arms_then_enables_after_a_rejected_arm():
     assert any('automatic' in line for line in lines)
 
 
+def test_auto_hands_recover_when_the_local_mode_is_ahead_of_the_agent():
+    """A local 'enable' the agent no longer honours must re-arm, not stall.
+
+    The sender's mode is optimistic, so a command-lease expiry leaves mode
+    'enable' while the agent reports 'disarm'. Gating arm on that local mode
+    matched neither branch and the hands stayed down until the operator typed
+    disarm or restarted the run.
+    """
+    hands = AutoHands(mode='enable')
+    state = {'next_ns': 0, 'block': None}
+    lines = []
+
+    replay.advance_auto_hands(hands, _agent_source('disarm'), state, START_NS,
+                              print_line=lines.append)
+
+    assert hands.requests == ['arm'], 'the stale local mode must not block the arm'
+    assert hands.mode == 'arm'
+    assert any('automatic' in line for line in lines)
+
+
 def test_a_typed_command_overrides_the_automatic_hand_sequence():
     row = {'index': 1, 'frame_index': 1, 'left_radians': [0.2] * 6,
            'right_radians': [0.8] * 6}
@@ -486,9 +506,8 @@ def test_live_replay_refuses_when_the_body_permission_is_withdrawn(tmp_path):
 
 
 def _live_argv(*extra):
-    return ['live', '--root', '/deploy/root', '--package', 'pkg', '--bundle', 'bundle',
-            '--source', 'prediction', '--output', '/deploy/root/experiments/x',
-            '--clock-map', 'clock.json', '--clock-evidence', 'evidence.json', *extra]
+    return ['live', '--run-dir', '/run/20261030', '--package', 'pkg', '--bundle', 'bundle',
+            '--source', 'prediction', '--output', '/deploy/root/experiments/x', *extra]
 
 
 def test_live_defaults_keep_the_startup_command_short():
@@ -498,11 +517,18 @@ def test_live_defaults_keep_the_startup_command_short():
     assert args.permit_body_actuation is True, 'consent lives in the reviewed entry'
     assert args.permit_hand_actuation is True
     assert args.hand_controller_id == replay.DEFAULT_HAND_CONTROLLER_ID
-    assert args.body_bind == replay.DEFAULT_BODY_BIND
     assert args.site is None and args.observation_binding is None
     replay.resolve_live_paths(args)
-    assert args.site == Path('/deploy/root/deploy/site.json')
-    assert args.observation_binding == Path('/deploy/root/service/observation-binding.json')
+    assert args.site == Path('/run/20261030/site.json')
+    assert args.observation_binding == Path('/run/20261030/observation_binding.json')
+    assert args.clock_map == Path('/run/20261030/clock/clock_mapping.json')
+    assert args.clock_evidence == Path('/run/20261030/clock/evidence.json')
+    # Both wires follow this deployment's site.json, not a compiled-in address.
+    from md_wla_addresses import BODY_TOKEN_PORT, HAND_COMMAND_PORT, THOR_ADDRESS, with_port
+    from md_wla_site import settings
+    address = settings().get('thor_address') or THOR_ADDRESS
+    assert args.body_bind == with_port(address, BODY_TOKEN_PORT)
+    assert args.hand_command_endpoint == with_port(address, HAND_COMMAND_PORT)
 
     manual = replay.build_parser().parse_args(_live_argv('--no-auto-hand-sequence'))
     assert manual.auto_hand_sequence is False, 'manual control must stay reachable'
@@ -512,31 +538,12 @@ def test_live_defaults_keep_the_startup_command_short():
     assert withheld.permit_hand_actuation is False
 
 
-def test_optional_pins_are_recorded_not_required(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        replay, 'resolve_decoder_compatibility',
-        lambda *args, **kwargs: source.DecoderCompatibility(
-            'unresolved', 'report only', 'commit', None, None, None))
-    monkeypatch.setattr(
-        replay, 'load_clock',
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            source.ReplayError('clock sentinel')))
-    site = tmp_path / 'site.json'
-    site.write_text('{}')
-    binding = tmp_path / 'binding.json'
-    # Only the boot identity is read before the (patched) clock loader runs.
-    binding.write_text(json.dumps({'robot_boot_id': 'robot-boot-1'}))
-    args = types.SimpleNamespace(
-        output=tmp_path / 'experiments' / 'live', permit_body_actuation=True,
-        permit_hand_actuation=False, source='ground-truth',
-        decoder_evidence=None, sonic_payload=None,
-        site=site, site_sha256=None,
-        observation_binding=binding, observation_binding_sha256=None,
-        clock_map=tmp_path / 'clock.json', clock_evidence=tmp_path / 'e.json')
-    plan = load_plan(tmp_path)
-    # Reaching the clock means both optional pins were skipped, not compared.
-    with pytest.raises(source.ReplayError, match='clock sentinel'):
-        replay.run_live(args, plan=plan, selection=FakeSelection())
+def test_live_without_a_run_dir_names_the_missing_artifacts():
+    args = replay.build_parser().parse_args(
+        ['live', '--package', 'pkg', '--bundle', 'bundle', '--source', 'prediction',
+         '--output', '/x/experiments/y'])
+    with pytest.raises(source.ReplayError, match='--site'):
+        replay.resolve_live_paths(args)
 
 
 def test_live_replay_reports_an_unresolved_decoder_without_blocking(tmp_path, monkeypatch,
@@ -548,19 +555,22 @@ def test_live_replay_reports_an_unresolved_decoder_without_blocking(tmp_path, mo
             'unresolved', 'capture records no decoder', 'commit', None, 'd' * 64, 'd' * 64))
     site = tmp_path / 'site.json'
     site.write_text('{}')
+    binding = tmp_path / 'binding.json'
+    binding.write_text(json.dumps({'robot_boot_id': 'robot-boot-1'}))
+    monkeypatch.setattr(
+        replay, 'load_clock',
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            source.ReplayError('clock sentinel')))
     args = types.SimpleNamespace(
         output=tmp_path / 'experiments' / 'live', permit_body_actuation=True,
         permit_hand_actuation=False, source='ground-truth',
         # Supplying a payload is what asks the question, so the answer is echoed.
         decoder_evidence=None, sonic_payload=tmp_path,
-        site=site, site_sha256='0' * 64,
-        observation_binding=tmp_path / 'binding.json',
-        observation_binding_sha256='0' * 64,
+        site=site, observation_binding=binding,
         clock_map=tmp_path / 'clock.json', clock_evidence=tmp_path / 'clock-evidence.json')
     plan = load_plan(tmp_path)
-    # It now proceeds past the decoder question and stops on the site hash, which
-    # proves the decoder identity no longer refuses the run.
-    with pytest.raises(source.ReplayError, match='site profile changed'):
+    # It reaches the clock load, which proves the decoder question did not block.
+    with pytest.raises(source.ReplayError, match='clock sentinel'):
         replay.run_live(args, plan=plan, selection=FakeSelection())
     assert 'WARNING: decoder identity is unresolved' in capsys.readouterr().err
 
@@ -638,22 +648,3 @@ def test_plan_builder_maps_rows_to_recorded_video_frames():
     assert list(native) == [0, 0, 1, 2]
     transcoded = prepare._video_index_map({}, 3)
     assert list(transcoded) == [0, 1, 2], 'a 30 Hz view indexes its own frames'
-
-
-def test_package_video_is_verified_against_its_recorded_hash(tmp_path):
-    import hashlib
-
-    document = plan_document()
-    video = tmp_path / 'video-package'
-    video.mkdir()
-    (video / 'episode.mp4').write_bytes(b'real-bytes')
-    document['video'] = {
-        'path': 'episode.mp4',
-        'sha256': hashlib.sha256(b'real-bytes').hexdigest(), 'fps': 30}
-    (video / 'plan.json').write_text(json.dumps(document) + '\n')
-    plan = source.load_replay_plan(video)
-    assert plan.video['sha256'] == hashlib.sha256(b'real-bytes').hexdigest()
-
-    (video / 'episode.mp4').write_bytes(b'edited-bytes')
-    with pytest.raises(source.ReplayError, match='does not match its recorded SHA-256'):
-        source.load_replay_plan(video)

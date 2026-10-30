@@ -22,11 +22,16 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path, PurePosixPath
 import re
 from typing import Any, Callable, Mapping
 
 DEFAULT_MODEL_URL = "http://127.0.0.1:18077"
+# Operator approval for one Revo2 checkpoint trained from a dirty working tree:
+# the value must be the full SHA-256 of that checkpoint's five deployment assets.
+# BrainCo bundles never honour it, and no other checkpoint can reuse it.
+DIRTY_SOURCE_ENVIRONMENT = "MD_WLA_ALLOW_DIRTY_REVO2_SOURCE"
 SAMPLER = {"name": "euler", "noise_dtype": "float32", "steps": 4, "weights": "raw"}
 REQUIRED_FILES = frozenset({
     "model.safetensors", "model_config.yaml", "resolved_config.json", "revisions.json",
@@ -97,6 +102,29 @@ def _sha(path):
     return value.hexdigest()
 
 
+def _source_identity(assets):
+    """Reproduce the contract identity md_wla hashes over the five asset documents.
+
+    The serialization must stay byte-identical to
+    ``md_wla.deploy.brainco.contract.canonical_json`` so that one approval token
+    covers the training source, backbone, codec, data blend and normalization of
+    exactly one checkpoint.
+    """
+    payload = json.dumps(assets, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def dirty_source_approved(assets):
+    """True only for the single reviewed dirty-source identity named by the operator."""
+    approved_identity = os.environ.get(DIRTY_SOURCE_ENVIRONMENT, "")
+    if re.fullmatch(r"[0-9a-f]{64}", approved_identity) is None:
+        return False
+    revisions = assets.get("revisions") if type(assets) is dict else None
+    if type(revisions) is not dict or revisions.get("source_dirty") is False:
+        return False
+    return _source_identity(assets) == approved_identity
+
+
 def _asset(root, name):
     _require(isinstance(name, str), "Bundle asset path must be a string")
     relative = PurePosixPath(name)
@@ -139,6 +167,10 @@ def _validate_brainco_normalization(config, norm, fingerprints, contract):
 
 
 def _validate_revo2_normalization(config, norm, fingerprints, contract):
+    from md_wla_revo2_compat import legacy_descriptor_approved, validate_legacy_selection
+    if legacy_descriptor_approved(norm):
+        validate_legacy_selection(config, norm, fingerprints, contract)
+        return
     expected_keys = {"schema", "mapping_id", "method", "split_hash", "statistics_hash",
                      "body_mean", "body_std", "train_rows", "train_capture_sessions",
                      "train_source_episode_ids"}
@@ -239,7 +271,12 @@ CONTRACTS = (
         },
         extra_config_keys=frozenset({"model_config", "view_hash", "decoder_sha256",
                                      "normalization_method", "video", "image_augmentation",
-                                     "evaluation_anchor_stride", "sampling_policy"}),
+                                     "evaluation_anchor_stride", "sampling_policy",
+                                     # Training-run record of the SONIC controller assets the
+                                     # checkpoint was trained against. Serving never reads them;
+                                     # they are declared here so a new training revision does not
+                                     # look like an unclassified inference option.
+                                     "sonic_assets", "sonic_binding_sha256"}),
         architecture_environment=REVO2_ARCHITECTURE_ENVIRONMENT,
         codec_expectation={"name": "g1-revo2-native-action128-v1", "action_width": 128,
                            "horizon": 50, "active_slots": ACTION_SLOTS,
@@ -276,7 +313,11 @@ def _validate_semantics(manifest, assets, contract: Contract):
              f"Unclassified inference configuration: {sorted(config.keys() - allowed)}")
     _require(config.get("brainco_prompt_format", "task-v1") == "task-v1",
              "Unsupported prompt format")
-    _require(revisions.get("source_dirty") is False, "Dirty training source is unsupported")
+    # A dirty training source stays refused unless the operator approved exactly
+    # this checkpoint's asset identity, and BrainCo bundles never honour that.
+    _require(revisions.get("source_dirty") is False
+             or (contract.name == "revo2" and dirty_source_approved(assets)),
+             "Dirty training source is unsupported")
     _require(revisions.get("source") == manifest["training_source"]
              and revisions.get("backbone") == manifest["backbone_revision"], "Bundle revision mismatch")
     for key, expected in contract.codec_expectation.items():
@@ -293,6 +334,7 @@ class ModelSelection:
     training_source: str
     contract: Contract
     _manifest_json: str
+    dirty_source_approved: bool = False
 
     @classmethod
     def from_bundle(cls, path, *, full=False):
@@ -328,7 +370,8 @@ class ModelSelection:
         assets = {name: _json((root / f"{name}.json").read_bytes()) for name in ASSET_NAMES}
         _validate_semantics(manifest, assets, contract)
         return cls(root, hashlib.sha256(payload).hexdigest(), manifest["training_source"], contract,
-                   json.dumps(manifest, sort_keys=True, allow_nan=False))
+                   json.dumps(manifest, sort_keys=True, allow_nan=False),
+                   assets["revisions"].get("source_dirty") is not False)
 
     @property
     def manifest(self):
@@ -341,9 +384,19 @@ class ModelSelection:
 
     @property
     def expected_receipt(self):
-        receipt = {"bundle_id": self.bundle_id, "training_source": self.training_source}
-        receipt.update(self.contract.receipt_expectations)
-        return receipt
+        """Only the behavioural contract is cross-checked, not the model identity.
+
+        The service receipt used to be compared on ``bundle_id`` and
+        ``training_source`` as well. That refused every run whose sender bundle did
+        not name the exact release the service happens to be serving, which broke
+        ordinary operation whenever the service was switched without editing the
+        sender's default. Identity is therefore no longer enforced here; the
+        operator is responsible for pointing the sender at the served release
+        (``MD_WLA_BUNDLE``). What is still enforced is everything that makes a
+        response interpretable: contract name, sampler, noise dtype and the
+        no-robot-command guarantees.
+        """
+        return dict(self.contract.receipt_expectations)
 
     def validate_receipt(self, receipt):
         _require(type(receipt) is dict, "Model receipt must be an object")
@@ -357,6 +410,7 @@ class ModelSelection:
                 "backbone_revision": self.manifest["backbone_revision"],
                 "sampler": self.manifest["sampler"],
                 "contract": self.contract.name,
+                "dirty_source_approved": self.dirty_source_approved,
                 "source_verification": "declared_by_bundle; not an independent training-source verification"}
 
 

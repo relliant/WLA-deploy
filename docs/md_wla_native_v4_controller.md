@@ -4,14 +4,75 @@
 protocol v4 token 输入；Thor 只负责推理并发布 token，不再有任何租约、会话身份、
 反重放或动作授权用的跨机时钟。观测与只读目标遥测仍使用时钟映射，不能混淆。
 
-## 0. 验收状态
+## 0.1 SONIC 版本：v1.1
 
-**当前安装（2026-10-26）：发布名仍为 `md_wla-g1-controller-native-v4`，profile `native_v4`。**
-二进制为 `b5ce53a4655783365d1fb4352e1f54b8581dc1f4f14349e70e6c630e6f8917e9`、
-5,777,120 字节，正式路径仍是 `assets/native-controller/g1_deploy_onnx_ref`。
+2026-10-29 起控制器载荷切到 **SONIC v1.1**（`assets/sonic-v1_1/`），v1.0 载荷
+留在 `assets/sonic/` 不动，回退只是改 `tools/md_wla_controller.py` 里的一个路径。
+
+为什么不是改个目录名：
+
+| 项 | v1.0 | v1.1 |
+| --- | --- | --- |
+| encoder 输入 | 1762 | **1751** |
+| decoder 输入 | 994 | 994 |
+| token | 64 | 64 |
+| anchor orientation | `motion_anchor_orientation_10frame_step5` | `motion_anchor_orientation_heading_10frame_step5`（按机器人朝向归一化） |
+| 训练特性 | — | robot-heading-normalized target + wrist-pose augmentation |
+
+encoder 与 decoder 宽度不同，旧配置喂给新 encoder 会静默错位，所以三件载荷必须成套替换：
+`model_encoder.onnx`、`model_decoder.onnx`、`observation_config.yaml`。
+
+三处校验同时存在，任何一处不匹配都拒绝启动：
+
+1. 入口 `tools/md_wla_controller.py` 读 `observation_config.yaml`，核对 64 维
+   fp32、12 个 encoder 观测名称与 g1 mode-0 站立契约（`verify_sonic_v1_1_contract`）；
+2. 控制器构造时 `md_wla::ValidateSonicV11ObservationConfig` 再核对一次观测名称，
+   `PrepareLocalStationaryReference` 核对 1751/994/64 三个宽度；
+3. `--local-policy-contract-check <config>` 与 `--local-policy-engine-check`
+   在无设备状态下就能分别验证配置契约和引擎宽度，安装脚本两者都跑。
+
+### 硬件增益缩放
+
+官方 v1.1 的部署命令带 `--motor-kp-scale 4,10=1.5 --motor-kd-scale 4,10=1.5`：
+4 和 10 是左右踝 pitch，官方文档说明这组刚度改善整体稳定性和**手腕跟踪**。
+本仓库已移植同样的语义（`native/md_wla/motor_gain_scaling.hpp`）：
+
+| 项 | 行为 |
+| --- | --- |
+| 语法 | `<motor-list>=<factor>`，例如 `4,10=1.5`；列表可用逗号分隔单个下标或闭区间 `4-10` |
+| 取值范围 | factor 属于 (0, 4]，`15` 这类笔误在启动时被拒绝，不会到达电机 |
+| 生效位置 | DDS 写入前对 `kp`/`kd` 逐关节相乘——本地站立、Thor token、阻尼停止三条路径一致 |
+| 配置位置 | 机器人 `deploy/site.json` 的 `motor_kp_scale` / `motor_kd_scale`；缺省则保持内置增益 |
+| 可见性 | 启动打印 `[v4 profile] motor gain scale kp=... kd=...`；`--md-wla-build-info` 报告 `motor_gain_scaling=per_joint_factor` |
+
+配置示例（机器人 `deploy/site.json`）：
+
+```json
+{ "motor_kp_scale": "4,10=1.5", "motor_kd_scale": "4,10=1.5", "token_max_age_ms": 1000 }
+```
+
+增益属于**这具机器人**的硬件属性，不随模型变化，所以放在站点配置而不是命令行历史里。
+改完必须重启机器人会话才生效。
+
+`token_max_age_ms` 同理放在站点配置里（控制器参数 `--token-max-age-ms`，内置缺省 500）。
+本部署设为 **1000**。2026-10-30 的现场记录显示，旧发送端在时钟续期时关闭旧观测源、
+重建推理流，出现过 **2.70 s** 的发送空档，超过这个阈值，会触发本地参考回退和恢复时的
+3 秒混合。这是“软一下再继续”的可能原因，不代表已经证明电机失去力矩。
+现发送端让旧源继续服务，后台预热新源，待历史完整后再切换；保留正在执行的计划、
+未完成推理和发送节拍。已经发送过的计划保留原时钟映射，既不重播也不延长计划。
+没有继续增大 token 超时；旧映射真正到期且新源仍未就绪时仍停止发送。
+
+**v1.1 模型尚未物理验收。** 交权、断流回退、双手、`o`/`O` 与长时间运行仍需单独验收。
+
+## 0.2 验收状态
+
+**当前安装（2026-10-30）：发布名仍为 `md_wla-g1-controller-native-v4`，profile `native_v4`。**
+二进制为 `12a5f410fe4daafe3f41612d5a558790f0146de10906185aa9dd26ecd5b87d78`、
+5,794,976 字节，正式路径仍是 `assets/native-controller/g1_deploy_onnx_ref`。
 已完成机器人本机构建、库路径检查、encoder/decoder CUDA graph 自检与入口 dry-run，
 没有启动控制器或发送动作。目标遥测能力 `body_targets_telemetry=true`。
-本次部署记录见 [deploy/native-v4-deployment.json](../deploy/native-v4-deployment.json)。
+本次部署记录见 [deploy/native-v4-pause-renewal-20261030.json](../deploy/native-v4-pause-renewal-20261030.json)。
+旧控制器保留在机器人 `assets/native-controller-rollback-20261030-pause-r1`。
 
 **历史身体 token 交权验收（2026-10-21）** 对应旧二进制 `a47055f5…`、5,772,176 字节，
 不是本次新构建的物理验收。历史记录见 `deploy/g1/evidence/native-v4/ACCEPTANCE.md`。
@@ -23,11 +84,39 @@ protocol v4 token 输入；Thor 只负责推理并发布 token，不再有任何
 `o`/`O` 停止、长时间运行、跨机器人迁移。
 这些项目需要单独验收，本页其余内容描述设计意图，不是验收结论。
 
-调试时看每秒一行状态即可判断链路所处阶段：
+调试时看每 5 秒一行状态即可判断链路所处阶段。`[` 按下与来源切换会立即打印，不受这个节流影响：
 
 ```text
 [v4 profile] latched=1 token_intake=1 token_age_ms=12 motor_started=1 encoder=0 source=thor_token
 ```
+
+### 终端日志音量
+
+默认只保留两行以内的稳态输出：
+
+| 输出 | 频率 | 说明 |
+| --- | --- | --- |
+| `[v4 profile] ...` | 5 s，或状态变化时立即 | `latched`/`token_intake`/`source` 判断链路阶段 |
+| `Loop timing - ...` | **默认关闭** | vendor 原始计时行；设 `MD_WLA_LOOP_TIMING=1` 才打印 |
+| `[Token Flow] ...` | **默认关闭** | 同样由 `MD_WLA_LOOP_TIMING=1` 开启，每约 1 秒输出 |
+| ZMQ 逐包调试 | **默认关闭** | 原生控制器显式指定 `--zmq-verbose` 才输出 |
+
+`Loop timing` 原本每秒一条、每条约 200 字符，在终端里会把按键回显和状态变化顶出屏幕。
+它只在分析控制周期耗时时需要，所以改成按需开启：
+
+```bash
+MD_WLA_LOOP_TIMING=1 python3 -B tools/md_wla_robot_session.py --enable-hands \
+  --thor-address 192.168.123.222
+```
+
+启动期的观测配置解析仍会打印几十行（一次性），机器人墙体状态与手部就绪行不受影响。
+
+2026-10-30 源码修复了 token 接收与单帧站立参考播放的冲突：收到 v4 token 不再设置
+`operator_state.play`；安装的静止参考不再参与播放帧推进。否则每个 token 都可能触发
+`local_stationary_default_angles completed` → `Reset heading state`，在控制路径中反复重置、刷屏。
+静止参考按对象身份识别，其他动作仍保留原来的播放完成行为；首次朝向初始化和显式重置不受影响。
+此修复已包含在 2026-10-30 的新二进制中；单独同步 Python 工具不会生效。
+本地生成代码回归通过不代表实机摆动已消除；安装后还需核对重置日志、控制周期及关节目标/实测轨迹。
 
 - `latched=0` → `[` 没生效（终端焦点或按键未被读到）
 - `token_intake=1` 但 `token_age_ms` 很大或为 `-1` → 没有新 token 到达
@@ -55,6 +144,9 @@ flowchart TD
   Key2["操作者按 ["] --> Token["消费 protocol v4 token"]
   Token -->|"token 超过 --token-max-age-ms"| Local
   Local -->|"新的有效 token"| Token
+  Token -->|"p/P"| Pause["保持实测手臂姿态；腿部本地站立"]
+  Local -->|"p/P"| Pause
+  Pause -->|"[ 且收到新的有效 token"| Token
   Token -->|"写失败 / 传感器故障 / o/O"| Fault["粘滞停止"]
 ```
 
@@ -64,7 +156,21 @@ flowchart TD
   `--token-max-age-ms`（默认 500 ms）内没收到新 token 就回到本地静止参考闭环。
 - **源切换有 3 秒混合。** 起点优先取最近实际写入的目标，其次取新鲜实测关节位置；
   绝不续用旧 token 的目标。
-- **60 秒与 120 秒的时钟映射与这条链路无关。** 身体侧不看任何跨机时间戳。
+- **身体侧不看跨机时间戳。** Thor 仍用时钟映射配对观测；续期处理阻塞会间接造成断流。
+
+### 暂停和恢复
+
+机器人终端按 **`p` / `P`** 暂停：捕获一次新鲜实测手臂位置，持续保持电机 15–28
+（含手腕）的关节位置，腿和腰继续本地站立闭环。重复按键不会重新采样姿态。
+控制器持续运行，暂停不会释放身体控制权或关闭手部代理。
+
+Thor 读取 `operator_paused` 后让已使能的手部进入 `hold`，保持现有目标并继续续租。
+该行为依赖新版 Thor 发送端和正常通信；已经 disarm 的手不会因暂停而被重新使能。
+机器人终端按 **`[`** 后，必须收到按键之后的新 token 才解除手臂保持，再按原有 3 秒
+来源切换混合恢复。若暂停前手部处于 enable、期间没有手动 hold/disarm，且身体心跳和
+新目标有效，手部随恢复重新 enable。状态行的 `paused=1` 表示保持仍生效。
+
+`o` / `O` 仍是停止动作，`Ctrl+C` 仍是退出进程；两者不是暂停。
 
 ## 3. 手部使能
 
@@ -78,6 +184,20 @@ flowchart TD
 
 **这句必须准确理解**：心跳证明的是"有一次新鲜的成功写入"，不是"关节真的到位"，也不是
 "这次写入被执行器确认"。Thor 进程死亡或链路中断超过租约时，手部代理仍会自行 disarm。
+
+### 退出后手部启动失败
+
+2026-10-30 的失败日志为初始 `read_holding_registers(address: 901, count: 1)` 超时，
+最终 `connect_or_identity_failed`；同样端口配置随后又能成功。现入口仅对此特定启动错误
+最多尝试 3 次，每次完整停止旧代理、间隔 3 秒后再启动，成功 ready 才允许身体控制器启动。
+身份不匹配、串口被占用及其他故障不会套用此重试。串口超时的底层原因仍待实机复测。
+
+手部代理使用独立进程组，退出先关闭 owner 通道并等待 SDK 收尾；超时才清理本次启动的
+进程组，避免只杀 launcher 遗留串口子进程。正常退出后的 `owner_channel_lost` 是清理事件。
+
+完整重启机器人会话会改变手部反馈身份。原 Thor 发送端仍绑定旧身份时会报
+`dual-hand measured feedback identity changed`，需要在新机器人会话就绪后重新启动 Thor
+发送端。日常临时停动作使用 `p`，可保留同一会话。
 
 ## 4. 启动
 
@@ -131,7 +251,9 @@ bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
 1. `enable` 必须有目标。没有当前计划行时 `request_mode('enable')` 会抛异常，所以自动路径先调
    `can_enable()` 判断，没有目标就跳过重试——否则一次普通 token 间隙会中断整个发送器。
 2. 首次 `arm` 可能因身体心跳尚未稳定而被拒。拒绝后发送器本地 `mode` 已是 `arm` 而代理仍报
-   `disarm`，因此判定条件写成 `mode in (None, 'arm') and reported == 'disarm'` 才能重试。
+   `disarm`，因此判定条件只用代理上报：`reported == 'disarm'` 就重发 `arm`。
+   本地 `mode` 不参与判定——它是乐观的，200 ms 命令租约到期时代理会自己 disarm 而本地毫不知情；
+   用本地 `mode` 做门曾经让 `mode='enable' + reported='disarm'` 两个分支都不匹配，手部整段卡死。
 3. 手动输入的 `disarm`/`hold` 优先；自动推进只在 `command is None` 时生效。
 
 ## 5. 能力损失（与租约版本相比）
@@ -152,14 +274,19 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run
 
 # 机器人：只加载 encoder/decoder 与 CUDA graph，不构造控制器
 assets/native-controller/g1_deploy_onnx_ref --local-policy-engine-check \
-  assets/sonic/model_decoder.onnx assets/sonic/model_encoder.onnx
+  assets/sonic-v1_1/model_decoder.onnx assets/sonic-v1_1/model_encoder.onnx
+
+# 机器人：只解析 observation_config.yaml，验证 v1.1 契约，不加载模型
+assets/native-controller/g1_deploy_onnx_ref --local-policy-contract-check \
+  assets/sonic-v1_1/observation_config.yaml
 
 # 机器人：二进制身份自检（aarch64，只能在 G1 上跑）
 assets/native-controller/g1_deploy_onnx_ref --md-wla-build-info
 ```
 
 `--md-wla-build-info` 应返回 `controller_profile=native_v4`、`remote_stop_supported=false`、
-`token_max_age_ms=500`、`total_duration_limit_seconds=0`。
+`token_max_age_ms=500`（编译期缺省；本部署由站点配置覆盖为 1000）、
+`total_duration_limit_seconds=0`。
 本次遥测构建还返回 `body_targets_telemetry=true`、
 `body_targets_schema=md_wla.body_targets.v1`。蓝色目标在转换到硬件顺序绝对弧度之后、
 混合之前取样；琥珀色目标在最终 DDS payload 写入成功后取样，不是执行器确认。
@@ -188,15 +315,21 @@ python3 src/md_wla_deploy_kit/build_md_wla_native_remote.py \
 CMake 会把构建树的依赖目录写进 RUNPATH，`/tmp` 清理后二进制就起不来。必须先改成随包库路径。
 
 优先使用本仓库 `deploy/g1/install-native-v4.sh`，它拒绝覆盖既有 staging/rollback，
-修正 RUNPATH 并在切换前运行无设备检查。本次旧版本保留在
-`assets/native-controller-rollback-20261026`；不是新的日常启动入口。
+修正 RUNPATH，校验 v1.1 载荷身份，并在切换前运行契约与引擎无设备检查：
+
+```bash
+bash install-native-v4.sh /tmp/md_wla-native-<新时间戳>
+```
+
+它同时把三件 v1.1 载荷装到 `assets/sonic-v1_1/`，`assets/sonic/`（v1.0）保持不动。
+旧控制器保留在 `assets/native-controller-rollback-<UTC 日期>`；该目录不是日常启动入口。
 
 以下是等价步骤的说明，不要对已经完成的安装重复执行。在机器人上
 （把 `<新目录>` 换成 `/tmp/md_wla-native-*` 的实际名字）：
 
 ```bash
 A=/home/unitree/lsy/md_wla_deploy/assets
-S=$A/sonic
+S=$A/sonic-v1_1
 STAGE=$A/native-controller-v4-staging
 
 test ! -e "$STAGE" || { echo 'inspect existing staging first'; exit 1; }

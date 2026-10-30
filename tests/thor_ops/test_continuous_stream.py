@@ -143,6 +143,34 @@ def test_late_input_encoding_does_not_fault_continuous_session():
     assert not pump.closed and pump.future is None
 
 
+def test_model_warming_up_is_retried_instead_of_faulting_the_session():
+    """The first requests after a restart have no history yet; that is not an error."""
+    pump, _sink = fixture(infer=lambda _req: {'status': 'warming_up', 'reason': 'history'})
+    pump.request_next(request(2000000000))
+    pump.step(now_ns=lambda: 2000000000)
+    assert pump.step(now_ns=lambda: 2001000000) is None
+    assert not pump.closed
+    assert pump.future is None and pump.session.pending is None
+    assert pump.warming_up_responses == 1
+    assert pump.events[-1]['event'] == 'model_warming_up'
+    # Once history exists the next attempt is accepted normally.
+    pump.infer = response
+    pump.request_next(request(3000000000))
+    pump.step(now_ns=lambda: 3000000000)
+    assert pump.step(now_ns=lambda: 3001000000) is not None
+
+
+def test_a_rejected_response_reports_the_reason_instead_of_a_missing_key():
+    pump, _sink = fixture(infer=lambda _req: {'status': 'rejected', 'reason': 'bad history_id'})
+    pump.request_next(request(2000000000))
+    pump.step(now_ns=lambda: 2000000000)
+    with pytest.raises(Exception) as raised:
+        pump.step(now_ns=lambda: 2001000000)
+    message = str(raised.value)
+    assert 'rejected' in message and 'bad history_id' in message
+    assert 'valid_until_ns' not in message
+
+
 def test_hand_permission_expires_and_revoke_drops_cached_targets():
     source = SimpleNamespace(sensors=SimpleNamespace(body_status=(dict(state='enabled', estop=False, fault=''), 100)))
     assert hand_body_ready(source, 110)
@@ -169,11 +197,15 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
     sources = []
     class Source:
         def __init__(self, *args, **kwargs):
+            self.ready_at = clock_ns[0] + (2_000_000_000 if sources else 0)
             self.sensors = SimpleNamespace(accepted_hand_sessions=accepted_hand_sessions(
                 {'hand_session_id': 'bound-session'}, kwargs['hand_command_session']))
             sources.append(self)
         def poll(self): pass
-        def frozen_prepare(self, stamp): return request(stamp)
+        def frozen_prepare(self, stamp):
+            if stamp < self.ready_at:
+                raise LookupError('warming observation history')
+            return request(stamp)
         def close(self): pass
     class Console:
         def __init__(self, **kwargs): pass
@@ -245,6 +277,10 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
     assert len(sink.packets) > 100
     assert all(not wire(packet)['stop'] for packet in sink.packets)
     assert report['discarded_expired_rows'] >= 0
+    packets = [wire(packet) for packet in sink.packets]
+    assert max(b['sent_ns'] - a['sent_ns'] for a, b in zip(packets, packets[1:])) < 100_000_000
+    assert all(b['plan_seq'] >= a['plan_seq'] for a, b in zip(packets, packets[1:]))
+    assert report['clock_warmup_ms'] >= 2000
     if enable_hands:
         # A clock renewal only re-pairs observations. It must not rotate the
         # session and must not disarm the hands: the body ignores both fields on
@@ -256,6 +292,54 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
             # which is reused across every epoch.
             assert len(source.sensors.accepted_hand_sessions) == 3
         assert len({frozenset(source.sensors.accepted_hand_sessions) for source in sources}) == 1
+
+
+def test_clock_renewal_preserves_an_emitted_plans_original_mapping():
+    pump, sink = fixture()
+    anchor = 2_000_000_000
+    pump.request_next(request(anchor))
+    pump.step(now_ns=lambda: anchor)
+    pump.step(now_ns=lambda: anchor + 20_000_000)
+    before = wire(sink.packets[-1])
+    pump.stream.renew_clock(ClockMapping(anchor + 30_000_000, 122_030_000_000,
+                                        7_000_000, 1_000_000, 'robot'))
+    pump.step(now_ns=lambda: anchor + 40_000_000)
+    after = wire(sink.packets[-1])
+    for key in ('anchor_ns', 'expires_ns', 'uncertainty_ns', 'clock_valid_until_ns'):
+        assert before[key] == after[key]
+    pump.request_next(request(anchor + 100_000_000))
+    pump.step(now_ns=lambda: anchor + 100_000_000)
+    pump.step(now_ns=lambda: anchor + 120_000_000)
+    assert wire(sink.packets[-1])['anchor_ns'] == anchor + 107_000_000
+
+
+def test_robot_pause_holds_hands_until_fresh_resume_and_respects_disarm():
+    from md_wla_continuous_control import BodyPauseHands
+    gate = BodyPauseHands()
+    source = SimpleNamespace(sensors=SimpleNamespace(body_operator_paused=(True, 100)))
+    class Hands:
+        mode = 'enable'
+        def request_mode(self, mode): self.mode = mode
+        def can_enable(self, now): return True
+    hands = Hands()
+    assert gate.update(source, hands, 101)
+    assert hands.mode == 'hold'
+    source.sensors.body_operator_paused = (False, 0)  # Stale cannot release hold.
+    assert gate.update(source, hands, 600_000_000)
+    source.sensors.body_operator_paused = (False, 600_000_000)
+    assert not gate.update(source, hands, 600_000_001)
+    gate.resume(hands, True, 600_000_001)
+    assert hands.mode == 'enable'
+    source.sensors.body_operator_paused = (True, 600_000_002)
+    gate.update(source, hands, 600_000_003, 'disarm')
+    hands.request_mode('disarm')
+    source.sensors.body_operator_paused = (False, 600_000_004)
+    gate.update(source, hands, 600_000_005)
+    gate.resume(hands, True, 600_000_005)
+    assert hands.mode == 'disarm'
+    assert gate.auto_enable_blocked  # --auto-hand-sequence cannot undo disarm.
+    gate.update(source, hands, 600_000_006, 'arm')
+    assert not gate.auto_enable_blocked
 
 
 def test_measured_hand_targets_reads_the_pinned_mapping_contract():
@@ -374,18 +458,22 @@ def test_auto_hand_sequence_survives_a_token_gap_without_aborting():
         sender.close()
 
 
-def test_arm_is_resent_while_the_agent_still_reports_disarm():
-    """A rejected first arm must not deadlock the sequence.
+def test_the_arm_step_is_gated_only_by_the_agents_own_report():
+    """A rejected arm, or a stale local mode, must not deadlock the sequence.
 
-    The old logic required hands.mode == 'arm' AND reported == 'arm'; a rejected
-    arm left mode='arm' with reported='disarm', matching neither branch.
+    The local mode is optimistic: a 200 ms command-lease expiry disarms the agent
+    without telling this process, so mode='enable' with reported='disarm' is a
+    normal state. Gating arm on the local mode made that state match neither
+    branch, and the hands stayed down for the rest of the run.
     """
     import inspect
     import md_wla_continuous_control as live
     source = inspect.getsource(live.run)
     block = source.split("getattr(args, 'auto_hand_sequence'", 1)[1].split(
         'if pump.future is None', 1)[0]
-    assert "hands.mode in (None, 'arm') and reported == 'disarm'" in block
+    assert "if reported == 'disarm':" in block
+    assert "hands.mode in (None, 'arm')" not in block, \
+        'the arm step must not be gated on this process own mode'
     assert 'hands.can_enable(now)' in block
     assert 'AUTO_HAND_RETRY_NS' in block
     # The raising call must sit behind the guard.

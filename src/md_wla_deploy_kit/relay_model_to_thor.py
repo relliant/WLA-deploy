@@ -5,7 +5,10 @@ The model layer (L4 in docs/md_wla_deployment_chain.md) used to be delivered by
 hand. This tool runs the whole chain from the workstation:
 
     NAS checkpoint --> h100 export --> OSS (internal upload) --> Thor pull
-    --> releases/<release>/ --> systemd switch + restart --> status + smoke
+    --> releases/<release>/ --> verify --> receipt with the start command
+
+The model service itself is a foreground process the operator starts by hand; see
+``service_commands``. This tool only delivers and verifies the release.
 
 Every stage is a separate program on the host that must do the work:
 
@@ -16,10 +19,10 @@ Every stage is a separate program on the host that must do the work:
 
 Training source first: the exporting host only has the checkout the operator
 keeps there, so this tool replaces its ``src/`` and ``configs/`` trees with the
-local ones (one tar stream over ssh; the host has no rsync) and then compares
-SHA-256 manifests on both sides before going on. ``--no-sync-source`` skips
-that. ``--adapter-source`` defaults to the local git HEAD of that repository,
-which is the code that actually produced the bundle.
+local ones (one tar stream over ssh) and then compares SHA-256 manifests on both
+sides before going on. ``--no-sync-source`` skips that. ``--adapter-source``
+defaults to the local git HEAD of that repository, which is the code that
+actually produced the bundle.
 
 Example (paths are always explicit)::
 
@@ -51,7 +54,6 @@ import time
 REPO = Path(__file__).resolve().parents[2]
 PULLER = Path(__file__).with_name('relay_thor_puller.py')
 UPLOADER = Path(__file__).with_name('relay_h100_uploader.py')
-UNIT_TEMPLATE = REPO / 'deploy' / 'md_wla-thor.service'
 # The export step reuses the reviewed wrapper instead of calling md_wla's CLI
 # directly: it owns the dirty-source approval and prints the bundle report.
 EXPORT_TOOL = Path(__file__).with_name('export_thor_revo2_bundle.py')
@@ -69,7 +71,6 @@ DEFAULT_OSS_PREFIX = 'models/thor_relay'
 DEFAULT_INTERNAL_ENDPOINT = 'https://oss-cn-shanghai-internal.aliyuncs.com'
 DEFAULT_PUBLIC_ENDPOINT = 'https://oss-cn-shanghai.aliyuncs.com'
 
-SERVICE_UNIT = 'md_wla-thor.service'
 THOR_PYTHON = '.venv-md_wla-thor/bin/python'
 SHARED_BACKBONE = 'releases/md_wla-revo2-job65887-step2200/backbone'
 RECORDED_REQUEST = 'assets/inputs/recorded-request.json'
@@ -87,10 +88,6 @@ TRANSIENT_SSH_STATUS = 255
 
 BOOTSTRAP = 'import base64,sys;exec(base64.b64decode(sys.argv[1]).decode())'
 
-UNIT_BUNDLE_PATTERN = re.compile(r'--bundle\s+(\S+)')
-UNIT_MODEL_PATH_PATTERN = re.compile(r'--model-path\s+(\S+)')
-UNIT_EPISODES_PATTERN = re.compile(r'MD_WLA_ALLOW_MISSING_REVO2_EPISODES=(\S+)')
-UNIT_DIRTY_SOURCE_PATTERN = re.compile(r'MD_WLA_ALLOW_DIRTY_REVO2_SOURCE=(\S+)')
 RELEASE_NAME_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,80}')
 
 
@@ -131,82 +128,43 @@ def derive_release_name(checkpoint, override=None):
     return validate_release_name(candidate)
 
 
-def unit_paths(text):
-    bundles = UNIT_BUNDLE_PATTERN.findall(text)
-    model_paths = UNIT_MODEL_PATH_PATTERN.findall(text)
-    if len(bundles) != 1 or len(model_paths) != 1:
-        raise RelayError('unit',
-                         'unit template must mention --bundle and --model-path exactly once each')
-    episodes = UNIT_EPISODES_PATTERN.findall(text)
-    dirty = UNIT_DIRTY_SOURCE_PATTERN.findall(text)
-    return {'bundle': bundles[0], 'model_path': model_paths[0],
-            'episodes': episodes[0] if len(episodes) == 1 else None,
-            'dirty_source': dirty[0] if len(dirty) == 1 else None}
+def service_commands(args, release, waiver=None):
+    """The exact shell lines that serve this release as a foreground process.
 
-
-def render_environment_line(text, pattern, name, value):
-    """Set one optional approval line; leave the template's value when none is given.
-
-    Approvals are identity-scoped: a value that names another checkpoint is inert
-    for this one, so keeping the template's line is safer than deleting it (it also
-    keeps the explanatory comment above it meaningful).
+    The model service is started by hand in its own terminal, not by systemd: the
+    log stays visible, Ctrl+C stops it, and nothing comes back on its own after a
+    reboot. The two identity-scoped approvals travel as environment prefixes in
+    that command, so a waiver cannot silently outlive the model that needed it.
     """
-    if not pattern.search(text):
-        if value is None:
-            return text
-        raise RelayError('unit', 'unit template has no %s line to update' % name)
-    if value is None:
-        return text
-    return pattern.sub(lambda match: name + '=' + value, text, count=1)
-
-
-def render_unit(template, bundle, model_path, allow_missing_episodes=None,
-                allow_dirty_source=None):
-    """Rewrite the model paths and the two per-model approvals of the template."""
-    unit_paths(template)  # rejects a template without exactly one of each flag
-    text = UNIT_BUNDLE_PATTERN.sub(lambda match: '--bundle ' + bundle, template, count=1)
-    text = UNIT_MODEL_PATH_PATTERN.sub(lambda match: '--model-path ' + model_path, text, count=1)
-    text = render_environment_line(text, UNIT_EPISODES_PATTERN,
-                                   'MD_WLA_ALLOW_MISSING_REVO2_EPISODES',
-                                   allow_missing_episodes)
-    text = render_environment_line(text, UNIT_DIRTY_SOURCE_PATTERN,
-                                   'MD_WLA_ALLOW_DIRTY_REVO2_SOURCE',
-                                   allow_dirty_source)
-    return text
-
-
-UNIT_SELECTION_MARKERS = ('--bundle ', '--model-path ',
-                          'MD_WLA_ALLOW_MISSING_REVO2_EPISODES=',
-                          'MD_WLA_ALLOW_DIRTY_REVO2_SOURCE=')
-
-
-def unit_signature(text):
-    """The directives a unit carries apart from its model selection.
-
-    Comments and blank lines are ignored: the template documents each approval,
-    and a deployed unit that predates those comments is not an operator edit.
-    """
-    signature = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith('#'):
-            continue
-        if any(marker in stripped for marker in UNIT_SELECTION_MARKERS):
-            continue
-        signature.append(stripped)
-    return signature
-
-
-def unit_drift(installed, template):
-    """Return why the host unit is not this template, or None when only the model differs."""
-    try:
-        unit_paths(installed)
-    except RelayError as error:
-        return str(error)
-    if unit_signature(installed) == unit_signature(template):
-        return None
-    return ('installed unit differs from deploy/md_wla-thor.service beyond the model selection; '
-            'diff it before replacing (--replace-unit overrides)')
+    root = args.thor_root.rstrip('/')
+    bundle = posixpath.join(root, 'releases', release, 'bundle')
+    model_path = args.model_path or posixpath.join(root, SHARED_BACKBONE)
+    python = posixpath.join(root, THOR_PYTHON)
+    environment = []
+    if waiver:
+        environment.append('MD_WLA_ALLOW_MISSING_REVO2_EPISODES=' + waiver)
+    if args.allow_dirty_training_source:
+        environment.append('MD_WLA_ALLOW_DIRTY_REVO2_SOURCE='
+                           + args.allow_dirty_training_source)
+    start = ' '.join([
+        'cd', shlex.quote(root), '&&',
+        ' '.join(environment + [
+            shlex.quote(python), '-B', 'tools/launch_thor_model_service.py',
+            '--root', shlex.quote(root),
+            '--bundle', shlex.quote(bundle),
+            '--model-path', shlex.quote(model_path),
+            '--python', shlex.quote(python)])])
+    stop = ' '.join([
+        'cd', shlex.quote(root), '&&',
+        ' '.join([shlex.quote(python), '-B', 'tools/md_wla_thor_ops.py', 'stop',
+                  '--root', shlex.quote(root),
+                  '--bundle', shlex.quote(bundle),
+                  '--output', shlex.quote(posixpath.join(root, 'experiments',
+                                                         'operations'))])])
+    return {'start': start, 'stop': stop, 'bundle': bundle, 'model_path': model_path,
+            'foreground': True,
+            'note': 'foreground process in its own terminal; Ctrl+C stops it; '
+                    'the model service is not started on boot'}
 
 
 def estimate_bundle_bytes(checkpoint_bytes):
@@ -247,10 +205,10 @@ def approval_environment(args):
     """Environment the Thor-side readers need for a dirty-source checkpoint.
 
     ``tools/wla_model_selection.py`` refuses ``revisions.source_dirty`` unless the
-    process carries the per-checkpoint asset identity. The unit carries it for the
-    service itself; the operators this tool shells out to (selection probe and
-    ``md_wla_thor_ops.py``) are separate processes and must be given the same value
-    or they refuse the very bundle the service is serving.
+    process carries the per-checkpoint asset identity. The start command carries it
+    for the service itself; the operators this tool shells out to (selection probe
+    and ``md_wla_thor_ops.py``) are separate processes and must be given the same
+    value or they refuse the very bundle the service is serving.
     """
     if not args.allow_dirty_training_source:
         return ''
@@ -669,28 +627,6 @@ def thor_write(args, path, payload, mode=0o644):
     return remote_write(args, args.thor_host, '/usr/bin/python3', path, payload, mode)
 
 
-def thor_read(args, path):
-    completed = ssh_run(args.thor_host, 'cat ' + shlex.quote(path), timeout=60)
-    if completed.returncode != 0:
-        raise RelayError('unit', 'cannot read %s on %s' % (path, args.thor_host))
-    return completed.stdout.decode('utf-8', 'replace')
-
-
-def thor_home(args):
-    """Ask Thor for the login home so the user unit path is never guessed."""
-    if not hasattr(args, '_thor_home'):
-        completed = ssh_run(args.thor_host, 'printf %s "$HOME"', timeout=60)
-        home = completed.stdout.decode('utf-8', 'replace').strip()
-        if completed.returncode != 0 or not home.startswith('/'):
-            raise RelayError('unit', 'cannot resolve $HOME on ' + args.thor_host)
-        args._thor_home = home
-    return args._thor_home
-
-
-def thor_unit_path(args):
-    return posixpath.join(thor_home(args), '.config', 'systemd', 'user', SERVICE_UNIT)
-
-
 def thor_operations(args, command, bundle, extra=()):
     output = posixpath.join(args.thor_root, 'experiments', 'operations')
     arguments = [posixpath.join(args.thor_root, THOR_PYTHON), '-B',
@@ -865,150 +801,77 @@ def probe_selection(args, release):
                       environment=approval_environment(args))
 
 
-# ------------------------------------------------------------------- activation
+# ---------------------------------------------------------- service (manual run)
 
-def wait_for_service(args, bundle, deadline_seconds):
-    started = time.time()
-    last_report = None
-    while time.time() - started < deadline_seconds:
-        try:
-            report, _code = thor_operations(args, 'status', bundle)
-            last_report = report
-            if report.get('passed') and report.get('model_loaded') and report.get('interface_ready'):
-                return report
-        except RelayError as error:
-            last_report = {'error': str(error)}
-        time.sleep(5)
-    raise RelayError('activate', 'model service did not become ready within %ds'
-                     % deadline_seconds, details=last_report)
+def run_smoke(args, release):
+    """Prove a service that the operator already started can answer this release.
 
-
-def activate(args, release, bundle_report, selection_report):
-    template = UNIT_TEMPLATE.read_text(encoding='utf-8')
-    unit_path = thor_unit_path(args)
-    installed = thor_read(args, unit_path)
-    drift = unit_drift(installed, template)
-    if drift and not args.replace_unit:
-        raise RelayError('activate', drift)
-
-    previous = unit_paths(installed)
+    The tool never starts the process, so this only runs when asked and reports a
+    clear message instead of pretending the model is up.
+    """
     bundle_dir = posixpath.join(args.thor_root, 'releases', release, 'bundle')
-    model_path = args.model_path or posixpath.join(args.thor_root, SHARED_BACKBONE)
-
-    normalization_view = {'statistics_hash': bundle_report['statistics_hash']}
-    if bundle_report['has_episode_ids']:
-        normalization_view['train_source_episode_ids'] = True
-    waiver = episode_waiver(normalization_view)
-    if waiver and waiver != args.allow_missing_episodes:
-        raise RelayError(
-            'activate',
-            'bundle has no train_source_episode_ids; re-run with '
-            '--allow-missing-episodes ' + str(waiver),
-            details={'statistics_hash': waiver})
-
-    # The service loads the bundle itself, so the unit must carry the dirty-source
-    # approval too; without it the loader refuses and the unit would restart-loop.
-    rendered = render_unit(template, bundle_dir, model_path, waiver,
-                           args.allow_dirty_training_source)
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
-    evidence = posixpath.join(args.thor_root, 'experiments', 'relay-' + stamp)
-    ssh_run(args.thor_host, 'mkdir -p ' + shlex.quote(evidence), timeout=60)
-    thor_write(args, posixpath.join(evidence, SERVICE_UNIT + '.prev'), installed.encode('utf-8'))
-    thor_write(args, unit_path, rendered.encode('utf-8'))
-    announce('installed %s with --bundle %s' % (SERVICE_UNIT, bundle_dir))
-
-    reload_line = 'systemctl --user daemon-reload && systemctl --user restart %s' % SERVICE_UNIT
-    completed = ssh_run(args.thor_host, reload_line, timeout=180)
-    if completed.returncode != 0:
-        raise RelayError('activate', 'systemctl restart failed with exit %d'
-                         % completed.returncode)
-
+    request_path = posixpath.join(args.thor_root, RECORDED_REQUEST)
     ssh_run(args.thor_host,
             'mkdir -p ' + shlex.quote(posixpath.join(args.thor_root, 'experiments', 'operations')),
             timeout=60)
-    status_report = wait_for_service(args, bundle_dir, args.activate_timeout)
-    announce('service ready: bundle_id=%s' % status_report['selection'].get('bundle_id'))
+    last = None
+    # The first inference is cold, so the recorded anchor can expire before the
+    # response returns. That is a warm-up artefact, so retry once before failing.
+    for attempt in (1, 2):
+        try:
+            last, _code = thor_operations(args, 'recorded-smoke', bundle_dir,
+                                          extra=('--request', request_path))
+        except RelayError as error:
+            raise RelayError('smoke',
+                             'model service is not running or unreachable on %s; start it with '
+                             'the printed command first (%s)' % (args.thor_host, error))
+        if last.get('passed'):
+            return last
+        announce('recorded smoke attempt %d did not pass: %s' % (attempt, last.get('error')))
+        if attempt == 1:
+            time.sleep(5)
+    raise RelayError('smoke', 'recorded smoke failed after a warm retry: %s'
+                     % last.get('error', 'unknown'), details=last)
 
-    smoke_report = None
-    if not args.no_smoke:
-        request_path = posixpath.join(args.thor_root, RECORDED_REQUEST)
-        # The first inference after a restart is cold, so the plan built for the
-        # recorded anchor can expire before the response comes back. That is a
-        # warm-up artefact, not a model fault, so try once more before failing.
-        for attempt in (1, 2):
-            smoke_report, _code = thor_operations(args, 'recorded-smoke', bundle_dir,
-                                                  extra=('--request', request_path))
-            if smoke_report.get('passed'):
-                break
-            announce('recorded smoke attempt %d did not pass: %s'
-                     % (attempt, smoke_report.get('error')))
-            if attempt == 1:
-                time.sleep(5)
 
+def build_receipt(args, release, bundle_report, selection_report, smoke_report):
+    waiver_view = {'statistics_hash': bundle_report['statistics_hash']}
+    if bundle_report['has_episode_ids']:
+        waiver_view['train_source_episode_ids'] = True
+    waiver = episode_waiver(waiver_view)
+    commands = service_commands(args, release, waiver)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+    evidence = posixpath.join(args.thor_root, 'experiments', 'relay-' + stamp)
+    ssh_run(args.thor_host, 'mkdir -p ' + shlex.quote(evidence), timeout=60)
     receipt = {
         'schema': RECEIPT_SCHEMA,
         'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'release': release,
-        'bundle': bundle_dir,
-        'model_path': model_path,
-        'previous': previous,
+        'bundle': commands['bundle'],
+        'model_path': commands['model_path'],
         'bundle_schema': bundle_report['schema'],
-        'bundle_id': status_report['selection'].get('bundle_id'),
+        'bundle_id': selection_report['selection'].get('bundle_id'),
         'checkpoint': args.checkpoint,
         'oss': {'bucket': args.bucket, 'prefix': args.prefix,
                 'endpoint_public': args.endpoint_public,
                 'endpoint_internal': args.endpoint_internal},
-        'bundle_id_observed': selection_report['selection'].get('bundle_id'),
         'adapter_source': bundle_report.get('adapter_source'),
         'episode_waiver': waiver,
-        'status': {key: status_report.get(key) for key in
-                   ('passed', 'model_loaded', 'interface_ready', 'run_id',
-                    'recorded_inference_checked', 'robot_commands_sent')},
+        'service': commands,
+        'sender_bundle_environment': {
+            'MD_WLA_BUNDLE': posixpath.join('releases', release, 'bundle'),
+            'note': 'the sender must name the release this service was started with'},
         'recorded_smoke': None if smoke_report is None else
                           {key: smoke_report.get(key) for key in
                            ('passed', 'error', 'report_path', 'run_id')},
         'evidence': evidence,
-        'sender_bundle_environment': {
-            'MD_WLA_BUNDLE': posixpath.join('releases', release, 'bundle'),
-            'note': 'point the sender at the same release; the service now serves it'},
-        'rollback': {'command': 'systemctl --user restart %s after restoring %s'
-                                % (SERVICE_UNIT, SERVICE_UNIT + '.prev'),
-                     'bundle': previous['bundle'], 'model_path': previous['model_path']},
     }
     thor_write(args, posixpath.join(evidence, 'deployment.json'),
                (json.dumps(receipt, indent=2, sort_keys=True) + '\n').encode('utf-8'))
-    # The unit is already switched, so the receipt (and its rollback paths) must
-    # exist even when the smoke never passes.
-    if smoke_report is not None and not smoke_report.get('passed'):
-        raise RelayError('smoke', 'recorded smoke failed after a warm retry: %s'
-                         % smoke_report.get('error', 'unknown'), details=receipt)
+    announce('start the model process on %s with:\n  %s'
+             % (args.thor_host, commands['start']))
+    announce('stop it with:\n  %s' % commands['stop'])
     return receipt
-
-
-def rollback(args):
-    if not args.bundle or not args.model_path:
-        raise RelayError('rollback', '--rollback requires --bundle and --model-path')
-    template = UNIT_TEMPLATE.read_text(encoding='utf-8')
-    unit_path = thor_unit_path(args)
-    installed = thor_read(args, unit_path)
-    rendered = render_unit(template, args.bundle, args.model_path,
-                           episode_waiver_for_unit(installed))
-    thor_write(args, unit_path, rendered.encode('utf-8'))
-    ssh_run(args.thor_host, 'systemctl --user daemon-reload', timeout=120)
-    ssh_run(args.thor_host, 'systemctl --user restart %s' % SERVICE_UNIT, timeout=180)
-    ssh_run(args.thor_host,
-            'mkdir -p ' + shlex.quote(posixpath.join(args.thor_root, 'experiments', 'operations')),
-            timeout=60)
-    status_report = wait_for_service(args, args.bundle, args.activate_timeout)
-    return {'ok': True, 'rolled_back_to': {'bundle': args.bundle, 'model_path': args.model_path},
-            'bundle_id': status_report['selection'].get('bundle_id')}
-
-
-def episode_waiver_for_unit(installed):
-    try:
-        return unit_paths(installed)['episodes']
-    except RelayError:
-        return None
 
 
 def remove_work_dir(args, work_dir):
@@ -1025,8 +888,10 @@ def deploy(args):
     bundle_dir = posixpath.join(work_dir, 'bundle')
     announce('release %s' % release)
 
-    if args.activate_only:
-        return activate_existing_release(args, release)
+    if args.stage_only:
+        announce('--stage-only is always in effect: this tool never touches the service')
+    if args.verify_only:
+        return verify_existing_release(args, release)
     if args.repair_release:
         return repair_release(args, release)
 
@@ -1078,11 +943,11 @@ def deploy(args):
              % (selection_report['selection']['schema'],
                 selection_report['selection']['bundle_id']))
 
-    receipt = None
-    if args.stage_only:
-        announce('stage-only: service left untouched')
-    else:
-        receipt = activate(args, release, bundle_report, selection_report)
+    # The model process is the operator's: this tool prepares the release and hands
+    # over the exact command. It never starts, stops or reconfigures the service.
+    smoke_report = run_smoke(args, release) if args.smoke else None
+    receipt = build_receipt(args, release, bundle_report, selection_report, smoke_report)
+    announce('service is not started by this tool; use the printed start command')
 
     cleanup = None
     if not args.keep_work:
@@ -1102,18 +967,19 @@ def deploy(args):
         'pull': {key: pull_report.get(key) for key in
                  ('files', 'bytes', 'seconds', 'target', 'release')},
         'selection': selection_report['selection'],
-        'activated': receipt is not None,
+        'service': receipt['service'],
         'receipt': receipt,
         'work_directory_removed': cleanup is not None,
     }
 
 
-def activate_existing_release(args, release):
-    """Verify a release already on Thor and switch the service to it.
+def verify_existing_release(args, release):
+    """Re-check a release already on Thor and print how to serve it.
 
-    A release directory is immutable, so a run that failed during activation
-    cannot be repeated by pulling again. This path reads the bundle that is
-    already installed, re-checks it, and only touches the unit and the service.
+    A release directory is immutable, so a run that failed after the pull cannot be
+    repeated by pulling again. This path only reads the installed bundle and the
+    selection module; it contacts Thor alone, so it still works when the exporting
+    host is unreachable.
     """
     thor_bundle = posixpath.join(args.thor_root, 'releases', release, 'bundle')
     bundle_report = run_driver('thor-bundle', args.thor_host, '/usr/bin/python3',
@@ -1122,25 +988,20 @@ def activate_existing_release(args, release):
              % (bundle_report['schema'], bundle_report['files'], bundle_report['bytes']))
     require_servable_bundle(bundle_report, thor_bundle)
     selection_report = probe_selection(args, release)
-    receipt = None
-    if args.stage_only:
-        # Verification without a restart: only Thor is contacted on this path,
-        # so it still works when the exporting host is unreachable.
-        announce('stage-only: service left untouched')
-    else:
-        receipt = activate(args, release, bundle_report, selection_report)
-    return {'ok': True, 'release': release, 'activate_only': True,
+    smoke_report = run_smoke(args, release) if args.smoke else None
+    receipt = build_receipt(args, release, bundle_report, selection_report, smoke_report)
+    return {'ok': True, 'release': release, 'verify_only': True,
             'bundle': bundle_report, 'selection': selection_report['selection'],
-            'activated': receipt is not None, 'receipt': receipt}
+            'service': receipt['service'], 'receipt': receipt}
 
 
 def repair_release(args, release):
     """Finish an existing Thor release by fetching only missing or corrupt files.
 
     A release directory is immutable, but a relay run can die between the pull and
-    the activation, and an earlier uploader version could leave the bundle without
-    its own ``bundle.json``. Re-pulling 22 GB to fix a few kilobytes is wasteful,
-    so this path first makes OSS complete (the uploader skips objects that already
+    the receipt, and an earlier uploader version could leave the bundle without its
+    own ``bundle.json``. Re-pulling 22 GB to fix a few kilobytes is wasteful, so
+    this path first makes OSS complete (the uploader skips objects that already
     match), then verifies every file against that manifest and transfers only the
     ones that are absent or fail their checksum.
     """
@@ -1175,16 +1036,13 @@ def repair_release(args, release):
                                                                release, 'bundle')})
     require_servable_bundle(thor_report, source_bundle)
     selection_report = probe_selection(args, release)
-    receipt = None
-    if args.stage_only:
-        announce('stage-only: service left untouched')
-    else:
-        receipt = activate(args, release, thor_report, selection_report)
+    smoke_report = run_smoke(args, release) if args.smoke else None
+    receipt = build_receipt(args, release, thor_report, selection_report, smoke_report)
     return {'ok': True, 'release': release, 'repaired': True,
             'repair': {'verified': report['verified'], 'fetched': report['fetched'],
                        'files': report['files'], 'seconds': report['seconds']},
             'bundle': thor_report, 'selection': selection_report['selection'],
-            'activated': receipt is not None, 'receipt': receipt}
+            'service': receipt['service'], 'receipt': receipt}
 
 
 # ----------------------------------------------------------------------- cli
@@ -1203,7 +1061,7 @@ def parse_arguments(argv=None):
     parser.add_argument('--training-source', default=DEFAULT_TRAINING_SOURCE,
                         help='training checkout on the exporting host (exported from here)')
     parser.add_argument('--no-sync-source', dest='sync_source', action='store_false',
-                        help='skip the rsync of src/ and configs/ to the exporting host')
+                        help='skip replacing src/ and configs/ on the exporting host')
     parser.add_argument('--export-python', default=DEFAULT_EXPORT_PYTHON,
                         help='interpreter on the exporting host that has torch and oss2')
     parser.add_argument('--work-root', default=DEFAULT_WORK_ROOT,
@@ -1223,26 +1081,24 @@ def parse_arguments(argv=None):
     parser.add_argument('--endpoint-internal', default=DEFAULT_INTERNAL_ENDPOINT)
     parser.add_argument('--endpoint-public', default=DEFAULT_PUBLIC_ENDPOINT)
     parser.add_argument('--stage-only', action='store_true',
-                        help='pull and verify the release but leave systemd untouched')
-    parser.add_argument('--activate-only', action='store_true',
-                        help='reuse a release already on Thor: verify it and switch the '
-                             'service, without exporting, uploading or pulling again')
+                        help='accepted for compatibility; preparing a release never touches '
+                             'the model service any more')
+    parser.add_argument('--verify-only', '--activate-only', dest='verify_only',
+                        action='store_true',
+                        help='reuse a release already on Thor: re-check it and print the start '
+                             'command, without exporting, uploading or pulling again')
     parser.add_argument('--repair-release', action='store_true',
                         help='complete an existing Thor release: verify every file against OSS '
-                             'and fetch only the missing or corrupted ones, then activate')
-    parser.add_argument('--no-smoke', action='store_true',
-                        help='skip the recorded-input smoke after activation')
-    parser.add_argument('--replace-unit', action='store_true',
-                        help='replace a host unit that drifted from deploy/md_wla-thor.service')
+                             'and fetch only the missing or corrupted ones')
+    parser.add_argument('--smoke', action='store_true',
+                        help='also run recorded-smoke against the service the operator has '
+                             'already started')
     parser.add_argument('--allow-missing-episodes',
-                        help='statistics hash that waives missing train_source_episode_ids')
-    parser.add_argument('--activate-timeout', type=float, default=300.0)
+                        help='statistics hash that waives missing train_source_episode_ids; '
+                             'printed as an environment prefix in the start command')
     parser.add_argument('--operation-timeout', type=float, default=180.0)
     parser.add_argument('--transfer-timeout', type=float, default=7200.0)
-    parser.add_argument('--rollback', action='store_true',
-                        help='restore --bundle/--model-path and restart the service')
-    parser.add_argument('--bundle', help='rollback target bundle')
-    parser.add_argument('--model-path', help='backbone directory to serve with the release')
+    parser.add_argument('--model-path', help='backbone directory printed in the start command')
     parser.add_argument('--dry-run', action='store_true',
                         help='print the resolved plan without touching any host')
     args = parser.parse_args(argv)
@@ -1251,22 +1107,49 @@ def parse_arguments(argv=None):
         parser.error('--thor-root must be absolute')
     if not os.path.isabs(args.work_root):
         parser.error('--work-root must be absolute')
-    if not args.rollback:
-        if not args.checkpoint:
-            parser.error('--checkpoint is required')
-        if not os.path.isabs(args.checkpoint):
-            parser.error('--checkpoint must be absolute')
-        if args.adapter_source and not re.fullmatch(r'[0-9a-f]{40}', args.adapter_source):
-            parser.error('--adapter-source must be a full 40-character revision')
-        if args.allow_missing_episodes and not re.fullmatch(
-                r'[0-9a-f]{64}', args.allow_missing_episodes):
-            parser.error('--allow-missing-episodes must be a full SHA-256 statistics hash')
-        if args.allow_dirty_training_source and not re.fullmatch(
-                r'[0-9a-f]{64}', args.allow_dirty_training_source):
-            parser.error('--allow-dirty-training-source must be a full SHA-256 asset identity')
+    if not args.checkpoint:
+        parser.error('--checkpoint is required')
+    if not os.path.isabs(args.checkpoint):
+        parser.error('--checkpoint must be absolute')
+    if args.adapter_source and not re.fullmatch(r'[0-9a-f]{40}', args.adapter_source):
+        parser.error('--adapter-source must be a full 40-character revision')
+    if args.allow_missing_episodes and not re.fullmatch(
+            r'[0-9a-f]{64}', args.allow_missing_episodes):
+        parser.error('--allow-missing-episodes must be a full SHA-256 statistics hash')
+    if args.allow_dirty_training_source and not re.fullmatch(
+            r'[0-9a-f]{64}', args.allow_dirty_training_source):
+        parser.error('--allow-dirty-training-source must be a full SHA-256 asset identity')
     if args.model_path is not None and not os.path.isabs(args.model_path):
         parser.error('--model-path must be absolute')
     return args
+
+
+SUCCESS_RULE = '*' * 30
+
+
+def success_summary(report):
+    """The one line an operator should be able to spot after a long run.
+
+    The JSON above it stays the machine-readable record; this banner only restates
+    the outcome, so a completed relay is never mistaken for a hang or a partial run.
+    """
+    lines = [SUCCESS_RULE + ' done ' + SUCCESS_RULE]
+    release = report.get('release')
+    if release:
+        lines.append('release    : ' + str(release))
+    selection = report.get('selection') or {}
+    if selection.get('bundle_id'):
+        lines.append('bundle_id  : ' + str(selection['bundle_id']))
+    service = report.get('service') or {}
+    if service.get('bundle'):
+        lines.append('next step  : start the model process with the command above')
+    receipt = report.get('receipt') or {}
+    if receipt.get('evidence'):
+        lines.append('evidence   : ' + str(receipt['evidence']))
+    if report.get('work_directory_removed'):
+        lines.append('h100 scratch removed')
+    lines.append('*' * len(lines[0]))
+    return '\n'.join(lines)
 
 
 def main(argv=None):
@@ -1284,14 +1167,18 @@ def main(argv=None):
                               'adapter_source': args.adapter_source or source['commit'],
                               'source_dirty': source['dirty'],
                               'sync_source': args.sync_source,
-                              'activate': not args.stage_only}, indent=2))
+                              'verify_only': args.verify_only,
+                              'smoke': args.smoke,
+                              'service': 'started by the operator, never by this tool'},
+                             indent=2))
             return 0
-        report = rollback(args) if args.rollback else deploy(args)
+        report = deploy(args)
     except RelayError as error:
         print(json.dumps({'ok': False, 'stage': error.stage, 'error': str(error),
                           'details': error.details}, indent=2, sort_keys=True))
         return 2
     print(json.dumps(report, indent=2, sort_keys=True, default=str))
+    print(success_summary(report))
     return 0
 
 

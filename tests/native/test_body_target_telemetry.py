@@ -54,6 +54,8 @@ def test_generated_native_v4_targets_are_measured_decoded_and_dds_distinct(tmp_p
     source = tmp_path / 'body-targets.cpp'
     source.write_text(r'''
 #include "body_target_telemetry.hpp"
+#include "motor_gain_scaling.hpp"
+#include "arm_pause.hpp"
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -117,6 +119,11 @@ template<class Value> struct Buffer {
   Snapshot GetDataWithTime() const { return {data, timestamp}; }
   void SetData(const Value& value) { data = std::make_shared<const Value>(value); }
 };
+// File-scope gain factors, mirroring the generated controller. Empty means the
+// built-in gains, which is what every assertion above this point expects.
+static md_wla::MotorGainScales native_v4_kp_scale{};
+static md_wla::MotorGainScales native_v4_kd_scale{};
+
 struct Output { virtual ~Output() = default; };
 struct ZMQOutputHandler : Output {
   bool fail = false;
@@ -185,6 +192,8 @@ struct Controller {
   std::array<double, 29> g1_action_scale{}, default_angles{}, last_action{}, kps{}, kds{};
   Blend pose_resume_handover_{0.5f};
   std::optional<Blend> native_v4_blend_ = Blend{1.25f};
+  md_wla::ArmPause native_v4_arm_pause_;
+  bool NativeV4OperatorPaused() const { return native_v4_arm_pause_.Active(); }
   double control_dt_ = 0.02;
   void MapPolicy(md_wla::BodyTargetSource native_v4_inference_source) {
     is_using_encoder_ = native_v4_inference_source == md_wla::BodyTargetSource::kLocalReference;
@@ -255,6 +264,29 @@ int main() {
     assert(controller.publisher.last.motors[joint].q() == original->q_target[joint]);
     assert(controller.publisher.last.motors[joint].proportional == controller.kps[joint]);
   }
+
+  // Per-joint hardware gains scale the published command only. A separate
+  // controller keeps the bookkeeping asserted below untouched.
+  {
+    Controller scaled;
+    MotorCommand command;
+    command.kp[4] = 40.0F;
+    command.kd[10] = 2.0F;
+    command.kp[5] = 12.0F;
+    scaled.motor_command_buffer_.SetData(command);
+    scaled.publisher.accepted = true;
+    native_v4_kp_scale[4] = 1.5F;
+    native_v4_kd_scale[10] = 1.5F;
+    scaled.WriteLowCommandOnce(false);
+    assert(scaled.publisher.last.motors[4].proportional == 60.0F);
+    assert(scaled.publisher.last.motors[10].derivative == 3.0F);
+    assert(scaled.publisher.last.motors[5].proportional == 12.0F);
+    // The buffered command keeps the model's own gains; only the write scales.
+    assert(scaled.motor_command_buffer_.data->kp[4] == 40.0F);
+    native_v4_kp_scale = md_wla::MotorGainScales{};
+    native_v4_kd_scale = md_wla::MotorGainScales{};
+  }
+
   const auto retained = packet;
   controller.clock_ns = 500;
   controller.publisher.accepted = false;

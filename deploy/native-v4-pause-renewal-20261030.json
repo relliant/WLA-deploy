@@ -1,0 +1,109 @@
+{
+  "schema": "md_wla.pause_renewal_install.v1",
+  "installed_at": "2026-10-30T13:21:13.310647+00:00",
+  "binary": "/home/unitree/lsy/md_wla_deploy/assets/native-controller/g1_deploy_onnx_ref",
+  "binary_sha256": "12a5f410fe4daafe3f41612d5a558790f0146de10906185aa9dd26ecd5b87d78",
+  "binary_bytes": 5794976,
+  "previous_sha256": "5bd4b58fbf400a88604da98dcdcaa1c09154f2b6dce76337e9208dad83684795",
+  "rollback": "/home/unitree/lsy/md_wla_deploy/assets/native-controller-rollback-20261030-pause-r1",
+  "build": "/tmp/md_wla-native-20261030-pause-renewal-r1",
+  "build_info": {
+    "schema": "md_wla.native_build_info.v1",
+    "controller_profile": "native_v4",
+    "sonic_contract": "sonic_v1.1",
+    "encoder_input_dimensions": 1751,
+    "decoder_input_dimensions": 994,
+    "wire_schema": "sonic.zmq.packed.v4",
+    "topic": "wla_pose",
+    "body_token_dimensions": 64,
+    "body_targets_telemetry": true,
+    "body_targets_schema": "md_wla.body_targets.v1",
+    "motor_gain_scaling": "per_joint_factor",
+    "motor_gain_scale_max": 4,
+    "planner_required": false,
+    "encoder_required": true,
+    "hand_backend_required": "none",
+    "hand_actuation_opt_in": true,
+    "token_max_age_ms": 500,
+    "local_standing_fallback": "direct_encoder_decoder",
+    "source_blend_seconds": 3,
+    "pause_key": "p",
+    "resume_key": "[",
+    "pause_arms": "measured_position_hold",
+    "remote_stop_supported": false,
+    "session_identity_supported": false,
+    "clock_mapping_supported": false,
+    "total_duration_limit_seconds": 0,
+    "controller_constructed": false,
+    "hardware_io": false,
+    "physical_control_ready": false
+  },
+  "contract": "{\"schema\":\"md_wla.sonic_contract.v1\",\"passed\":true,\"sonic_contract\":\"sonic_v1.1\",\"encoder_input_dimensions\":1751,\"decoder_input_dimensions\":994,\"token_dimensions\":64,\"controller_constructed\":false,\"hardware_io\":false}",
+  "engines": "LOCAL_POLICY_ENGINE_CHECK_PASSED decoder_input=994 encoder_input=1751 token_dimensions=64 sonic_contract=sonic_v1.1 controller_constructed=0 robot_commands_sent=0",
+  "controller_started": false,
+  "robot_commands_sent": 0,
+  "physical_verified": false,
+  "tools": {
+    "md_wla_controller.py": "a2075e17b6248edb6310c99ea3721a4c28418469c33e1ae7a199093d6ce417fd",
+    "md_wla_robot_session.py": "c88e9425ffa26e02e5bd4c5c37974b857479a7f0a3984ac2e662faae696763d7"
+  },
+  "local_validation": {
+    "regression_suite": {
+      "passed": 173,
+      "log": "/tmp/md_wla-pause-integration-tests.log"
+    },
+    "final_pause_and_hand_lifecycle_suite": {
+      "passed": 40,
+      "log": "/tmp/md_wla-pause-final-tests.log"
+    },
+    "robot_entry_dry_run_passed": true,
+    "dry_run_log": "/tmp/md_wla-pause-deployment-20261030/robot-dry-run.log"
+  },
+  "thor": {
+    "root": "/home/nvidia/lsy/md_wla_depoly/g1_brainco",
+    "files": {
+      "md_wla_continuous_control.py": "3311a42e9baca4984a8706551ac216d8753c359bf3375f6035598aaef544fad2",
+      "md_wla_observations.py": "8ad6ac11a5ef23e63fb0576e0f1c8b0b4c5612ed3284d41dd0d1a9667d34b4f3",
+      "md_wla_live_control.py": "466f6159eb5fdca629a085beb21a9c16b3c9483e087cdc8ebdf1abec93a72dad",
+      "md_wla_stream_runtime.py": "faadd8faac06e606c5b307d57c2db47b2f88cc66234cbea6283bc69e84a4e937"
+    },
+    "sender_restart_required": true,
+    "services_restarted": false
+  },
+  "diagnosis": {
+    "body_stream": {
+      "capture": "/home/nvidia/lsy/md_wla_depoly/g1_brainco/experiments/md_wla-thor-fixed-20261030T125110.656815Z-249a3136/capture",
+      "epoch_1_last_tick_ns": 701880055808539,
+      "epoch_2_first_tick_ns": 701882755425811,
+      "gap_ms": 2699.617272,
+      "epoch_2_first_frame": 0,
+      "configured_token_timeout_ms": 1000,
+      "interpretation": "Clock renewal rebuilt source and inference stream, creating a gap longer than token freshness. Local fallback and resume blending can explain the reported transient softness. Actual torque loss and physical resolution are not established."
+    },
+    "hand_startup": {
+      "logs": [
+        "/home/unitree/lsy/md_wla_deploy/experiments/native-fixed-f3fc09ce39e54e62b221dadd29515a12/hand-agent.log",
+        "/home/unitree/lsy/md_wla_deploy/experiments/native-fixed-2b7965233b684b239aed359300be1416/hand-agent.log"
+      ],
+      "observed_error": "connect_or_identity_failed: read_holding_registers(address: 901, count: 1) failed after 2 attempts",
+      "physical_root_cause_confirmed": false,
+      "retry_attempts": 3,
+      "retry_delay_s": 3,
+      "other_faults_not_retried": true
+    },
+    "sender_restart": {
+      "observed_error": "BridgeError: dual-hand measured feedback identity changed",
+      "remedy": "Restart Thor sender after a full robot-session restart; use p to pause within one session."
+    }
+  },
+  "pause": {
+    "robot_key": "p/P",
+    "resume_key": "[",
+    "arms": "capture measured motor positions 15..28 once and hold",
+    "legs_and_waist": "local standing feedback policy remains active",
+    "fingers": "Thor mirrors operator_paused to hold and continues command heartbeat; live communication required",
+    "resume_requires_fresh_post_key_token": true,
+    "manual_hand_disarm_overrides_auto_sequence": true,
+    "physical_verified": false
+  }
+}

@@ -102,8 +102,12 @@ def nonnegative_seconds(value):
 
 def verify_assets():
     verified = {}
+    # The v1.0 payload also carries TensorRT engine caches. The vendor binary only
+    # reads the ONNX paths given in argv and writes a cache next to them when it can,
+    # so a cache is not a startup requirement; the v1.1 payload is installed without
+    # one and gains it on the first engine load.
     for path in (BINARY, DECODER / 'model_decoder.onnx',
-                 DECODER / 'policy_model_decoder.trt', DECODER / 'observation_config.yaml'):
+                 DECODER / 'observation_config.yaml'):
         if path.is_symlink() or not path.is_file():
             raise ValueError('missing or symlinked asset: ' + str(path))
         verified[str(path)] = True

@@ -10,9 +10,9 @@
 **2026-10-26 正式部署记录**：见
 [deploy/native-v4-deployment.json](../deploy/native-v4-deployment.json)。
 发布仍叫 `md_wla-g1-controller-native-v4`，二进制仍在 `assets/native-controller/`；
-新增身体目标只读遥测，不另建日常入口。Thor 模型用户服务统一为
-`md_wla-thor.service`，定义来自 `deploy/md_wla-thor.service`，开启 canonical 诊断。
-旧 `md-wla-brainco-approved-r2.service` 已停止禁用。
+新增身体目标只读遥测，不另建日常入口。**2026-10-30 起模型推理服务改为前台命令行进程**，
+不再由 systemd 管理：`md_wla-thor.service` 与旧 `md-wla-brainco-approved-r2.service`
+均已停止并禁用（单元文件保留），进程由操作者在专用终端前台起、Ctrl+C 停。
 本次通过构建、无设备引擎/argv 和录制输入推理检查，不代表新二进制已物理验收。
 
 ---
@@ -171,6 +171,17 @@ gitignore；克隆仓库得不到它。
 `wla_model_selection.load_selection()` 读取，入口用它决定契约（BrainCo vs Revo2）、
 观测宽度（43 vs 41）、请求/响应 schema。换模型必须 `stop` 再启动，没有热切换。
 
+投递手段是 **OSS 中转**，一条命令从训练 checkpoint 走到「落盘 + 校验 + 启动命令」，详见
+[切换 Thor 上的模型（使用方法）](model_relay_to_thor.md)：
+
+```
+NAS checkpoint --(h100 导出)--> OSS 内网上传 --(Thor 公网拉取)--> releases/<release>/
+   --(load_selection 校验)--> 回执里的 service.start（人工前台起进程）--> status + recorded-smoke
+```
+
+上传段必须在 VPC 内（NAS 本地读、内网端点），下载段必须在 Thor（它连不上 `-internal`）。
+每个文件按 `bundle.json` 的 sha256 校验，release 目录不可覆盖，空间不足直接拒绝。
+
 ### 6.2 控制器二进制（机器人）
 
 控制器**只能在 G1 上编译**（GCC9 / CUDA 11.4 / TensorRT 8.5），工作站编不出来。
@@ -198,7 +209,7 @@ install-native-v4.sh           原子替换 assets/native-controller/
 
 ## 7. L5：执行层
 
-两侧各一个入口，加一个常驻服务。三者都不启动对方。
+两侧各一个入口，Thor 再有一个前台模型服务进程。三者都不启动对方，模型进程由人起停。
 
 ### 7.1 机器人：一个前台会话
 
@@ -214,9 +225,11 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --thor-address <thor>
 资产路径由 `md_wla_controller.configure()` 注入，指向
 `assets/native-controller/g1_deploy_onnx_ref`。
 
-### 7.2 Thor：模型服务（常驻）与发送端（前台）
+### 7.2 Thor：模型服务（前台）与发送端（前台）
 
-模型服务入口（常驻单元迁移状态以部署回执为准，不根据模板名推断已安装）：
+模型服务是**前台进程**，由操作者在专用终端起、`Ctrl+C` 停；不上 systemd，开机不自启。
+`--bundle` / `--model-path` 与需要的 `MD_WLA_ALLOW_*` 许可由 `relay_model_to_thor.py`
+打印（回执里的 `service.start`）：
 
 ```bash
 python tools/launch_thor_model_service.py --root "$PWD" \
@@ -257,6 +270,10 @@ bash tools/md_wla_thor_live.sh '<任务指令>' 0 \
 没有新 token 时自动回到本地参考，**不停机、无总时长限制**。
 
 `--token-max-age-ms`（默认 500）是「一个 token 还能用多久」，不是会话寿命。
+
+本部署在机器人 `deploy/site.json` 里把它设为 **1000**：Thor 侧每 ~64 秒的时钟续期会重建观测源、
+行流出现 0.5–1 s 空窗，500 ms 的阈值会让身体在每次续期都掉回本地参考（现场表现为"做着做着
+软一下再继续"）。1000 ms 仍远小于接收端 1 s 的 `kRowHoldSlack` 与 3 s 的 `kTransport`。
 
 ---
 
@@ -340,6 +357,9 @@ bash tools/md_wla_thor_live.sh '<任务指令>' 0 \
 | 文件 | 作用 |
 | --- | --- |
 | `src/md_wla_deploy_kit/sync_deployment.py` | L1 代码投递与核对 |
+| `src/md_wla_deploy_kit/relay_model_to_thor.py` | L4 模型投递：checkpoint -> OSS -> Thor -> 校验 + 启动命令 |
+| `src/md_wla_deploy_kit/relay_h100_uploader.py` | L4 上传段（VPC 内主机，oss2，内网端点） |
+| `src/md_wla_deploy_kit/relay_thor_puller.py` | L4 下载段（Thor，纯标准库，公网端点） |
 | `src/md_wla_deploy_kit/prepare_native_v4.py` | 生成 protocol-v4 控制器源码候选 |
 | `src/md_wla_deploy_kit/build_md_wla_native_remote.py` | 在机器人上编译 |
 | `src/md_wla_deploy_kit/stage_md_wla_native_remote.py` | 编译产物无设备检查 |

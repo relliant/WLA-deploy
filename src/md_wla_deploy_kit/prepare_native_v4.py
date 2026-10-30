@@ -65,6 +65,26 @@ def specialize(texts):
     replace(ENDPOINT, _PATCH['stream_gate_before'], _PATCH['stream_gate_after'])
     # A per-packet log line at the token rate hides the operator's own keys.
     replace(ENDPOINT, _PATCH['packet_log_before'], _PATCH['packet_log_after'])
+    # The vendor's other packet traces bypass verbose via a true constexpr.
+    # Keep them available with --zmq-verbose, off during normal control.
+    replace(ENDPOINT,
+            "    /// Compile-time toggle for debug log output.\n"
+            "    static constexpr bool DEBUG_LOGGING = true;",
+            "    // Packet debug output is controlled by --zmq-verbose.")
+    replace(ENDPOINT, "if constexpr (DEBUG_LOGGING)", "if (verbose_)", count=28)
+    replace(ENDPOINT, '            std::string frame_info = "";',
+            '            if (verbose_) {\n            std::string frame_info = "";')
+    replace(ENDPOINT,
+            '                      << "D token (latent action), tokens[0]=" << token_data[0] << frame_info << std::endl;',
+            '                      << "D token (latent action), tokens[0]=" << token_data[0] << frame_info << std::endl;\n'
+            '            }')
+
+    # A token carries no reference-motion frames. Starting playback here makes
+    # the one-frame standing reference complete/reset heading on every packet.
+    # Token freshness and the explicit handover latch alone select the policy.
+    replace(ENDPOINT,
+            "                            operator_state.play = true; // this should be redundant because the robot never read reference motion",
+            "                            // Token receipt does not start reference-motion playback.")
 
     replace(ENDPOINT, "#include <limits>",
             "#include <limits>\n#include <atomic>\n#include <chrono>\n#include <cstdint>")
@@ -74,9 +94,15 @@ def specialize(texts):
             "                // Continuous profile: one-shot consent to consume Thor\n"
             "                // tokens. Before this key the encoder owns the policy.\n"
             "                case '[':\n"
-            "                  token_handover_latched_.store(true, std::memory_order_release);\n"
+            "                  ResumeTokenControl();\n"
             "                  std::cout << \"[v4 profile] '[' received: Thor tokens may drive the decoder\"\n"
             "                            << std::endl;\n"
+            "                  break;")
+    replace(ENDPOINT,
+            "                case 'p':\n                case 'P': motion_prev = true; break;",
+            "                case 'p':\n                case 'P':\n"
+            "                  PauseTokenControl();\n"
+            "                  std::cout << \"[v4 profile] PAUSED: hold arms; local standing stays active; [ resumes\" << std::endl;\n"
             "                  break;")
     replace(ENDPOINT,
             "                            external_token_state_.SetData(result.token_data);\n"
@@ -97,7 +123,20 @@ def specialize(texts):
     bool TokenHandoverLatched() const {
       return token_handover_latched_.load(std::memory_order_acquire);
     }
+    void PauseTokenControl() {
+      token_operator_paused_.store(true, std::memory_order_release);
+    }
+    void ResumeTokenControl() {
+      // The resume key cannot revive a token buffered before the key press.
+      token_accepted_ns_.store(0, std::memory_order_release);
+      token_handover_latched_.store(true, std::memory_order_release);
+      token_operator_paused_.store(false, std::memory_order_release);
+    }
+    bool TokenOperatorPaused() const {
+      return token_operator_paused_.load(std::memory_order_acquire);
+    }
     bool TokenIntakeAllowed() const {
+      if (TokenOperatorPaused()) return false;
       if (!token_handover_latched_.load(std::memory_order_acquire)) return false;
       if (token_max_age_ms_ <= 0) return false;
       const auto accepted = token_accepted_ns_.load(std::memory_order_acquire);
@@ -127,6 +166,7 @@ def specialize(texts):
             "          std::chrono::steady_clock::now().time_since_epoch()).count();\n"
             "    }\n"
             "    std::atomic<bool> token_handover_latched_{false};\n"
+            "    std::atomic<bool> token_operator_paused_{false};\n"
             "    std::atomic<std::int64_t> token_accepted_ns_{0};\n"
             "    int token_max_age_ms_ = 0;")
 
@@ -159,16 +199,32 @@ def specialize(texts):
     bool publish_body_control_status(''')
 
     # --------------------------------------------------------------- control
-    replace(MAIN, "#include <memory>", "#include <memory>\n#include <optional>")
+    replace(MAIN, "#include <memory>", "#include <memory>\n#include <optional>\n#include <cstdlib>")
     replace(MAIN, '#include "../include/robot_parameters.hpp"',
             '#include "../include/robot_parameters.hpp"\n'
+            '#include "../include/md_wla/motor_gain_scaling.hpp"\n'
             '#include "../include/md_wla/body_observation.hpp"\n'
-            '#include "../include/md_wla/stationary_reference.hpp"')
+            '#include "../include/md_wla/stationary_reference.hpp"\n'
+            '#include "../include/md_wla/sonic_v1_1_contract.hpp"\n'
+            '#include "../include/md_wla/arm_pause.hpp"')
     replace("include/robot_parameters.hpp", "#include <array>",
             '#include <array>\n#include "md_wla/body_target_telemetry.hpp"')
     replace("include/robot_parameters.hpp", "struct MotorCommand {",
             "struct MotorCommand {\n"
             "    md_wla::BodyTargetSample native_v4_decoded_target;\n")
+
+    # ------------------------------------------------------- hardware gains
+    # Scaling is applied where the command is written, not where it is built, so
+    # local standing, Thor tokens and the damping stop all carry the same
+    # hardware gains. This mirrors the official v1.1 controller, which scales the
+    # command before publishing it.
+    replace(MAIN,
+            "          dds_low_command.motor_cmd().at(i).kp() = mc->kp.at(i);\n"
+            "          dds_low_command.motor_cmd().at(i).kd() = mc->kd.at(i);",
+            "          dds_low_command.motor_cmd().at(i).kp() =\n"
+            "              md_wla::ScaledMotorGain(mc->kp.at(i), native_v4_kp_scale, i);\n"
+            "          dds_low_command.motor_cmd().at(i).kd() =\n"
+            "              md_wla::ScaledMotorGain(mc->kd.at(i), native_v4_kd_scale, i);")
 
     helpers = r'''    // ---- continuous protocol-v4 profile ---------------------------------
     static std::int64_t NativeV4SteadyNs() {
@@ -193,18 +249,18 @@ def specialize(texts):
     // Same reference the physically accepted local standing build used: default
     // angles, zero velocity, upright orientation, g1 encoder mode 0. The encoder
     // still receives live feedback, so this is closed-loop standing, not a hold.
+    // The v1.1 contract is checked by name, not just by width: its encoder input
+    // (1751) is narrower than v1.0 (1762) because the anchor orientation became
+    // robot-heading-normalized, so a v1.0 config must be refused here.
     bool PrepareLocalStationaryReference() {
       if (!encoder_engine_ || !policy_engine_ || !is_using_encoder_ ||
-          encoder_engine_->GetTokenDimension() != 64 || policy_engine_->GetInputDimension() != 994)
-        throw std::runtime_error("local standing reference requires matching v1.0 encoder and decoder");
-      const std::vector<std::string> required{
-          "encoder_mode_4", "motion_joint_positions_10frame_step5",
-          "motion_joint_velocities_10frame_step5", "motion_anchor_orientation_10frame_step5"};
+          encoder_engine_->GetTokenDimension() != md_wla::kSonicV11TokenDimensions ||
+          encoder_engine_->GetInputDimension() != md_wla::kSonicV11EncoderInput ||
+          policy_engine_->GetInputDimension() != md_wla::kSonicV11DecoderInput)
+        throw std::runtime_error("local standing reference requires the SONIC v1.1 encoder and decoder");
+      md_wla::ValidateSonicV11ObservationConfig(obs_config_, encoder_config_);
       const auto selected = std::find_if(encoder_config_.encoder_modes.begin(),
           encoder_config_.encoder_modes.end(), [](const auto& mode) { return mode.mode_id == 0; });
-      if (selected == encoder_config_.encoder_modes.end() || selected->name != "g1" ||
-          selected->required_observations != required)
-        throw std::runtime_error("local stationary reference requires the exact g1 mode-0 contract");
       const auto mode = *selected;
       encoder_config_.encoder_modes = {mode};  // no fallback to teleop/SMPL
       const auto joint_reference = md_wla::MakeStationaryJointReference(default_angles, mujoco_to_isaaclab);
@@ -217,11 +273,52 @@ def specialize(texts):
       std::fill_n(reference->JointVelocities(0), G1_NUM_MOTOR, 0.0);
       reference->BodyQuaternions(0)[0] = {1.0, 0.0, 0.0, 0.0};
       current_motion_ = reference;
+      native_v4_stationary_reference_ = reference;
       current_frame_ = 0;
       operator_state.play = false;
       reinitialize_heading_ = true;
       std::cout << "[v4 profile] static reference: default_angles, zero velocity, upright; "
                    "live feedback stays measured" << std::endl;
+      // Print the hardware gain factors once: a typo here changes ankle
+      // stiffness, which is not something an operator should have to infer.
+      const auto kp_scale = md_wla::FormatMotorGainScales(native_v4_kp_scale);
+      const auto kd_scale = md_wla::FormatMotorGainScales(native_v4_kd_scale);
+      std::cout << "[v4 profile] motor gain scale kp=" << (kp_scale.empty() ? "1" : kp_scale)
+                << " kd=" << (kd_scale.empty() ? "1" : kd_scale) << std::endl;
+      return true;
+    }
+
+    bool NativeV4OperatorPaused() const {
+      const auto* endpoint = dynamic_cast<const ZMQEndpointInterface*>(input_interface_.get());
+      return native_v4_arm_pause_.Active() || (endpoint && endpoint->TokenOperatorPaused());
+    }
+
+    // Called after gathering fresh body feedback, before encoder/decoder input.
+    bool UpdateNativeV4ArmPause() {
+      const auto* endpoint = dynamic_cast<const ZMQEndpointInterface*>(input_interface_.get());
+      if (!endpoint || !native_v4_stationary_reference_) return true;
+      std::lock_guard<std::mutex> lock(current_motion_mutex_);
+      if (endpoint->TokenOperatorPaused() && !native_v4_arm_pause_.Active()) {
+        const auto state = low_state_buffer_.GetDataWithTime();
+        if (!state.data || !NativeV4LowStateFresh()) {
+          StopForBodyControlFault("pause_pose_unavailable");
+          return false;
+        }
+        md_wla::ArmPause::Pose measured{};
+        for (int joint = 0; joint < G1_NUM_MOTOR; ++joint)
+          measured[joint] = state.data->motor_state()[joint].q();
+        if (!native_v4_arm_pause_.Capture(measured)) {
+          StopForBodyControlFault("pause_pose_nonfinite");
+          return false;
+        }
+        for (int joint = 15; joint < G1_NUM_MOTOR; ++joint)
+          native_v4_stationary_reference_->JointPositions(0)[isaaclab_to_mujoco[joint]] = measured[joint];
+      } else if (!endpoint->TokenOperatorPaused() && endpoint->TokenIntakeAllowed()
+                 && native_v4_arm_pause_.Active()) {
+        native_v4_arm_pause_.Reset();
+        for (int joint = 15; joint < G1_NUM_MOTOR; ++joint)
+          native_v4_stationary_reference_->JointPositions(0)[isaaclab_to_mujoco[joint]] = default_angles[joint];
+      }
       return true;
     }
 
@@ -267,7 +364,10 @@ def specialize(texts):
     // key from a token that is being ignored, because the packet log is gone.
     void ReportNativeV4Source() {
       const auto now = NativeV4SteadyNs();
-      if (native_v4_report_ns_ != 0 && now - native_v4_report_ns_ < md_wla::kSecond) return;
+      // Slower heartbeat: one line every five seconds is enough to tell a
+      // latched key from a token that stopped arriving, and it does not push
+      // the operator's own keys and state transitions off the screen.
+      if (native_v4_report_ns_ != 0 && now - native_v4_report_ns_ < 5 * md_wla::kSecond) return;
       native_v4_report_ns_ = now;
       const auto* endpoint = dynamic_cast<const ZMQEndpointInterface*>(input_interface_.get());
       const bool latched = endpoint && endpoint->TokenHandoverLatched();
@@ -278,6 +378,7 @@ def specialize(texts):
                 << " token_age_ms=" << (accepted > 0 && now >= accepted ? (now - accepted) / 1000000 : -1)
                 << " motor_started=" << motor_startup_.Started()
                 << " encoder=" << is_using_encoder_
+                << " paused=" << NativeV4OperatorPaused()
                 << " source=" << (intake ? "thor_token" : "local_reference") << std::endl;
     }
 
@@ -296,6 +397,7 @@ def specialize(texts):
         if (packet.is_null()) return;
         // Fixed endpoints carry no shared session key; this profile has none.
         packet["action_session_matching"] = false;
+        packet["operator_paused"] = NativeV4OperatorPaused();
         // This optional nested stream never replaces measured body_q/body_dq.
         try {
           packet["body_targets"] = native_v4_body_targets_.Sample(native_v4_decoded_target_, now_ns);
@@ -331,6 +433,21 @@ def specialize(texts):
 
     void Control() {'''
     replace(MAIN, "    void Control() {", helpers)
+    replace(MAIN, "          if (!GatherInputInterfaceData()) {",
+            "          if (!UpdateNativeV4ArmPause()) return;\n"
+            "          if (!GatherInputInterfaceData()) {")
+
+    # A stationary reference has no playback cursor, even if another input path
+    # sets play. Keep the normal completion logic for every other motion object.
+    replace(MAIN,
+            "    bool CurrentFrameAdvancement() {\n"
+            "      // get current motion and frame from planner when planner is enabled and initialized\n"
+            "      std::lock_guard<std::mutex> motion_lock(current_motion_mutex_);",
+            "    bool CurrentFrameAdvancement() {\n"
+            "      // get current motion and frame from planner when planner is enabled and initialized\n"
+            "      std::lock_guard<std::mutex> motion_lock(current_motion_mutex_);\n"
+            "      if (native_v4_stationary_reference_ &&\n"
+            "          current_motion_ == native_v4_stationary_reference_) return true;")
 
     replace(MAIN, "      if(!motor_startup_.Started()) {",
             "      // Emit the measured stream before any action dependency. This does\n"
@@ -400,7 +517,8 @@ def specialize(texts):
             "      if (native_v4_blend_) {\n"
             "        motor_command_tmp.q_target=native_v4_blend_->Apply(motor_command_tmp.q_target,control_dt_);\n"
             "        if (!native_v4_blend_->Active()) native_v4_blend_.reset();\n"
-            "      }")
+            "      }\n"
+            "      motor_command_tmp.q_target = native_v4_arm_pause_.Apply(motor_command_tmp.q_target);")
 
     # The legacy combined state packet is published on the SAME ZMQ topic this
     # profile uses for its measured body observation, and it carries no
@@ -429,6 +547,8 @@ def specialize(texts):
     replace(MAIN, "    sonic::pico_session::PolicyHandover<G1_NUM_MOTOR> policy_handover_;",
             "    sonic::pico_session::PolicyHandover<G1_NUM_MOTOR> policy_handover_;\n"
             "    std::optional<sonic::pico_session::PolicyHandover<G1_NUM_MOTOR>> native_v4_blend_;\n"
+            "    std::shared_ptr<MotionSequence> native_v4_stationary_reference_;\n"
+            "    md_wla::ArmPause native_v4_arm_pause_;\n"
             "    md_wla::BodyObservation native_v4_body_observation_;\n"
             "    md_wla::BodyTargetTelemetry native_v4_body_targets_;\n"
             "    md_wla::BodyTargetSample native_v4_decoded_target_;\n"
@@ -443,7 +563,7 @@ def specialize(texts):
     replace(MAIN, "int main(int argc, char const* argv[]) {",
             '''int main(int argc, char const* argv[]) {
   if (argc == 2 && std::string(argv[1]) == "--md-wla-build-info") {
-    std::cout << R"({"schema":"md_wla.native_build_info.v1","controller_profile":"native_v4","wire_schema":"sonic.zmq.packed.v4","topic":"wla_pose","body_token_dimensions":64,"body_targets_telemetry":true,"body_targets_schema":"md_wla.body_targets.v1","planner_required":false,"encoder_required":true,"hand_backend_required":"none","hand_actuation_opt_in":true,"token_max_age_ms":''' + str(DEFAULT_TOKEN_MAX_AGE_MS) + ''',"local_standing_fallback":"direct_encoder_decoder","source_blend_seconds":3,"remote_stop_supported":false,"session_identity_supported":false,"clock_mapping_supported":false,"total_duration_limit_seconds":0,"controller_constructed":false,"hardware_io":false,"physical_control_ready":false})" << std::endl;
+    std::cout << R"({"schema":"md_wla.native_build_info.v1","controller_profile":"native_v4","sonic_contract":"sonic_v1.1","encoder_input_dimensions":1751,"decoder_input_dimensions":994,"wire_schema":"sonic.zmq.packed.v4","topic":"wla_pose","body_token_dimensions":64,"body_targets_telemetry":true,"body_targets_schema":"md_wla.body_targets.v1","motor_gain_scaling":"per_joint_factor","motor_gain_scale_max":4,"planner_required":false,"encoder_required":true,"hand_backend_required":"none","hand_actuation_opt_in":true,"token_max_age_ms":''' + str(DEFAULT_TOKEN_MAX_AGE_MS) + ''',"local_standing_fallback":"direct_encoder_decoder","source_blend_seconds":3,"remote_stop_supported":false,"session_identity_supported":false,"clock_mapping_supported":false,"total_duration_limit_seconds":0,"controller_constructed":false,"hardware_io":false,"physical_control_ready":false})" << std::endl;
     return 0;
   }''')
 
@@ -456,10 +576,37 @@ def specialize(texts):
     EncoderEngine encoder;
     if (!policy.Initialize(argv[2], false) || !encoder.Initialize(argv[3], false)) return 2;
     if (!policy.CaptureGraph() || !encoder.CaptureGraph()) return 3;
+    // v1.1 has a distinct encoder width (1751, not 1762). Reporting success for
+    // a v1.0 encoder just because both are 64-token models would defeat this
+    // no-device check, which is the last gate before hardware is touched.
+    if (policy.GetInputDimension() != md_wla::kSonicV11DecoderInput ||
+        encoder.GetInputDimension() != md_wla::kSonicV11EncoderInput ||
+        encoder.GetTokenDimension() != md_wla::kSonicV11TokenDimensions) {
+      std::cerr << "SONIC_V1_1_ENGINE_CHECK_FAILED decoder_input=" << policy.GetInputDimension()
+                << " encoder_input=" << encoder.GetInputDimension()
+                << " token_dimensions=" << encoder.GetTokenDimension() << std::endl;
+      return 4;
+    }
     std::cout << "LOCAL_POLICY_ENGINE_CHECK_PASSED decoder_input=" << policy.GetInputDimension()
               << " encoder_input=" << encoder.GetInputDimension()
               << " token_dimensions=" << encoder.GetTokenDimension()
+              << " sonic_contract=sonic_v1.1"
               << " controller_constructed=0 robot_commands_sent=0" << std::endl;
+    return 0;
+  }
+
+  // No-device contract check: parse the observation configuration and refuse a
+  // model/config pair that does not carry the exact v1.1 observation contract.
+  // This runs before signals, G1Deploy, DDS, CUDA or any device access.
+  if (argc == 3 && std::string(argv[1]) == "--local-policy-contract-check") {
+    try {
+      const auto full = ObservationConfigParser::ParseFullConfig(argv[2]);
+      md_wla::ValidateSonicV11ObservationConfig(full.observations, full.encoder);
+    } catch (const std::exception& error) {
+      std::cerr << "SONIC_V1_1_CONTRACT_CHECK_FAILED " << error.what() << std::endl;
+      return 4;
+    }
+    std::cout << R"({"schema":"md_wla.sonic_contract.v1","passed":true,"sonic_contract":"sonic_v1.1","encoder_input_dimensions":1751,"decoder_input_dimensions":994,"token_dimensions":64,"controller_constructed":false,"hardware_io":false})" << std::endl;
     return 0;
   }''')
 
@@ -473,6 +620,14 @@ def specialize(texts):
     replace(MAIN, '    } else if (std::string(argv[i]) == "--input-type") {',
             '''    } else if (std::string(argv[i]) == "--enable-hands") {
       native_v4_enable_hands = true;
+    } else if (std::string(argv[i]) == "--motor-kp-scale" ||
+               std::string(argv[i]) == "--motor-kd-scale") {
+      const std::string flag = argv[i];
+      if (i + 1 >= argc) throw std::invalid_argument(flag + " requires <motor-list>=<factor>");
+      std::string gain_error;
+      auto& scales = flag == "--motor-kp-scale" ? native_v4_kp_scale : native_v4_kd_scale;
+      if (!md_wla::AddMotorGainScale(argv[++i], scales, gain_error))
+        throw std::invalid_argument(flag + ": " + gain_error);
     } else if (std::string(argv[i]) == "--token-max-age-ms") {
       native_v4_token_max_age_ms = std::stoi(argv[++i]);
       if (native_v4_token_max_age_ms <= 0)
@@ -506,6 +661,31 @@ def specialize(texts):
             '// Token freshness window; parse-time configuration read by the endpoint.\n'
             'static int native_v4_token_max_age_ms = ' + str(DEFAULT_TOKEN_MAX_AGE_MS) + ';\n'
             '// True while this profile owns the debug topic; set once at construction.\n'
-            'static bool native_v4_observation_only = false;')
+            'static bool native_v4_observation_only = false;\n'
+            '// Per-joint hardware gain factors, matched to the vendor motor ordering.\n'
+            '// Empty optional means "leave the built-in gain unchanged".\n'
+            'static md_wla::MotorGainScales native_v4_kp_scale{};\n'
+            'static md_wla::MotorGainScales native_v4_kd_scale{};\n'
+            'static_assert(G1_NUM_MOTOR == md_wla::kMotorGainCount,\n'
+            '              "motor gain scaling must cover every hardware joint");\n'
+            '// The vendor prints a long timing line once per second. At 50 Hz that\n'
+            '// buries the operator\'s own keys and the state transitions, so it is\n'
+            '// opt-in: run with MD_WLA_LOOP_TIMING=1 when profiling a control loop.\n'
+            'static bool NativeV4LoopTimingEnabled() {\n'
+            '  static const bool enabled = std::getenv("MD_WLA_LOOP_TIMING") != nullptr;\n'
+            '  return enabled;\n'
+            '}')
+
+    # ---------------------------------------------------------- log volume
+    # The vendor prints a ~200 character timing line once per second, which at
+    # 50 Hz buries the operator's own keys and the state transitions. Keep it
+    # available for profiling, but do not print it by default.
+    replace(MAIN, "if (logging_counter_ % 50 == 0) {",
+            "if (NativeV4LoopTimingEnabled() && logging_counter_ % 50 == 0) {")
+    replace(MAIN, "if (token_copy_count % 50 == 0) {",
+            "if (NativeV4LoopTimingEnabled() && token_copy_count % 50 == 0) {")
+    replace(MAIN, '"source_blend_seconds":3,',
+            '"source_blend_seconds":3,"pause_key":"p","resume_key":"[",'
+            '"pause_arms":"measured_position_hold",')
 
     return texts

@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -59,6 +61,8 @@ DEGRADED_STATE = '"state":"degraded"'
 MAX_STATUS_EVENTS = 20
 DEFAULT_HAND_READY_TIMEOUT_S = 90.0
 DEFAULT_HAND_STOP_TIMEOUT_S = 30.0
+HAND_CONNECT_ATTEMPTS = 3
+HAND_CONNECT_RETRY_DELAY_S = 3.0
 DEFAULT_CAMERA_FRAMES_TIMEOUT_S = 10.0
 
 # Runs under the hand venv (pyzmq is there; the robot system python has no zmq).
@@ -191,7 +195,7 @@ class HandAgent:
         self._log = self.log_path.open('ab')
         self.process = subprocess.Popen(self.argv, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        bufsize=0)
+                                        bufsize=0, start_new_session=True)
         self._reader = threading.Thread(target=self._pump, name='hand-agent-log', daemon=True)
         self._reader.start()
         return self
@@ -269,7 +273,9 @@ class HandAgent:
                 return 'stopped_by_sigterm'
             sleep(0.2)
         try:
-            self.process.kill()
+            # Only this launcher's new process group: do not leave an agent or
+            # serial worker behind when the owner cannot complete shutdown.
+            os.killpg(self.process.pid, signal.SIGKILL)
             self.process.wait(timeout=10.0)
             outcome = 'killed_after_timeout'
         except (OSError, subprocess.SubprocessError):
@@ -283,6 +289,8 @@ class HandAgent:
                 self.process.stdin.close()
         except (OSError, ValueError):
             pass
+        if self._reader is not None:
+            self._reader.join(timeout=2.0)
         try:
             if self._log is not None:
                 self._log.close()
@@ -299,19 +307,39 @@ class SessionHooks(entry.SessionHooks):
         self.agent = None
 
     def before_controller(self, report, out):
-        agent = HandAgent(self.argv, Path(out) / 'hand-agent.log').start()
-        self.agent = agent
-        report.update(hand_agent_started=True, hand_agent_argv=self.argv,
-                      hand_agent_pid=agent.process.pid, serial_ports_opened=True,
-                      services_changed=False,
-                      hand_agent_log=str(Path(out) / 'hand-agent.log'))
-        ready, detail = agent.wait_ready(self.ready_timeout_s)
-        report['hand_agent_ready'] = bool(ready)
-        report['hand_agent_ready_detail'] = detail
-        print(('hand agent ready: ' if ready else 'hand agent NOT ready: ') + detail, flush=True)
-        if not ready:
-            agent.stop(self.stop_timeout_s)
-            raise ValueError('hand agent did not become ready; not starting the controller')
+        attempts = []
+        report['hand_agent_attempts'] = attempts
+        for attempt in range(1, HAND_CONNECT_ATTEMPTS + 1):
+            name = 'hand-agent.log' if attempt == 1 else 'hand-agent-attempt-%d.log' % attempt
+            log_path = Path(out) / name
+            agent = HandAgent(self.argv, log_path).start()
+            self.agent = agent
+            report.update(hand_agent_started=True, hand_agent_argv=self.argv,
+                          hand_agent_pid=agent.process.pid, serial_ports_opened=True,
+                          services_changed=False, hand_agent_log=str(log_path))
+            ready, detail = agent.wait_ready(self.ready_timeout_s)
+            report['hand_agent_ready'] = bool(ready)
+            report['hand_agent_ready_detail'] = detail
+            record = dict(attempt=attempt, ready=bool(ready), detail=detail, log=str(log_path))
+            attempts.append(record)
+            print(('hand agent ready: ' if ready else 'hand agent NOT ready: ') + detail, flush=True)
+            if ready:
+                return
+            record['stop'] = agent.stop(self.stop_timeout_s)
+            # Only the observed transient initial register-read timeout gets a
+            # fresh process. Identity mismatches, busy ports and other faults
+            # never get retried or bypassed. The controller is still unstarted.
+            retryable = ('connect_or_identity_failed' in detail
+                         and 'read_holding_registers(address: 901, count: 1)' in detail
+                         and 'failed after' in detail)
+            if (not retryable or attempt == HAND_CONNECT_ATTEMPTS
+                    or record['stop'] not in ('already_exited', 'stopped_by_sigterm', 'killed_after_timeout')):
+                break
+            print('hand startup register read timed out; previous agent stopped; '
+                  'retrying in %g s (%d/%d)' % (HAND_CONNECT_RETRY_DELAY_S, attempt + 1,
+                                              HAND_CONNECT_ATTEMPTS), flush=True)
+            time.sleep(HAND_CONNECT_RETRY_DELAY_S)
+        raise ValueError('hand agent did not become ready; not starting the controller')
 
     def after_controller(self, report, out):
         if self.agent is None:

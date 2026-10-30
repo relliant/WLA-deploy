@@ -444,19 +444,30 @@ def test_hand_serial_node_names_the_adapter_the_agent_is_told_to_verify():
         assert argv[argv.index("--" + side + "-adapter-pid") + 1] == launcher.ADAPTER_PID
 
 
-def test_archived_site_file_does_not_override_the_launcher_with_a_stale_node():
-    """The robot loads site.json over the launcher defaults, so it must agree.
-
-    site.json is the per-site override, and an override wins: a stale value there
-    reintroduces the same startup failure even after the launcher default is
-    fixed. The archive under deploy/g1/ is the copy that is installed on the
-    robot, so it is the one worth pinning.
-    """
+def test_archived_site_selects_confirmed_adapter_ports_and_preserves_hand_identity(monkeypatch):
+    """Site overrides must reach both the opened node and its identity check."""
     site = json.loads((ROOT / "deploy/g1/deploy/site.json").read_text())
-    assert site["left_port"] == launcher.SERIAL_BY_PATH + "/" + launcher.LEFT_ADAPTER_ID_PATH
-    assert site["right_port"] == launcher.SERIAL_BY_PATH + "/" + launcher.RIGHT_ADAPTER_ID_PATH
-    assert site["left_adapter_id_path"] == launcher.LEFT_ADAPTER_ID_PATH
-    assert site["right_adapter_id_path"] == launcher.RIGHT_ADAPTER_ID_PATH
+    monkeypatch.setattr(launcher, "settings", lambda: site)
+    argv = launcher.build_argv("policy", controller_id=CONTROLLER,
+                               body_control_run_id=CONTROLLER_RUN_ID,
+                               stamp="20261029T170000Z")
+    # Read-only SDK device-info queries established the physical handedness.
+    expected_paths = {
+        "left": "platform-3610000.xhci-usb-0:2.3.2:1.0",
+        "right": "platform-3610000.xhci-usb-0:2.3.1:1.0",
+    }
+    expected_serials = {"left": "BCXTL1357J2500013", "right": "BCXTR1357J2500010"}
+    for side, adapter_path in expected_paths.items():
+        assert site[side + "_adapter_id_path"] == adapter_path
+        assert site[side + "_port"] == launcher.SERIAL_BY_PATH + "/" + adapter_path
+        for field in ("port", "adapter-id-path", "hand-serial"):
+            assert argv[argv.index("--" + side + "-" + field) + 1] == site[
+                side + "_" + field.replace("-", "_")]
+        assert argv[argv.index("--" + side + "-hand-serial") + 1] == expected_serials[side]
+        assert argv[argv.index("--" + side + "-adapter-vid") + 1] == "1a86"
+        assert argv[argv.index("--" + side + "-adapter-pid") + 1] == "55d3"
+        assert argv[argv.index("--" + side + "-slave-id") + 1] == (
+            "126" if side == "left" else "127")
 
 
 def test_robot_launcher_requires_the_shared_controller_id_in_policy_mode():
