@@ -382,30 +382,187 @@ def test_hands_are_gated_by_the_live_body_heartbeat():
     assert hands.rows == [row] and hands.ticks == 1
 
 
-def test_live_replay_requires_an_explicit_body_permission(tmp_path):
+class AutoHands:
+    """Records the mode requests the automatic arm/enable interlock would send."""
+
+    def __init__(self, *, mode=None, can_enable=False):
+        self.mode = mode
+        self.last_row = None
+        self.requests = []
+        self.can_enable = lambda now: can_enable
+        self.target_source = 'plan_row'
+        self.rows = []
+        self.ticks = 0
+
+    def offer_row(self, row):
+        self.rows.append(row)
+
+    def tick(self):
+        self.ticks += 1
+
+    def request_mode(self, mode, now_ns=0):
+        self.requests.append(mode)
+        self.mode = None if mode == 'disarm' else mode
+
+
+def _agent_source(accepted_mode, fault=None):
+    packet = types.SimpleNamespace(accepted_mode=accepted_mode, global_fault=fault)
+    return types.SimpleNamespace(
+        sensors=types.SimpleNamespace(latest_feedback=(packet, 0)))
+
+
+class AlwaysReadyGuard:
+    def body_ready(self, now):
+        return True
+
+
+def test_auto_hand_sequence_arms_then_enables_after_a_rejected_arm():
+    """The standard Thor entry auto-arms, so replay must offer the same path."""
+    row = {'index': 1, 'frame_index': 1, 'left_radians': [0.2] * 6,
+           'right_radians': [0.8] * 6}
+    hands = AutoHands(mode=None)
+    state = {'next_ns': 0, 'block': None}
+    lines = []
+
+    def publish(source, now=START_NS):
+        return replay.publish_replay_hands(
+            hands, AlwaysReadyGuard(), row, None, source, now,
+            print_line=lines.append, auto=state)
+
+    publish(_agent_source('disarm'))
+    assert hands.requests == ['arm']
+
+    # A first arm can be rejected while the heartbeat settles: the agent still
+    # reports disarm, so arm is re-sent rather than matched by nothing.
+    state['next_ns'] = 0
+    publish(_agent_source('disarm'))
+    assert hands.requests == ['arm', 'arm']
+
+    # Enable waits for a live target instead of raising during an ordinary gap.
+    state['next_ns'] = 0
+    publish(_agent_source('arm'))
+    assert hands.requests == ['arm', 'arm']
+    assert state['block'] == 'no_target'
+
+    hands.can_enable = lambda now: True
+    state['next_ns'] = 0
+    publish(_agent_source('arm'))
+    assert hands.requests == ['arm', 'arm', 'enable']
+    assert any('automatic' in line for line in lines)
+
+
+def test_a_typed_command_overrides_the_automatic_hand_sequence():
+    row = {'index': 1, 'frame_index': 1, 'left_radians': [0.2] * 6,
+           'right_radians': [0.8] * 6}
+    hands = AutoHands(mode='enable')
+    state = {'next_ns': 0, 'block': None}
+    replay.publish_replay_hands(hands, AlwaysReadyGuard(), row, 'disarm',
+                                _agent_source('disarm'), START_NS,
+                                print_line=lambda line: None, auto=state)
+    assert hands.requests == ['disarm'], 'the operator command must win'
+    assert hands.mode is None
+
+
+def test_auto_hands_do_nothing_without_the_body_heartbeat():
+    class NotReadyGuard:
+        def body_ready(self, now):
+            return False
+
+    hands = AutoHands(mode=None)
+    state = {'next_ns': 0, 'block': None}
+    replay.publish_replay_hands(hands, NotReadyGuard(), None, None,
+                                _agent_source('disarm'), START_NS,
+                                print_line=lambda line: None, auto=state)
+    assert hands.requests == []
+
+
+def test_live_replay_refuses_when_the_body_permission_is_withdrawn(tmp_path):
+    """The permits default on, so withdrawing one is the explicit act."""
     args = types.SimpleNamespace(output=tmp_path / 'experiments' / 'live',
                                  permit_body_actuation=False)
-    with pytest.raises(source.ReplayError, match='permit-body-actuation'):
+    with pytest.raises(source.ReplayError, match='no-permit-body-actuation'):
         replay.run_live(args, plan=object(), selection=object())
     assert not (tmp_path / 'experiments' / 'live').exists()
 
 
-def test_live_replay_refuses_an_unresolved_decoder(tmp_path, monkeypatch):
+def _live_argv(*extra):
+    return ['live', '--root', '/deploy/root', '--package', 'pkg', '--bundle', 'bundle',
+            '--source', 'prediction', '--output', '/deploy/root/experiments/x',
+            '--clock-map', 'clock.json', '--clock-evidence', 'evidence.json', *extra]
+
+
+def test_live_defaults_keep_the_startup_command_short():
+    """Auto arm and the reviewed paths are defaults, not startup noise."""
+    args = replay.build_parser().parse_args(_live_argv())
+    assert args.auto_hand_sequence is True
+    assert args.permit_body_actuation is True, 'consent lives in the reviewed entry'
+    assert args.permit_hand_actuation is True
+    assert args.hand_controller_id == replay.DEFAULT_HAND_CONTROLLER_ID
+    assert args.body_bind == replay.DEFAULT_BODY_BIND
+    assert args.site is None and args.observation_binding is None
+    replay.resolve_live_paths(args)
+    assert args.site == Path('/deploy/root/deploy/site.json')
+    assert args.observation_binding == Path('/deploy/root/service/observation-binding.json')
+
+    manual = replay.build_parser().parse_args(_live_argv('--no-auto-hand-sequence'))
+    assert manual.auto_hand_sequence is False, 'manual control must stay reachable'
+    withheld = replay.build_parser().parse_args(
+        _live_argv('--no-permit-body-actuation', '--no-permit-hand-actuation'))
+    assert withheld.permit_body_actuation is False
+    assert withheld.permit_hand_actuation is False
+
+
+def test_optional_pins_are_recorded_not_required(tmp_path, monkeypatch):
     monkeypatch.setattr(
         replay, 'resolve_decoder_compatibility',
         lambda *args, **kwargs: source.DecoderCompatibility(
-            'unresolved', 'capture records no decoder', 'commit', None, 'd' * 64, 'd' * 64))
+            'unresolved', 'report only', 'commit', None, None, None))
+    monkeypatch.setattr(
+        replay, 'load_clock',
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            source.ReplayError('clock sentinel')))
+    site = tmp_path / 'site.json'
+    site.write_text('{}')
+    binding = tmp_path / 'binding.json'
+    # Only the boot identity is read before the (patched) clock loader runs.
+    binding.write_text(json.dumps({'robot_boot_id': 'robot-boot-1'}))
     args = types.SimpleNamespace(
         output=tmp_path / 'experiments' / 'live', permit_body_actuation=True,
         permit_hand_actuation=False, source='ground-truth',
         decoder_evidence=None, sonic_payload=None,
-        site=tmp_path / 'site.json', site_sha256='0' * 64,
+        site=site, site_sha256=None,
+        observation_binding=binding, observation_binding_sha256=None,
+        clock_map=tmp_path / 'clock.json', clock_evidence=tmp_path / 'e.json')
+    plan = load_plan(tmp_path)
+    # Reaching the clock means both optional pins were skipped, not compared.
+    with pytest.raises(source.ReplayError, match='clock sentinel'):
+        replay.run_live(args, plan=plan, selection=FakeSelection())
+
+
+def test_live_replay_reports_an_unresolved_decoder_without_blocking(tmp_path, monkeypatch,
+                                                                   capsys):
+    """Decoder identity is an operator decision, not a gate."""
+    monkeypatch.setattr(
+        replay, 'resolve_decoder_compatibility',
+        lambda *args, **kwargs: source.DecoderCompatibility(
+            'unresolved', 'capture records no decoder', 'commit', None, 'd' * 64, 'd' * 64))
+    site = tmp_path / 'site.json'
+    site.write_text('{}')
+    args = types.SimpleNamespace(
+        output=tmp_path / 'experiments' / 'live', permit_body_actuation=True,
+        permit_hand_actuation=False, source='ground-truth',
+        # Supplying a payload is what asks the question, so the answer is echoed.
+        decoder_evidence=None, sonic_payload=tmp_path,
+        site=site, site_sha256='0' * 64,
         observation_binding=tmp_path / 'binding.json',
         observation_binding_sha256='0' * 64,
         clock_map=tmp_path / 'clock.json', clock_evidence=tmp_path / 'clock-evidence.json')
     plan = load_plan(tmp_path)
-    with pytest.raises(source.ReplayError, match='decoder identity is unresolved'):
+    # It now proceeds past the decoder question and stops on the site hash, which
+    # proves the decoder identity no longer refuses the run.
+    with pytest.raises(source.ReplayError, match='site profile changed'):
         replay.run_live(args, plan=plan, selection=FakeSelection())
+    assert 'WARNING: decoder identity is unresolved' in capsys.readouterr().err
 
 
 def test_decoder_compatibility_requires_all_three_identities(tmp_path):
@@ -481,3 +638,22 @@ def test_plan_builder_maps_rows_to_recorded_video_frames():
     assert list(native) == [0, 0, 1, 2]
     transcoded = prepare._video_index_map({}, 3)
     assert list(transcoded) == [0, 1, 2], 'a 30 Hz view indexes its own frames'
+
+
+def test_package_video_is_verified_against_its_recorded_hash(tmp_path):
+    import hashlib
+
+    document = plan_document()
+    video = tmp_path / 'video-package'
+    video.mkdir()
+    (video / 'episode.mp4').write_bytes(b'real-bytes')
+    document['video'] = {
+        'path': 'episode.mp4',
+        'sha256': hashlib.sha256(b'real-bytes').hexdigest(), 'fps': 30}
+    (video / 'plan.json').write_text(json.dumps(document) + '\n')
+    plan = source.load_replay_plan(video)
+    assert plan.video['sha256'] == hashlib.sha256(b'real-bytes').hexdigest()
+
+    (video / 'episode.mp4').write_bytes(b'edited-bytes')
+    with pytest.raises(source.ReplayError, match='does not match its recorded SHA-256'):
+        source.load_replay_plan(video)

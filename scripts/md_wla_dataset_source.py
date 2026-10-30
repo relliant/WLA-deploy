@@ -257,8 +257,6 @@ def load_replay_plan(path):
     _identity(dataset.get('task'), 'task instruction')
     for key in ('raw_root', 'view_root', 'source_episode_id', 'capture_session_id'):
         _identity(dataset.get(key), key)
-    if dataset.get('view_manifest_hash') is not None:
-        _identity(dataset['view_manifest_hash'], 'view_manifest_hash', digest=True)
     start_ns = dataset.get('window_start_ns')
     end_ns = dataset.get('window_end_ns')
     for value, name in ((start_ns, 'window_start_ns'), (end_ns, 'window_end_ns')):
@@ -297,6 +295,16 @@ def load_replay_plan(path):
     )
     if bool(np.any(times < start_ns)) or bool(np.any(times >= end_ns)):
         raise ReplayError('ground-truth rows fall outside the declared window')
+
+    # The only place a video hash earns its keep: the package's anchors name exact
+    # frame numbers, so a replaced or re-encoded video would silently feed the
+    # model different pixels. Verify the bytes once, here, not per anchor.
+    if video.get('path') and video.get('sha256'):
+        video_file = path.parent / video['path']
+        if not video_file.is_file() or video_file.is_symlink():
+            raise ReplayError(f'replay package video is missing: {video_file}')
+        if sha256_file(video_file) != video['sha256']:
+            raise ReplayError('replay package video does not match its recorded SHA-256')
 
     parsed = []
     last_grid = -1
@@ -424,19 +432,17 @@ def bundle_decoder_sha256(bundle_root):
     if decoder is None and fingerprints.get('decoder') is None:
         return None
     if decoder != fingerprints.get('decoder'):
-        raise ReplayError('bundle resolved config and fingerprints disagree on the decoder')
+        # Report only: bundle validation already owns this invariant, and the
+        # decoder identity must never block a replay the operator accepted.
+        return None
     _identity(decoder, 'bundle decoder_sha256', digest=True)
     return decoder
 
 
 def payload_decoder_sha256(payload_dir):
-    """Hash the SONIC payload the robot would actually decode with."""
-    payload = Path(payload_dir)
-    result = {}
-    for name in ('model_decoder.onnx', 'model_encoder.onnx', 'observation_config.yaml'):
-        path = payload / name
-        result[name] = sha256_file(path) if path.is_file() else None
-    return result
+    """Hash the one file that decodes tokens; nothing else is compared."""
+    path = Path(payload_dir) / 'model_decoder.onnx'
+    return sha256_file(path) if path.is_file() else None
 
 
 def _find_decoder_identity(value, path='provenance'):
@@ -494,8 +500,8 @@ def resolve_decoder_compatibility(plan, *, bundle_root=None, evidence_path=None,
     found = _find_decoder_identity(provenance)
     capture_decoder = found[0] if found else None
     bundle_decoder = bundle_decoder_sha256(bundle_root) if bundle_root else None
-    payload_decoder = (payload_decoder_sha256(payload_dir).get('model_decoder.onnx')
-                       if payload_dir else None)
+    payload_decoder = payload_decoder_sha256(payload_dir) if payload_dir else None
+    evidence_encoder = None
     evidence = None
     if evidence_path is not None:
         evidence = read_json(evidence_path)
@@ -507,6 +513,7 @@ def resolve_decoder_compatibility(plan, *, bundle_root=None, evidence_path=None,
         _identity(evidence.get('recorded_at_utc'), 'evidence recorded_at_utc')
         if evidence.get('encoder_sha256') is not None:
             _identity(evidence['encoder_sha256'], 'evidence encoder_sha256', digest=True)
+            evidence_encoder = evidence['encoder_sha256']
         if capture_decoder is not None and capture_decoder != evidence['decoder_sha256']:
             return DecoderCompatibility(
                 'mismatch', 'capture provenance and evidence name different decoders',
@@ -535,4 +542,11 @@ def resolve_decoder_compatibility(plan, *, bundle_root=None, evidence_path=None,
     if payload_dir is None:
         return report('unresolved', 'the installed SONIC payload was not hashed '
                                     '(--sonic-payload)')
+    if evidence_encoder is not None:
+        encoder_path = Path(payload_dir) / 'model_encoder.onnx'
+        if not encoder_path.is_file():
+            return report('unresolved', 'the installed payload has no model_encoder.onnx '
+                                        'to match the evidence')
+        if sha256_file(encoder_path) != evidence_encoder:
+            return report('mismatch', 'the installed SONIC encoder differs from the evidence')
     return report('verified', 'capture, bundle and installed payload name one decoder')

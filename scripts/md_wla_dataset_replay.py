@@ -13,8 +13,11 @@ Two action sources, deliberately separate:
   speeds the recording up and never re-anchors a late response.
 
 ``capture`` writes evidence and constructs no command socket. ``live`` publishes
-to the robot only with an explicit permission, a measured clock map, a current
-robot safety monitor and a verified capture-to-payload decoder identity.
+to the robot with the same consent the reviewed Thor entry pins: both actuation
+permits are on unless explicitly withdrawn with ``--no-permit-*``. It still needs
+a measured clock map and a current robot safety monitor. Decoder identity is
+reported, never enforced: the operator decides whether the recording's tokens may
+drive this payload.
 
 Ending publication is NOT stopping the robot: protocol v4 has no stop field, so
 the operator's local ``o``/``O`` and the hardware e-stop remain authoritative.
@@ -37,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from md_wla_dataset_source import (BODY_WIDTH, HISTORY_OFFSETS_NS, ActionMetrics,
                                    ReplayError, load_replay_plan,
                                    resolve_decoder_compatibility)
+from md_wla_addresses import BODY_TOKEN_PORT, THOR_ADDRESS, with_port
 from md_wla_live_control import ClockMapping, MemorySink, encode_v4_packet, load_clock
 from md_wla_plan_bridge import SECOND_NS, http_call, read_json, save_json, validate_receipt
 from md_wla_stream_runtime import InferencePump
@@ -51,9 +55,17 @@ MAX_REPLAY_NS = 100 * SECOND_NS
 START_POSE_TOLERANCE_RAD = 0.30
 CAPTURE_CLOCK_IDENTITY = 'CAPTURE-LOCAL-NOT-A-ROBOT'
 HAND_OPERATOR_COMMANDS = ('arm', 'enable', 'hold', 'disarm', 'stop')
+# Auto arm/enable retries on this cadence. Long enough to stay readable, short
+# enough that a heartbeat that just settled is picked up almost immediately.
+AUTO_HAND_RETRY_NS = 200_000_000
 # Truthful provenance labels; the viewer and every report use them verbatim.
 GT_WIRE_SCHEMA = 'md_wla.dataset_replay.ground_truth.v1'
 HEARTBEAT_LEASE_NS = 200_000_000
+# Thor's own body-token endpoint; the operator overrides it only when the wired
+# link moves. Explicit IPv4 is still enforced by ZmqBodySink.
+DEFAULT_BODY_BIND = with_port(THOR_ADDRESS, BODY_TOKEN_PORT)
+# The hand controller id the reviewed Thor entry pins for the Revo2 agent.
+DEFAULT_HAND_CONTROLLER_ID = 'pico-revo2-policy-r1'
 
 
 def _now_default():
@@ -689,13 +701,56 @@ class LiveReplayGuard:
         self.source.close()
 
 
-def publish_replay_hands(hands, guard, row, command, source, now, *, print_line=print):
+def advance_auto_hands(hands, source, state, now, *, print_line=print):
+    """Automatic arm -> enable, driven by the agent's own acknowledged mode.
+
+    This mirrors the continuous-control interlock, including its two hard-won
+    details: a first ``arm`` can be rejected while the body heartbeat settles, so
+    re-arming while the agent still reports ``disarm`` is deliberate; and
+    ``enable`` needs a live target, so it waits for the next tick instead of
+    raising during an ordinary gap. ``state`` carries the retry deadline and the
+    last message so a persistent condition is printed once, not every 2 ms.
+    """
+    from md_wla_body_control import hand_agent_reported
+
+    if now < state['next_ns']:
+        return
+    reported, fault = hand_agent_reported(source)
+    if fault:
+        state['next_ns'] = now + AUTO_HAND_RETRY_NS
+        if state['block'] != ('fault', fault):
+            state['block'] = ('fault', fault)
+            print_line('hand auto: agent reports fault ' + repr(fault)
+                       + '; hands stay disarmed')
+        return
+    state['block'] = None
+    if hands.mode in (None, 'arm') and reported == 'disarm':
+        hands.request_mode('arm')
+        state['next_ns'] = now + AUTO_HAND_RETRY_NS
+        print_line('hand arm: automatic (agent accepted_mode=disarm)')
+    elif hands.mode == 'arm' and reported == 'arm':
+        if hands.can_enable(now):
+            hands.request_mode('enable')
+            state['next_ns'] = now + AUTO_HAND_RETRY_NS
+            print_line('hand enable: automatic (agent accepted_mode=arm, '
+                       'target_source=' + str(hands.target_source) + ')')
+        else:
+            state['next_ns'] = now + AUTO_HAND_RETRY_NS
+            if state['block'] != 'no_target':
+                state['block'] = 'no_target'
+                print_line('hand enable: waiting for a current plan row; retrying every '
+                           + str(AUTO_HAND_RETRY_NS // 1_000_000) + ' ms')
+
+
+def publish_replay_hands(hands, guard, row, command, source, now, *, print_line=print,
+                         auto=None):
     """The only place replay may publish a hand command.
 
     ``offer_row`` publishes immediately in enable mode, so gating only ``tick()``
     would let a target reach the hardware while the body heartbeat is missing.
     Both paths therefore run under the same live gate, and losing readiness
-    disarms instead of holding a stale target.
+    disarms instead of holding a stale target. ``auto`` is the automatic
+    arm/enable state, used only when the operator typed nothing.
     """
     if hands is None:
         return None
@@ -707,6 +762,8 @@ def publish_replay_hands(hands, guard, row, command, source, now, *, print_line=
     elif hands.mode not in (None, 'disarm'):
         hands.request_mode('disarm')
         hands.mode, hands.last_row = None, None
+        if auto is not None:
+            auto['next_ns'] = 0
     if command in ('arm', 'enable', 'hold'):
         if body_ready:
             from md_wla_body_control import request_hand_mode
@@ -717,29 +774,43 @@ def publish_replay_hands(hands, guard, row, command, source, now, *, print_line=
     elif command == 'disarm':
         hands.request_mode('disarm')
         hands.mode, hands.last_row = None, None
+    elif command is None and auto is not None and body_ready:
+        # An explicit typed command always wins: this branch only runs when the
+        # operator typed nothing, exactly like the continuous-control interlock.
+        advance_auto_hands(hands, source, auto, now, print_line=print_line)
     return body_ready
 
 
 def run_live(args, *, plan, selection, now_ns=_now_default, sleep=_sleep_default):
     """Publish to the robot. Every gate below is mandatory, not advisory."""
     if not args.permit_body_actuation:
-        raise ReplayError('live replay requires --permit-body-actuation')
+        raise ReplayError('body publication was withheld with --no-permit-body-actuation; '
+                          'nothing is published')
     output = args.output.resolve()
     if 'experiments' not in output.parts:
         raise ReplayError('live replay output must be under experiments')
     decoder = resolve_decoder_compatibility(
         plan, bundle_root=selection.bundle_path, evidence_path=args.decoder_evidence,
         payload_dir=args.sonic_payload)
-    if not decoder.verified:
-        raise ReplayError('refusing robot publication: decoder identity is '
-                          + decoder.status + ' (' + decoder.reason + ')')
     # Every gate above runs before this directory exists, so a refused live run
     # leaves no evidence directory that could look like an attempted replay.
     output.mkdir(parents=True, exist_ok=False)
-    if hashlib.sha256(args.site.read_bytes()).hexdigest() != args.site_sha256:
+    # Decoder identity is reported, not enforced: the operator decides. A real
+    # mismatch is always announced; "unresolved" is only echoed when the operator
+    # supplied evidence or a payload, because that means they asked the question.
+    if decoder.status == 'mismatch' or (not decoder.verified and
+                                       (args.decoder_evidence or args.sonic_payload)):
+        print('WARNING: decoder identity is ' + decoder.status + ' (' + decoder.reason
+              + '); publication continues, this run is annotated in report.json',
+              file=sys.stderr, flush=True)
+    # Pins are optional: given one, it must match; absent, the observed digest is
+    # recorded so the run is still auditable without a second operator argument.
+    site_digest = hashlib.sha256(args.site.read_bytes()).hexdigest()
+    if args.site_sha256 is not None and site_digest != args.site_sha256:
         raise ReplayError('site profile changed since it was reviewed')
-    if hashlib.sha256(args.observation_binding.read_bytes()).hexdigest() != \
-            args.observation_binding_sha256:
+    binding_digest = hashlib.sha256(args.observation_binding.read_bytes()).hexdigest()
+    if (args.observation_binding_sha256 is not None
+            and binding_digest != args.observation_binding_sha256):
         raise ReplayError('observation binding changed since it was reviewed')
     binding = read_json(args.observation_binding)
     boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
@@ -751,6 +822,10 @@ def run_live(args, *, plan, selection, now_ns=_now_default, sleep=_sleep_default
         schema=SCHEMA, mode='live', source=args.source, passed=False,
         model_selection=selection.as_record(), bundle_id=selection.bundle_id,
         plan=plan.as_record(), decoder=decoder.as_record(),
+        decoder_gate='report_only',
+        site_sha256=site_digest, observation_binding_sha256=binding_digest,
+        pins_verified=(args.site_sha256 is not None
+                       or args.observation_binding_sha256 is not None),
         robot_commands_sent=0, robot_command_sockets=1, serial_ports_opened=False,
         physical_execution_verified=False, native_receiver_validated=False,
         hands_sent=False, current_robot_observations=True,
@@ -827,8 +902,15 @@ def run_live(args, *, plan, selection, now_ns=_now_default, sleep=_sleep_default
                 session_id=session, plan_id=f'gt-{plan.plan_sha256[:8]}',
                 clock=clock, robot_boot_id=clock.robot_boot_id)
         console = ConsoleCommands(accepted=HAND_OPERATOR_COMMANDS) if hands else None
-        print('DATASET REPLAY LIVE: ] stand, [ hand over, then arm/enable if permitted; '
-              'STOP only stops publication, never the robot.', flush=True)
+        # The standard Thor entry passes --auto-hand-sequence, so replay offers the
+        # same mechanical arm -> enable progression. A typed command still wins.
+        auto_hands = ({'next_ns': 0, 'block': None}
+                      if hands is not None and args.auto_hand_sequence else None)
+        report['hand_auto_sequence'] = auto_hands is not None
+        print('DATASET REPLAY LIVE: ] stand, [ hand over, hands '
+              + ('arm/enable automatically' if auto_hands is not None
+                 else 'wait for typed arm/enable')
+              + '; STOP only stops publication, never the robot.', flush=True)
         while now_ns() < playback_end:
             command = console.poll() if console is not None else None
             if command == 'stop':
@@ -858,7 +940,8 @@ def run_live(args, *, plan, selection, now_ns=_now_default, sleep=_sleep_default
             else:
                 row = stream.emit_once(now_ns=now_ns)
             publish_replay_hands(hands, guard, row, command, source, now_ns(),
-                                 print_line=lambda line: print(line, flush=True))
+                                 print_line=lambda line: print(line, flush=True),
+                                 auto=auto_hands)
             sleep(0.002)
         if pump is not None:
             pump.stop('replay_window_complete')
@@ -919,7 +1002,8 @@ def run_live(args, *, plan, selection, now_ns=_now_default, sleep=_sleep_default
     return report
 
 
-def main(argv=None):
+def build_parser():
+    """The CLI, exposed so the defaults themselves are testable."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     modes = parser.add_subparsers(dest='mode', required=True)
@@ -944,15 +1028,40 @@ def main(argv=None):
 
     live = modes.add_parser('live')
     common(live)
-    live.add_argument('--permit-body-actuation', action='store_true')
-    live.add_argument('--permit-hand-actuation', action='store_true')
-    live.add_argument('--body-bind', required=True)
+    live.add_argument('--root', type=Path, required=True,
+                      help='deployment root; site and observation binding default under it')
+    # Both permits are on by default, matching how the Thor entry is driven today:
+    # the consent lives in a reviewed file, not in a per-run flag the operator
+    # retypes. --no-permit-* withdraws it for a single run.
+    live.add_argument('--permit-body-actuation', dest='permit_body_actuation',
+                      action='store_true', default=True,
+                      help='default: allowed (use --no-permit-body-actuation to withhold)')
+    live.add_argument('--no-permit-body-actuation', dest='permit_body_actuation',
+                      action='store_false')
+    live.add_argument('--permit-hand-actuation', dest='permit_hand_actuation',
+                      action='store_true', default=True,
+                      help='default: allowed (use --no-permit-hand-actuation to withhold)')
+    live.add_argument('--no-permit-hand-actuation', dest='permit_hand_actuation',
+                      action='store_false')
+    # Auto arm/enable is the default, matching the Thor entry this deployment is
+    # driven with. --no-auto-hand-sequence restores fully manual control.
+    live.add_argument('--auto-hand-sequence', dest='auto_hand_sequence',
+                      action='store_true', default=True,
+                      help='default: advance arm -> enable once the body heartbeat is '
+                           'enabled; a typed command still takes precedence')
+    live.add_argument('--no-auto-hand-sequence', dest='auto_hand_sequence',
+                      action='store_false',
+                      help='wait for typed arm/enable instead')
+    live.add_argument('--body-bind', default=DEFAULT_BODY_BIND,
+                      help='body token endpoint (default: Thor 5556)')
     live.add_argument('--hand-command-endpoint')
-    live.add_argument('--hand-controller-id')
-    live.add_argument('--site', type=Path, required=True)
-    live.add_argument('--site-sha256', required=True)
-    live.add_argument('--observation-binding', type=Path, required=True)
-    live.add_argument('--observation-binding-sha256', required=True)
+    live.add_argument('--hand-controller-id', default=DEFAULT_HAND_CONTROLLER_ID)
+    live.add_argument('--site', type=Path, help='default: <root>/deploy/site.json')
+    live.add_argument('--site-sha256', help='optional pin; compared only when given')
+    live.add_argument('--observation-binding', type=Path,
+                      help='default: <root>/service/observation-binding.json')
+    live.add_argument('--observation-binding-sha256',
+                      help='optional pin; compared only when given')
     live.add_argument('--clock-map', type=Path, required=True)
     live.add_argument('--clock-evidence', type=Path, required=True)
     live.add_argument('--observation-lease-ms', type=int)
@@ -960,7 +1069,21 @@ def main(argv=None):
                       default=START_POSE_TOLERANCE_RAD)
     live.add_argument('--ready-timeout-s', type=float, default=60.0)
 
-    args = parser.parse_args(argv)
+    return parser
+
+
+def resolve_live_paths(args):
+    """Derive the reviewed artifacts from one root; explicit flags still win."""
+    args.site = args.site or args.root / 'deploy/site.json'
+    args.observation_binding = (args.observation_binding
+                                or args.root / 'service/observation-binding.json')
+    return args
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    if args.mode == 'live':
+        resolve_live_paths(args)
     selection = load_selection(args.bundle)
     plan = load_replay_plan(args.package)
     if args.source == 'prediction' and not plan.video.get('path'):

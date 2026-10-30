@@ -12,6 +12,74 @@
 "部署数值一致性"需要单独的训练侧参考前向，本工具默认报告 `unverified`，
 不会用"预测误差小"冒充一致。
 
+## Quick start
+
+三步：数据主机打包 → Thor 无动作验证 → Thor 真机回放（可选）。
+
+### 0. 准备回放包（数据主机，一次性）
+
+```bash
+REPO=/home/sia_luo/Project/md_wla_brainco
+DATA=/data/nas_ray/dataset/robot_data/g1-revo2/2026-10-28/white-block-blue-plate-2
+VIEW=$DATA-view-r1
+
+python3 -B "$REPO/scripts/prepare_revo2_replay.py" inspect --raw "$DATA"
+python3 -B "$REPO/scripts/prepare_revo2_replay.py" view  --raw "$DATA" --output "$VIEW"
+python3 -B "$REPO/scripts/prepare_revo2_replay.py" plan \
+  --raw "$DATA" --view "$VIEW" --episode 0 --duration-s 8 \
+  --output /tmp/replay-white-block-ep0 --verify-training-loader
+
+scp -r /tmp/replay-white-block-ep0 \
+  mondo-thor:/home/nvidia/lsy/md_wla_depoly/g1_brainco/assets/
+```
+
+### 1. 无动作验证（Thor，安全，随时可跑）
+
+```bash
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+source .venv-md-wla-thor/bin/activate
+PKG=assets/replay-white-block-ep0
+# 用当前部署的模型包；与 md_wla_thor_live.sh 的默认 bundle 保持一致
+BUNDLE=${MD_WLA_BUNDLE:-releases/md_wla-revo2-job76639-step540/bundle}
+
+# 真值动作回放：验证动作表示 + protocol v4 + 传输
+python3 -B tools/md_wla_dataset_replay.py capture \
+  --package "$PKG" --bundle "$BUNDLE" --source ground-truth \
+  --output "$PWD/experiments/replay-gt-$(date -u +%Y%m%dT%H%M%SZ)"
+
+# 数据集观测 → 真实模型 → 预测动作，并给出与真值的误差
+python3 -B tools/md_wla_dataset_replay.py capture \
+  --package "$PKG" --bundle "$BUNDLE" --source prediction \
+  --output "$PWD/experiments/replay-pred-$(date -u +%Y%m%dT%H%M%SZ)"
+```
+
+两个命令都不建身体/手部命令 socket，`report.json` 里 `robot_command_sockets=0`。
+
+### 2. 真机回放（Thor，现场确认安全后）
+
+```bash
+python3 -B tools/md_wla_dataset_replay.py live \
+  --root "$PWD" --package "$PKG" --bundle "$BUNDLE" --source prediction \
+  --output "$PWD/experiments/replay-live-$(date -u +%Y%m%dT%H%M%SZ)" \
+  --clock-map service/clock-mapping.json \
+  --clock-evidence experiments/clock/<probe>.json
+```
+
+默认值与现在的常跑链路一致，不用再加长参数：
+
+- 两个动作许可（身体、双手）**默认开启**，和 `md_wla_thor_live.sh` 把 permit 写死的行为一致；
+  要临时收掉用 `--no-permit-body-actuation` / `--no-permit-hand-actuation`。
+- 双手**自动** `arm → enable`（同 `--auto-hand-sequence`）；手动输入 `arm`/`enable`/`hold`/`disarm`
+  仍然优先；要完全手动加 `--no-auto-hand-sequence`。
+- `--site` 默认 `<root>/deploy/site.json`，`--observation-binding` 默认
+  `<root>/service/observation-binding.json`；`--site-sha256` / `--observation-binding-sha256`
+  是可选的固定值，给了才比对，没给就把实际哈希写进报告。
+- 身体端口默认 Thor `192.168.103.188:5556`，手部 controller id 默认
+  `pico-revo2-policy-r1`；需要时用 `--body-bind` / `--hand-controller-id` 覆盖。
+
+操作顺序：机器人终端 `]` 站立 → Thor 启动本命令 → 机器人 `[` 交权 → 手部自动使能。
+停止：Thor 输入 `STOP` **只停发布**；机器人本地 `o`/`O` 或硬件急停才是停止。
+
 ## 1. 支持的两条动作来源
 
 | `--source` | 输入 | 发出什么 | 用途 |
@@ -24,30 +92,7 @@
 ## 2. 在数据主机上准备回放包
 
 `prepare_revo2_replay.py` 需要同时具备原始数据、30 Hz 训练视图和已安装的
-训练包（`md_wla.data.*`）。它在数据集主机上运行，例如 H100：
-
-下面的 `REPO` 是这台主机上本仓库的位置，按实际路径替换；数据集路径同理。
-
-```bash
-REPO=/home/sia_luo/Project/md_wla_brainco   # 数据集主机上的仓库路径
-cd "$REPO"
-DATA=/data/nas_ray/dataset/robot_data/g1-revo2/2026-10-28/white-block-blue-plate-2
-
-# 只读清点：schema、fps、episode 数、任务文本、采集侧 sonic_commit、decoder 身份
-python3 -B scripts/prepare_revo2_replay.py inspect --raw "$DATA"
-
-# 生成 30 Hz 视图（训练包自己的 prepare_revo2_view，本仓库不复制该算法）
-python3 -B scripts/prepare_revo2_replay.py view \
-  --raw "$DATA" --output /data/nas_ray/dataset/robot_data/g1-revo2/2026-10-28/white-block-blue-plate-2-view-r1
-
-# 抽取一个 episode 的短片段为回放包
-python3 -B scripts/prepare_revo2_replay.py plan \
-  --raw "$DATA" \
-  --view /data/nas_ray/dataset/robot_data/g1-revo2/2026-10-28/white-block-blue-plate-2-view-r1 \
-  --episode 0 --start-s 0 --duration-s 8 \
-  --output /tmp/replay-white-block-ep0-r1 \
-  --verify-training-loader
-```
+训练包（`md_wla.data.*`）。命令见 Quick start 第 0 步；下面只说明它为什么这样做：
 
 要点：
 
@@ -60,33 +105,14 @@ python3 -B scripts/prepare_revo2_replay.py plan \
   是错的（该数据集 637 行对应 395 个视频帧）。
 - 无效动作/无效 token 不会填零或插值；回放遇到无效区间直接中止。
 - 输出目录必须不存在，工具不会覆盖既有证据。
+- `inspect` 只读：它给出 schema/fps/episode 数、任务文本、采集侧 `sonic_commit`，
+  以及录制是否记录了 decoder 身份。
 
-回放包只有 `plan.json`、`episode.mp4` 和 `prepare-report.json`，可整体拷到 Thor：
-
-```bash
-scp -r /tmp/replay-white-block-ep0-r1 mondo-thor:/home/nvidia/lsy/md_wla_depoly/g1_brainco/assets/replay-white-block-ep0-r1
-```
+回放包只有 `plan.json`、`episode.mp4` 和 `prepare-report.json`，可整体拷到 Thor。
 
 ## 3. 无动作验证（默认，不建任何命令 socket）
 
-```bash
-cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
-source .venv-md-wla-thor/bin/activate
-BUNDLE=releases/md_wla-revo2-job76385-step1000/bundle
-PKG=assets/replay-white-block-ep0-r1
-
-# 真值回放：抓取按原始节奏编码的 protocol-v4 报文
-python3 -B tools/md_wla_dataset_replay.py capture \
-  --package "$PKG" --bundle "$BUNDLE" --source ground-truth \
-  --output "$PWD/experiments/dataset-replay-gt-$(date -u +%Y%m%dT%H%M%SZ)"
-
-# 预测回放：真实模型服务 + 真实发送器核心，仍然只写内存
-python3 -B tools/md_wla_dataset_replay.py capture \
-  --package "$PKG" --bundle "$BUNDLE" --source prediction \
-  --output "$PWD/experiments/dataset-replay-pred-$(date -u +%Y%m%dT%H%M%SZ)"
-```
-
-这两个命令会连接本机模型服务（`prediction` 需要），但**不会**创建身体或手部
+Quick start 第 1 步的两个命令会连接本机模型服务（`prediction` 需要），但**不会**创建身体或手部
 命令 socket，报告里 `robot_command_sockets=0`、`robot_commands_sent=0`、
 `published_packets=0`。
 
@@ -131,43 +157,56 @@ python3 -B tools/md_wla_dataset_replay.py capture \
 
 真机回放要求**全部**满足，缺一项即拒绝：
 
-1. `--permit-body-actuation`；双手另需 `--permit-hand-actuation` 与
-   `--hand-controller-id`。
-2. 站点 `--site` / `--site-sha256`、观测绑定
-   `--observation-binding` / `--observation-binding-sha256`、测量时钟
-   `--clock-map` / `--clock-evidence`：哈希不符或时钟不覆盖本次窗口都拒绝。
-3. **decoder 身份已验证**：采集侧、bundle、机器人实际 SONIC 载荷必须指向同一个
-   decoder。`assets/sonic-v1_1/model_decoder.onnx` 通过 `--sonic-payload` 参与比对。
-4. 身体心跳 `enabled`（操作者已在机器人终端按 `]`），且**当前实测姿态**与所选
+1. 两个动作许可默认开启；只在下述安全条件满足后才会真正发包，要收掉许可用
+   `--no-permit-body-actuation` / `--no-permit-hand-actuation`。
+2. 站点、观测绑定与测量时钟：站点/绑定默认从 `--root` 推出，给 `--site-sha256` /
+   `--observation-binding-sha256` 时才比对哈希（不符即拒绝）；时钟不覆盖本次窗口即拒绝。
+3. 身体心跳 `enabled`（操作者已在机器人终端按 `]`），且**当前实测姿态**与所选
    片段起始姿态之差在 `--start-pose-tolerance-rad`（默认 0.30 rad）内。
-5. 实时观测持续新鲜：`require_fresh` 失败即停止发布并尽力 disarm 双手。
+4. 实时观测持续新鲜：`require_fresh` 失败即停止发布并尽力 disarm 双手。
+
+**decoder 身份不是门控。** 传入 `--decoder-evidence` / `--sonic-payload` 时工具会核对
+采集侧、bundle 与机器人载荷是否同一个 decoder，结果写进 `report.json` 的 `decoder`
+并在不一致时向 stderr 打印一条 `WARNING`；它不会阻止发布。`report.decoder_gate`
+固定为 `report_only`，便于事后区分"评估过"和"没评估"。
 
 命令形态：
 
 ```bash
 python3 -B tools/md_wla_dataset_replay.py live \
-  --package "$PKG" --bundle "$BUNDLE" --source prediction \
-  --output "$PWD/experiments/dataset-replay-live-$(date -u +%Y%m%dT%H%M%SZ)" \
-  --permit-body-actuation \
-  --site "$PWD/deploy/site.json" --site-sha256 <sha256> \
-  --observation-binding "$PWD/service/observation-binding.json" \
-  --observation-binding-sha256 <sha256> \
-  --clock-map "$PWD/service/clock-mapping.json" \
-  --clock-evidence "$PWD/experiments/clock/<probe>.json" \
-  --sonic-payload "$PWD/assets/sonic-v1_1" \
-  --decoder-evidence "$PWD/assets/inputs/decoder-evidence.json" \
-  --body-bind tcp://192.168.103.188:5556
+  --root "$PWD" --package "$PKG" --bundle "$BUNDLE" --source prediction \
+  --output "$PWD/experiments/replay-live-$(date -u +%Y%m%dT%H%M%SZ)" \
+  --clock-map service/clock-mapping.json \
+  --clock-evidence experiments/clock/<probe>.json
 ```
 
-手臂/使能仍由操作者在 Thor 终端输入 `arm` / `enable`（或 `hold` / `disarm`），
+需要覆盖时才用的参数：
+
+| 参数 | 默认 |
+| --- | --- |
+| `--permit-body-actuation` / `--no-permit-body-actuation` | 开启 |
+| `--permit-hand-actuation` / `--no-permit-hand-actuation` | 开启 |
+| `--auto-hand-sequence` / `--no-auto-hand-sequence` | 自动 arm→enable 开启 |
+| `--site` | `<root>/deploy/site.json` |
+| `--observation-binding` | `<root>/service/observation-binding.json` |
+| `--body-bind` | `tcp://192.168.103.188:5556`（Thor 自己的身体 token 端口） |
+| `--hand-controller-id` | `pico-revo2-policy-r1` |
+| `--start-pose-tolerance-rad` | `0.30` |
+
+自动序列与连续控制链路一致：身体心跳 `enabled` 之后自动 `arm`，代理确认 `arm` 后再
+`enable`；`enable` 必须有当前计划行，没有就等下一拍并只打印一次原因。两点踩过的坑也照搬：
+首次 `arm` 可能因心跳未稳被拒，因此"本地 mode 已是 arm 而代理仍报 disarm"会重发 `arm`；
+代理报 fault 时保持 disarm。操作者手动输入的 `arm`/`enable`/`hold`/`disarm` **优先**，
+自动推进只在没有输入时生效，`--no-auto-hand-sequence` 则完全不自动。
+
 身体交权仍是机器人本地 `[`。`offer_row()` 在 enable 模式会立即发包，所以它和
 `tick()` **同时**受心跳门控制；心跳丢失即 disarm，不保留旧目标。
 
 ### decoder 证据格式
 
 当前数据集（2026-10-28 采集）的 sidecar 只记录 `sonic_commit`，**没有 decoder
-SHA-256**，因此默认是 `unresolved`：可以离线验证，真机回放会被拒绝。补证据需要
-从采集侧 SONIC 发布物得到 decoder 哈希，写成：
+SHA-256**，因此默认报告 `unresolved`。补证据需要从采集侧 SONIC 发布物得到 decoder
+哈希，写成（可选，只影响报告内容，不阻止回放）：
 
 ```json
 {
@@ -180,9 +219,9 @@ SHA-256**，因此默认是 `unresolved`：可以离线验证，真机回放会�
 }
 ```
 
-工具会交叉核对：证据的 commit 必须等于数据记录、decoder 必须等于 bundle 的
-`fingerprints.decoder`、且等于传给 `--sonic-payload` 的载荷哈希。任何不一致都
-报告 `mismatch` 并拒绝真机。
+工具会交叉核对：证据的 commit 是否等于数据记录、decoder 是否等于 bundle 的
+`fingerprints.decoder`、是否等于传给 `--sonic-payload` 的载荷哈希。结论是
+`verified` / `unresolved` / `mismatch`，仅用于报告与告警。
 
 ## 6. 第一次验收建议
 
@@ -193,13 +232,28 @@ SHA-256**，因此默认是 `unresolved`：可以离线验证，真机回放会�
 - 数据集观测驱动预测是**开环**输入回放：现场物体位置变化不会重新感知，
   不能当作自主任务执行验收。
 - 真机前必须确认：可靠支撑、硬件急停在位、操作者已按 `]` 站立、起始姿态接近录制
-  起点、decoder 证据已补齐。
+  起点；decoder 身份结论（若已评估）记在报告里。
 
-## 7. 已知边界
+## 7. 保留的哈希及其用途
+
+不是所有东西都值得做哈希；这里只保留四类，其余（例如仅供人看的格式校验）已删除。
+
+| 哈希 | 防止什么 | 不通过时 |
+| --- | --- | --- |
+| `plan.json` 的 SHA-256 | 请求身份绑定：`request_id` 前缀用它，报告用它对上"跑的是哪一份包" | 仅作为身份记录 |
+| `episode.mp4` 的 SHA-256 | 包里的锚点写死了视频帧号，视频被替换或重编码会让模型看到别的像素 | 加载即拒绝 |
+| site / observation binding 的 `--*-sha256` | 复核过的站点与绑定文件在运行前被改 | 拒绝启动（与连续控制入口同一约定） |
+| capture / bundle / payload 的 decoder 身份 | 录制的 token 由哪个 SONIC decoder 产生，与机器人实际解码的是否同一个 | 仅报告 `unresolved`/`mismatch` 并告警，不拦发布 |
+
+64 维 token 本身不自描述，数据 sidecar 只记录 `sonic_commit`，而部署侧改过 SONIC
+版本（v1.0 → v1.1）。因此"这批 token 能不能喂给这台 decoder"只能靠显式的
+decoder SHA-256 判断；是否据此放行由操作者决定，工具只负责把结论摆出来。
+
+## 8. 已知边界
 
 - 只支持 Revo2 `raw_state41` 契约，单 episode、单次播放、1:1 速度。
 - 真值回放不保证复现原轨迹：SONIC decoder 是闭环的，token 只在相同状态附近才有
-  相近含义。这也是必须核对 decoder 身份的原因。
+  相近含义。这也是报告里保留 decoder 身份字段的原因。
 - 报告中的 `physical_execution` 永远是 `unverified`，除非接入 native 目标遥测与
   实测关节；DDS 写入成功不是执行器确认。
 - 工具不启动模型服务、控制器或串口代理，也不切换 SONIC 版本。

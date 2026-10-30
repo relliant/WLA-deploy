@@ -9,7 +9,7 @@ replay host; that host then needs neither PyArrow nor the training reader.
 Three subcommands, each writing something new and never overwriting:
 
 * ``inspect``  inventory and provenance of a raw capture, plus the decoder
-  identity question that decides whether hardware replay can ever be allowed.
+  identity the replay host would report (it is recorded, not enforced).
 * ``view``     publish the training-owned 30 Hz view (no reimplementation here).
 * ``plan``     extract one episode window: recorded ground truth at its original
   cadence, and the 30 Hz anchors with the exact history rows a training sample
@@ -110,11 +110,11 @@ def inspect(args):
             'capture_decoder_sha256': decoder[0] if decoder else None,
             'location': decoder[1] if decoder else None,
             'note': ('capture records no SONIC decoder SHA-256; hardware replay stays '
-                     'refused until --decoder-evidence names one'
+                     'unverified unless --decoder-evidence names one'
                      if not decoder else 'capture names a decoder; compare it with the '
                                          'bundle and the installed payload'),
         },
-        'hardware_replay': 'refused until capture, bundle and payload name one decoder',
+        'hardware_replay': 'allowed; decoder identity is reported, not enforced',
     }
     print(json.dumps(report, indent=2))
     return report
