@@ -23,7 +23,8 @@ Report (one JSON object on stdout). Progress and retries go to stderr.
 ``preflight`` performs no network access and no writes: it validates the target
 path and compares free space against ``expected_bytes``. ``manifest`` only proves
 credentials, addressing and the manifest itself (no writes, no payload).
-``pull`` fetches the manifest, downloads into
+``repair`` completes an existing release that is missing or has a corrupted file
+(only the affected files are transferred). ``pull`` fetches the manifest, downloads into
 ``<root>/releases/.relay-partial/<release>`` (so an interrupted run resumes),
 verifies size and SHA-256 per file, then renames the staging directory into
 place atomically.
@@ -178,15 +179,15 @@ def validate_request(request):
     if not isinstance(request, dict):
         raise ValueError('request must be a JSON object')
     mode = request.get('mode')
-    if mode not in ('preflight', 'manifest', 'pull'):
-        raise ValueError('mode must be preflight, manifest or pull')
+    if mode not in ('preflight', 'manifest', 'pull', 'repair'):
+        raise ValueError('mode must be preflight, manifest, pull or repair')
     expected = request.get('expected_bytes')
     if type(expected) is not int or expected <= 0:
         raise ValueError('expected_bytes must be a positive integer')
     context = {'mode': mode, 'root': validate_root(request['root']),
                'release': validate_release(request['release']),
                'expected_bytes': expected}
-    if mode in ('manifest', 'pull'):
+    if mode in ('manifest', 'pull', 'repair'):
         credentials = request.get('credentials')
         if (not isinstance(credentials, dict)
                 or not isinstance(credentials.get('access_key_id'), str)
@@ -365,12 +366,49 @@ def describe_manifest(context):
             'created_at': manifest.get('created_at')}
 
 
+def repair(context):
+    """Complete an existing release by fetching only what is missing or corrupt."""
+    target = context['target']
+    if not target.is_dir():
+        raise ValueError('repair needs an existing release directory: ' + str(target))
+    manifest, total, manifest_key = load_manifest(context)
+    bundle_root = target / BUNDLE_DIRECTORY
+    started = time.time()
+    fetched = 0
+    verified = 0
+    for entry in sorted(manifest['files'], key=lambda item: -item['bytes']):
+        relative = safe_relative_path(entry['path'])
+        destination = bundle_root / relative
+        if destination.is_file() and destination.stat().st_size == entry['bytes']:
+            if file_sha256(destination) == entry['sha256']:
+                verified += 1
+                continue
+            destination.unlink()
+        elif destination.exists():
+            destination.unlink()
+        key = '%s/%s/%s/%s' % (context['prefix'], context['release'],
+                               BUNDLE_DIRECTORY, relative.as_posix())
+        print('repair %s (%d bytes)' % (relative.as_posix(), entry['bytes']),
+              file=sys.stderr, flush=True)
+        download_object(context, key, destination, entry['bytes'], entry['sha256'])
+        fetched += 1
+    (target / MANIFEST_NAME).write_text(
+        json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + '\n', encoding='utf-8')
+    return {'ok': True, 'mode': 'repair', 'release': context['release'],
+            'target': str(target), 'files': len(manifest['files']),
+            'verified': verified, 'fetched': fetched,
+            'manifest_key': manifest_key,
+            'seconds': round(time.time() - started, 3)}
+
+
 def main():
     try:
         request = json.load(sys.stdin)
         context = validate_request(request)
         if context['mode'] == 'pull':
             report = pull(context)
+        elif context['mode'] == 'repair':
+            report = repair(context)
         elif context['mode'] == 'manifest':
             report = describe_manifest(context)
         else:

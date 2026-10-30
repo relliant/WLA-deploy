@@ -83,10 +83,12 @@ def test_render_unit_can_install_a_new_episode_waiver():
     assert f"MD_WLA_ALLOW_MISSING_REVO2_EPISODES={waiver}" in rendered
 
 
-def test_render_unit_drops_approval_lines_the_model_does_not_need():
+def test_render_unit_keeps_an_approval_line_it_was_not_given():
+    # Approvals are identity-scoped: a value naming another checkpoint is inert,
+    # and the template documents why it stays.
     rendered = relay.render_unit(TEMPLATE, "/b", "/m")
-    assert "MD_WLA_ALLOW_MISSING_REVO2_EPISODES" not in rendered
-    assert "MD_WLA_ALLOW_DIRTY_REVO2_SOURCE" not in rendered
+    assert "MD_WLA_ALLOW_MISSING_REVO2_EPISODES" in rendered
+    assert "MD_WLA_ALLOW_DIRTY_REVO2_SOURCE" in rendered
     assert "MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1" in rendered
 
 
@@ -115,6 +117,21 @@ def test_installed_unit_without_the_new_approval_line_is_not_drift():
     installed = relay.render_unit(TEMPLATE, f"{ROOT}/releases/old/bundle",
                                   f"{ROOT}/releases/old/backbone", None, None)
     assert relay.unit_drift(installed, TEMPLATE) is None
+
+
+def test_template_comments_are_not_drift():
+    # A unit installed before the template gained its explanatory comments is not
+    # an operator edit: only directives count.
+    installed = "\n".join(
+        line for line in TEMPLATE.splitlines()
+        if not line.strip().startswith("#")
+        and "MD_WLA_ALLOW_DIRTY_REVO2_SOURCE" not in line) + "\n"
+    assert relay.unit_drift(installed, TEMPLATE) is None
+
+
+def test_a_real_extra_directive_is_still_drift():
+    installed = TEMPLATE.replace("KillMode=mixed", "KillMode=mixed\nLimitNOFILE=65535")
+    assert relay.unit_drift(installed, TEMPLATE) is not None
 
 
 def test_installed_unit_with_an_extra_setting_is_drift():
@@ -321,6 +338,19 @@ def test_puller_requires_credentials_and_storage_for_a_pull(tmp_path):
     assert puller.validate_request(request)["prefix"] == "p"
 
 
+def test_puller_accepts_a_repair_request_for_an_existing_release(tmp_path):
+    root = make_root(tmp_path)
+    (root / "releases" / RELEASE).mkdir()
+    request = preflight_request(root)
+    request.update(mode="repair",
+                   credentials={"access_key_id": "id", "access_key_secret": "secret"},
+                   bucket="bucket", endpoint="https://oss.example.com", prefix="p")
+    context = puller.validate_request(request)
+    assert context["mode"] == "repair"
+    with pytest.raises(ValueError):
+        puller.repair({"target": root / "releases" / "absent", "release": RELEASE})
+
+
 def test_puller_rejects_a_non_integer_size(tmp_path):
     request = preflight_request(make_root(tmp_path))
     request["expected_bytes"] = "1024"
@@ -361,8 +391,13 @@ def test_uploader_reads_the_bundle_checksum_manifest(tmp_path):
     bundle, manifest = make_bundle(tmp_path)
     parsed, records = uploader.bundle_files(bundle)
     assert parsed["schema"] == manifest["schema"]
-    assert set(records) == {"normalization.json", "processor/tokenizer.json"}
+    # bundle.json lists the other files but not itself, and every consumer needs
+    # it, so the relay must carry it as well.
+    assert set(records) == {"normalization.json", "processor/tokenizer.json", "bundle.json"}
     assert records["normalization.json"]["bytes"] == len(b'{"statistics_hash": "abc"}')
+    assert records["bundle.json"]["bytes"] == (bundle / "bundle.json").stat().st_size
+    assert records["bundle.json"]["sha256"] == hashlib.sha256(
+        (bundle / "bundle.json").read_bytes()).hexdigest()
 
 
 def test_uploader_refuses_a_bundle_directory_that_disagrees_with_bundle_json(tmp_path):
@@ -380,7 +415,7 @@ def test_uploader_manifest_carries_the_storage_layout_and_checksums(tmp_path):
     assert manifest["release"] == RELEASE
     assert manifest["storage"]["bucket"] == "bucket"
     assert [entry["path"] for entry in manifest["files"]] == [
-        "normalization.json", "processor/tokenizer.json"]
+        "bundle.json", "normalization.json", "processor/tokenizer.json"]
     assert all(len(entry["sha256"]) == 64 for entry in manifest["files"])
 
 

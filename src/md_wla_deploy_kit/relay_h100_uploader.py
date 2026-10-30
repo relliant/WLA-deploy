@@ -70,8 +70,14 @@ def file_sha256(path):
 
 
 def bundle_files(bundle_dir):
-    """Return the bundle manifest's file records keyed by relative posix path."""
-    manifest = json.loads((bundle_dir / 'bundle.json').read_text(encoding='utf-8'))
+    """Return every file of the bundle, including ``bundle.json`` itself.
+
+    ``bundle.json`` lists the other files but is not listed by itself, and every
+    consumer refuses a bundle without it, so the relay has to carry it too.
+    """
+    manifest_path = bundle_dir / 'bundle.json'
+    raw_manifest = manifest_path.read_bytes()
+    manifest = json.loads(raw_manifest)
     files = manifest.get('files')
     if not isinstance(files, dict) or not files:
         raise ValueError('bundle.json lists no files')
@@ -88,6 +94,8 @@ def bundle_files(bundle_dir):
     if present != expected:
         raise ValueError('bundle directory does not match bundle.json: missing=%s unlisted=%s'
                          % (sorted(expected - present), sorted(present - expected)))
+    records['bundle.json'] = {'bytes': len(raw_manifest),
+                              'sha256': hashlib.sha256(raw_manifest).hexdigest()}
     return manifest, records
 
 

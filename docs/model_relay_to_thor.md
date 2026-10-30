@@ -43,6 +43,7 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | 正常切一个新模型 | 上面那条（默认会激活） |
 | 只落盘校验、不动服务 | 加 `--stage-only`；跑完自己决定何时激活 |
 | 拉取成功但激活失败过 | 加 `--activate-only`：对已有 release 重做「校验 + 切服务」，不重跑 22G |
+| 拉取成功但缺文件 / 校验不过 | 加 `--repair-release`：先补齐 OSS（上传器幂等），再逐个文件核对，只补缺失或损坏的那些 |
 | 中途断了 | **原命令重跑**：源码同步幂等、已导出的 bundle 跳过、已传对象跳过、下载从 `.relay-partial/<release>/` 续传 |
 | 切回旧模型 | `--rollback --bundle releases/<旧 release>/bundle --model-path releases/<backbone 目录>` |
 | 本地导出代码有未提交改动 | 默认拒绝；确要用就加 `--allow-dirty-exporter`（bundle 会记 `adapter_dirty=true`，Thor 随后会拒绝，只适合先看导出结果） |
@@ -57,7 +58,7 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | `--release-name` | 按路径派生 | Thor `releases/` 下的目录名，不可复用 |
 | `--thor-root` | 必填 | Thor 部署根（含 `releases/`、`tools/`） |
 | `--allow-dirty-training-source` | 无 | checkpoint 声明脏源码时的资产身份（SHA-256） |
-| `--stage-only` / `--activate-only` | 关 | 见上一节 |
+| `--stage-only` / `--activate-only` / `--repair-release` | 关 | 见上一节 |
 | `--allow-missing-episodes` | 无 | 旧式 normalization 缺 episode 列表时的 statistics hash |
 | `--no-smoke` | 关 | 跳过激活后的 recorded-smoke |
 | `--replace-unit` | 关 | Thor 上单元与模板存在模型路径之外的差异时，强制覆盖 |
@@ -166,10 +167,11 @@ Thor 上已安装单元若与模板在模型路径之外还有差异（现场手
 | `403 SecondLevelDomainForbidden` | 该桶要求三级域名寻址 | 工具已自动用 `<bucket>.<endpoint>`；若自己写脚本，别用 path-style |
 | `insufficient free space` | Thor 剩余空间 < bundle×1.02+0.5G | 删无用 release（工具不会自己删） |
 | `release already exists` | release 目录不可覆盖 | 换 `--release-name`，或用 `--activate-only` 复用已有 release |
+| `Missing/escaping bundle asset: bundle.json` | 早期版本上传器漏传了 `bundle.json` 本身（它不被自己的清单列出） | 用 `--repair-release`：会补传并只下载这一个文件 |
 | `installed unit differs ... beyond the model selection` | 现场手改过单元 | 先 diff，再决定 `--replace-unit` |
 | 激活后 status 一直不 ready | 服务加载失败（多为许可或权重问题） | 看 Thor `experiments/service/<run>/`；`journalctl --user -u md_wla-thor.service` |
 | `source trees differ ... after the transfer` | h100 上那份训练仓库没同步成功 | 重跑；仍失败则手动确认 `/data/nas_ray/home/sia.luo/mondo_wla` 可写 |
-| `ssh: connect ... Network is unreachable` | 飞连/tailscale 抖动 | 工具对 ssh 有 3 次退避重试；整段失败时重跑即可续 |
+| `ssh: connect ... Network is unreachable` | 飞连/tailscale 抖动 | 工具对 ssh 有 5 次退避重试（5/10/20/40s）；整段失败时重跑即可续 |
 
 ## 8. 硬前提与成本
 
