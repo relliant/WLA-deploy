@@ -40,6 +40,9 @@ STATIC_ROOT = Path(__file__).resolve().parent / 'viewer_static'
 DEFAULT_ASSETS_ROOT = ROOT / 'assets/viewer'
 DEFAULT_PORT_OFFSET = 1000
 MAX_HISTORY_ROWS = 3000
+# HTTP serialization runs in this process too and holds Python's GIL. Bound each
+# page even for an old client requesting after=0, so charts cannot starve control.
+MAX_HISTORY_PAGE_ROWS = 128
 MAX_BODY_JOINTS = 29
 HAND_CHANNELS = 6
 # Rates need a span long enough to average out the 2 ms control jitter, but short
@@ -228,6 +231,8 @@ class ViewerStore:
                 },
             'status': {
                 'body_state': fields.get('body_state'),
+                'operator_paused': (fields.get('operator_paused')
+                                    if type(fields.get('operator_paused')) is bool else None),
                 'hand_agent_mode': fields.get('hand_agent_mode'),
                 'hand_agent_fault': fields.get('hand_agent_fault'),
                 'discarded_expired_rows': fields.get('discarded_expired_rows'),
@@ -260,7 +265,10 @@ class ViewerStore:
             self._revision += 1
             self._snapshot = self._build(fields, received_ns, self._revision, self._camera)
             body = self._snapshot['body']
-            row = {'t': received_ns}
+            row = {'t': received_ns,
+                   'target_source': body['target_source'],
+                   'commanded_source': body['commanded_source'],
+                   'operator_paused': self._snapshot['status']['operator_paused']}
             signature = []
             for name, stamp_key, index_key in (
                     ('q', 'sample_ns', 'index'),
@@ -311,13 +319,24 @@ class ViewerStore:
         with self._lock:
             return json.loads(json.dumps(self._snapshot, allow_nan=False))
 
-    def history(self, after=0):
+    def history(self, after=0, *, limit=None):
         with self._lock:
-            rows = [{key: list(value) if isinstance(value, list) else value
-                     for key, value in row.items()}
-                    for row in self._history if row['seq'] > after]
             latest = self._history_seq
-        return {'rows': rows, 'cursor': latest}
+            reset = after > latest
+            if reset:
+                after = 0
+            rows = []
+            for row in self._history:
+                if row['seq'] <= after:
+                    continue
+                rows.append({key: list(value) if isinstance(value, list) else value
+                             for key, value in row.items()})
+                if limit is not None and len(rows) >= limit:
+                    break
+        # Advance only through rows actually returned; a capped page must not
+        # skip the rest of the history. A restarted store tells the client to reset.
+        cursor = rows[-1]['seq'] if rows else latest
+        return {'rows': rows, 'cursor': cursor, 'reset': reset}
 
     def camera(self):
         with self._lock:
@@ -429,7 +448,7 @@ class ViewerServer:
                         after = int(parse_qs(parsed.query).get('after', ['0'])[0])
                     except ValueError:
                         after = 0
-                    self._json(owner.store.history(max(0, after)))
+                    self._json(owner.store.history(max(0, after), limit=MAX_HISTORY_PAGE_ROWS))
                     return
                 if path == '/api/camera':
                     frame = owner.store.camera()

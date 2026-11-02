@@ -102,6 +102,27 @@ def test_a_sample_without_body_positions_adds_no_history_row():
     assert store.history()['rows'] == []
 
 
+def test_capped_history_pages_do_not_skip_rows_and_reset_after_restart():
+    viewer = load_module()
+    store = viewer.ViewerStore(history_rows=3000)
+    for step in range(3000):
+        store.update(body_q=[float(step)] * 29)
+    cursor, sequences = 0, []
+    while cursor < 3000:
+        page = store.history(cursor, limit=viewer.MAX_HISTORY_PAGE_ROWS)
+        assert 0 < len(page['rows']) <= 128
+        assert page['reset'] is False
+        cursor = page['cursor']
+        sequences.extend(row['seq'] for row in page['rows'])
+    assert sequences == list(range(1, 3001))
+    assert store.history(cursor, limit=128)['rows'] == []
+    restarted = viewer.ViewerStore()
+    restarted.update(body_q=[1.0] * 29)
+    page = restarted.history(cursor, limit=128)
+    assert page['reset'] is True
+    assert page['cursor'] == 1 and len(page['rows']) == 1
+
+
 def test_snapshot_is_a_copy_that_callers_cannot_mutate():
     viewer = load_module()
     store = viewer.ViewerStore()

@@ -104,7 +104,7 @@ def run_recorded_preview(store, request_path, bundle_path, stop):
     pump = InferencePump(session_id, mapping, sink, selection=selection,
                          robot_boot_id=identity, continuous=True)
     last_model = last_model_ns = None
-    next_request_ns = next_snapshot_ns = 0
+    next_snapshot_ns = 0
     sequence = 0
     error_message = None
     try:
@@ -121,9 +121,8 @@ def run_recorded_preview(store, request_path, bundle_path, stop):
             if row is not None:
                 last_model = {side: row[side + '_radians'] for side in ('left', 'right')}
                 last_model_ns = row['now_ns']
-            if pump.future is None and now_ns >= next_request_ns:
+            if pump.future is None:
                 pump.request_next(source.prepare)
-                next_request_ns = now_ns + 400_000_000
             if now_ns >= next_snapshot_ns:
                 targets = None
                 # The command preview is only available for a current plan row;

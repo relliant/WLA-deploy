@@ -179,6 +179,17 @@ def check_port_available():
             raise ValueError('Port 127.0.0.1:18077 is busy; no process was stopped') from exc
 
 
+def torch_num_threads(environment):
+    value = environment.get('MD_WLA_TORCH_NUM_THREADS', '4')
+    try:
+        threads = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('MD_WLA_TORCH_NUM_THREADS must be a positive integer') from exc
+    if threads < 1:
+        raise ValueError('MD_WLA_TORCH_NUM_THREADS must be a positive integer')
+    return threads
+
+
 def architecture_environment(selection, environment):
     environment = dict(environment)
     architecture = selection.manifest.get('architecture_environment')
@@ -199,6 +210,13 @@ def architecture_environment(selection, environment):
     environment.setdefault('MD_WLA_REQUIRE_QWEN35_FAST_KERNELS', '1')
     if environment['MD_WLA_REQUIRE_QWEN35_FAST_KERNELS'] not in ('0', '1'):
         raise ValueError('MD_WLA_REQUIRE_QWEN35_FAST_KERNELS must be 0 or 1')
+    # Bound the GPU service's CPU pool so observation/HTTP work has headroom.
+    # This is configurable: latency must still be measured under live load.
+    # Configure before importing torch; the owner also sets the intra-op pool.
+    threads = str(torch_num_threads(environment))
+    environment['MD_WLA_TORCH_NUM_THREADS'] = threads
+    environment.setdefault('OMP_NUM_THREADS', threads)
+    environment.setdefault('MKL_NUM_THREADS', threads)
     environment.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
                        PYTHONUNBUFFERED='1', PYTHONNOUSERSITE='1')
     return environment
@@ -244,6 +262,7 @@ def launch(root, bundle, model_path, python=None):
                   'selection': selection.as_record(), 'bundle': str(selection.bundle_path),
                   'bundle_id': selection.bundle_id, 'training_source': selection.training_source,
                   'model_path': str(model_path), 'python': str(python), 'argv': argv,
+                  'torch_num_threads': torch_num_threads(environment),
                   'process': process_identity(os.getpid()), 'host': HOST, 'port': PORT,
                   'authorization': dict(AUTHORIZATION), 'state': 'launch_requested',
                   'model_loaded': False, 'interface_ready': False,

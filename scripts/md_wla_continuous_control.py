@@ -198,6 +198,24 @@ def viewer_body_measured(source):
     return [float(value) for value in positions], None
 
 
+def viewer_measurement_ages(source, now):
+    """Age the actual cached samples, including the older of the two hands.
+
+    The sensor health report uses *_accepted_ms, whereas the viewer consumes
+    *_ms. Reading the sample stamps also works when health diagnostics fail;
+    receiving another camera frame must never refresh a frozen measured pose.
+    """
+    sensors = getattr(source, 'sensors', None)
+    ages = {}
+    for name in ('body', 'hands'):
+        samples = getattr(sensors, name, None)
+        if samples:
+            sample = samples[-1]
+            stamp = min(sample[2]) if name == 'hands' and len(sample) > 2 else sample[0]
+            ages[name + '_ms'] = (now - stamp) / 1e6
+    return ages
+
+
 def viewer_camera(source):
     """Newest raw camera frame cached by the observation layer, with its age."""
     sensors = getattr(source, 'sensors', None)
@@ -252,7 +270,9 @@ def publish_viewer_sample(viewer, source, hands, row, now, counters=None, *, pum
         if row is not None:
             model = {'left': row.get('left_radians'), 'right': row.get('right_radians')}
             token = viewer_token(row.get('packet_hex'))
-            token_age_ms = (time.monotonic_ns() - row['now_ns']) / 1e6
+            token_age_ms = (now - row['now_ns']) / 1e6
+            if not 0 <= token_age_ms < 500:
+                model = None
         published = None
         hand_mode = None
         target_source = None
@@ -267,11 +287,17 @@ def publish_viewer_sample(viewer, source, hands, row, now, counters=None, *, pum
         camera = viewer_camera(source)
         if camera is not None:
             viewer.store.set_camera(camera[0], frame_number=camera[2])
-        ages = observation_ages(source, now) or {}
+        ages = viewer_measurement_ages(source, now)
         if camera is not None and camera[1] is not None:
             ages['camera_ms'] = camera[1]
-        if ages.get('body_ms') is not None and not 0 <= ages['body_ms'] < 500:
+        if ages.get('body_ms') is None or not 0 <= ages['body_ms'] < 500:
             body_q = body_dq = None
+        if ages.get('hands_ms') is None or not 0 <= ages['hands_ms'] < 500:
+            measured = None
+        pause = getattr(getattr(source, 'sensors', None), 'body_operator_paused', None)
+        paused = pause[0] if pause and 0 <= now - pause[1] < 500_000_000 else None
+        if paused:
+            model = None
         target_fields = body_target_fields(getattr(source, 'sensors', None), now)
         responses = getattr(pump, 'responses', None)
         response = responses[-1] if responses else None
@@ -284,9 +310,11 @@ def publish_viewer_sample(viewer, source, hands, row, now, counters=None, *, pum
             **target_fields,
             canonical_body=canonical,
             hand_measured=measured, hand_model=model, hand_published=published,
+            plan_age_ms=token_age_ms,
             hand_mode=hand_mode, hand_target_source=target_source,
             hand_agent_mode=agent_mode, hand_agent_fault=agent_fault,
             body_state=viewer_body_state(source),
+            operator_paused=paused,
             token_frame_index=row.get('frame_index') if row is not None else None,
             token_norm=math.sqrt(sum(value * value for value in token)) if token else None,
             token_head=token[:8] if token else None,
@@ -340,7 +368,8 @@ def run(args, *, selection, refresh_clock):
     source = pump = sink = hands = None
     epoch = 0
     next_probe = 0
-    next_request = 0
+    next_viewer_ns = 0
+    latest_viewer_row = None
     last_health = 0
     next_auto_hand_ns = 0
     auto_hand_waiting = False
@@ -354,7 +383,8 @@ def run(args, *, selection, refresh_clock):
         if pump:
             save_json(output / ('epoch-%04d.json' % epoch),
                       dict(session=session, reason=reason or pump.reason, events=list(pump.events),
-                           late_responses=pump.late_responses, recent_ticks=list(pump.ticks)))
+                           late_responses=pump.late_responses, recent_ticks=list(pump.ticks),
+                           plan_coverage=pump.coverage()))
 
     def make_source(new_clock, new_site, new_binding):
         binding = read_json(new_binding)
@@ -409,7 +439,8 @@ def run(args, *, selection, refresh_clock):
         deadline = started + int(args.duration_s * SECOND_NS) if args.duration_s else None
         print('CONTINUOUS_READY: ] local SONIC, [ initial Thor handover; '
               'Thor console: arm / enable / hold / disarm; STOP stops publishing only.', flush=True)
-        print('ACTION_TIMING: plan_window=1000ms, no row replay, no transmitter timeout; '
+        print('ACTION_TIMING: inference=on_completion_with_fresh_observation, '
+              'plan_window=1000ms, no row replay, no transmitter timeout; '
               'expired rows are discarded and the controller keeps standing.', flush=True)
         while not stop.is_set() and (deadline is None or time.monotonic_ns() < deadline):
             now = time.monotonic_ns()
@@ -484,6 +515,8 @@ def run(args, *, selection, refresh_clock):
                 continue
             source.poll()
             row = pump.step()
+            if row is not None:
+                latest_viewer_row = row
             now = time.monotonic_ns()
             if row is not None and not report.get('stream_announced'):
                 report['stream_announced'] = True
@@ -581,21 +614,25 @@ def run(args, *, selection, refresh_clock):
                                           'every ' + str(AUTO_HAND_RETRY_NS // 1_000_000)
                                           + ' ms', flush=True)
                                 next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
-            if pump.future is None and now >= next_request:
+            if pump.future is None:
                 try:
                     prepare = source.frozen_prepare(now)
                 except history_not_ready_types(selection):
                     pass
                 else:
                     pump.request_next(prepare)
-                    next_request = now + 400_000_000
-            publish_viewer_sample(viewer, source, hands, row, now,
-                                  viewer_counters(pump, sink, hands), pump=pump)
+            # Monitoring must not compete with observation encoding at 500 Hz.
+            # Token publication and hand heartbeats keep their own cadence.
+            if viewer is not None and now >= next_viewer_ns:
+                publish_viewer_sample(viewer, source, hands, latest_viewer_row, now,
+                                      viewer_counters(pump, sink, hands), pump=pump)
+                next_viewer_ns = now + 50_000_000
             if now - last_health >= SECOND_NS:
                 last_health = now
                 report.update(published_body_packets=sink.published_packets,
                               operator_paused=pause_hands.paused,
                               timing=pump.timing(),
+                              plan_coverage=pump.coverage(now_ns=now),
                               discarded_expired_rows=pump.session.expired_rows,
                               observation_ages=observation_ages(source, now))
                 if hands:
@@ -604,6 +641,8 @@ def run(args, *, selection, refresh_clock):
                     # The local mode is optimistic (set before publish), so the
                     # only proof the agent accepted anything is its own feedback.
                     agent_mode, agent_fault = hand_agent_reported(source)
+                    feedback = getattr(source.sensors, 'latest_feedback', None)
+                    feedback = feedback[0] if feedback else None
                     held = hands.held_targets or {}
                     report.update(hand_commands_sent=hands.sent_packets,
                                   hand_sent_by_mode=dict(hands.sent_by_mode),
@@ -612,6 +651,8 @@ def run(args, *, selection, refresh_clock):
                                   hand_target_source=hands.target_source,
                                   hand_agent_mode=agent_mode,
                                   hand_agent_fault=agent_fault,
+                                  hand_agent_mode_reject_reason=_field(feedback, 'mode_reject_reason'),
+                                  hand_agent_lease_valid=_field(feedback, 'lease_valid'),
                                   hand_targets_sample={
                                       side: [round(v, 3) for v in held.get(side, [])]
                                       for side in ('left', 'right')})
@@ -629,11 +670,11 @@ def run(args, *, selection, refresh_clock):
                 action()
             except Exception as error:
                 report.setdefault('cleanup_errors', []).append(str(error))
-        if viewer is not None:
-            cleanup(viewer.close)
         cleanup(lambda: revoke_hands(hands))
         if pump:
             cleanup(lambda: pump.stop('normal_end' if report['publisher_completed'] else 'publisher_unavailable'))
+            report.update(timing=pump.timing(), plan_coverage=pump.coverage(),
+                          discarded_expired_rows=pump.session.expired_rows)
             cleanup(save_epoch)
         if source:
             cleanup(source.close)
@@ -645,6 +686,15 @@ def run(args, *, selection, refresh_clock):
         if sink:
             cleanup(sink.close)
             report['published_body_packets'] = sink.published_packets
+        if viewer is not None:
+            # Export only after publication has stopped: a full history JSON
+            # must not take the GIL away from body/hand heartbeats during motion.
+            cleanup(viewer.close)
+            cleanup(lambda: save_json(output / 'viewer_history.json', {
+                'schema': 'md_wla.viewer_history.v1',
+                'snapshot': viewer.store.snapshot(),
+                **viewer.store.history(),
+            }))
         worker.shutdown(wait=False, cancel_futures=True)
         for sig, handler in handlers.items():
             signal.signal(sig, handler)

@@ -229,15 +229,17 @@ def test_actual_revo2_handle_predict_decode_and_owner_opt_in(tmp_path, monkeypat
     owner_spec.loader.exec_module(owner)
     monkeypatch.delenv(diagnostics.ENABLE_ENVIRONMENT, raising=False)
     loader, baseline_type, _factory = owner.load_runtime(tmp_path)
-    assert baseline_type is serving.policy_server_class
+    assert issubclass(baseline_type, serving.policy_server_class)
     assert loader is serving.model_loader
     monkeypatch.setenv(diagnostics.ENABLE_ENVIRONMENT, '1')
     _, diagnostic_type, _factory = owner.load_runtime(tmp_path)
-    assert issubclass(diagnostic_type, baseline_type)
+    assert issubclass(diagnostic_type, serving.policy_server_class)
 
     class Backbone:
         def prepare(self, prompts, videos):
+            from md_wla_revo2_prompt import training_prompt_renderer
             assert len(prompts) == len(videos) == 1
+            assert prompts[0] == training_prompt_renderer()('test.')
             assert len(videos[0]) == 4
             return {'prepared_test_inputs': torch.ones(1)}
 

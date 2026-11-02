@@ -77,6 +77,7 @@ THOR_FILES = (
     'prepare_revo2_replay.py',
     'thor_model_service.py',
     'md_wla_revo2_compat.py',
+    'md_wla_revo2_prompt.py',
     'md_wla_canonical_diagnostics.py',
     'wla_model_selection.py',
 )

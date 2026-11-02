@@ -223,7 +223,8 @@ int main() {
     const auto expected = static_cast<float>(controller.default_angles[joint] +
         controller.policy.actions[28 - joint] * controller.g1_action_scale[joint]);
     assert(controller.native_v4_decoded_target_.q[joint] == expected);
-    assert(original->q_target[joint] == expected + 0.5f + 1.25f);
+    // Only arms pass through the native source blend; base policy feedback is live.
+    assert(original->q_target[joint] == expected + 0.5f + (joint < 15 ? 0.0f : 1.25f));
     assert(controller.last_action[joint] == controller.policy.actions[joint]);
   }
   // A newer decoder/source does not relabel the older command in the buffer.

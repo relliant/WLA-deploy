@@ -153,6 +153,22 @@ viewer.state.bodyCommanded = model();
 '''
 
 
+def test_paused_overlay_explains_why_decoder_and_held_arm_targets_differ():
+    run_node(PAGE_HARNESS + r'''
+const snapshot = {
+  body: { q: Array(29).fill(0.1), model_q: Array(29).fill(0.3),
+    commanded_q: Array(29).fill(0.1) },
+  status: { operator_paused: true },
+};
+viewer.renderBodyStreams(snapshot);
+assert.match(get('body-command-status').textContent,
+  /PAUSED: amber arms hold the captured measured pose; blue is the local standing decoder output/);
+snapshot.status.operator_paused = false;
+viewer.renderBodyStreams(snapshot);
+assert.doesNotMatch(get('body-command-status').textContent, /PAUSED/);
+''')
+
+
 def test_canonical_raw_rows_never_become_joint_poses_or_invent_mask_values():
     run_node(PAGE_HARNESS + r'''
 viewer.buildCanonicalTable();

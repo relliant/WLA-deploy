@@ -20,6 +20,8 @@ const state = {
   bodyModel: null,
   bodyCommanded: null,
   historyRows: [],
+  historyCursor: 0,
+  historyPending: false,
   canonicalRows: [],
   overlay: null,
   lastSnapshotAt: 0,
@@ -121,7 +123,10 @@ function renderBodyStreams(snapshot) {
   }
   element('body-command-status').textContent = 'DDS command status: '
     + (hasBodyValues(body.commanded_q) ? text(body.command_acknowledgement) : 'unavailable')
-    + '. Amber is a successful write, not a preview or acknowledgement of motion.';
+    + '. Amber is a successful write, not a preview or acknowledgement of motion.'
+    + (snapshot?.status?.operator_paused === true
+      ? ' PAUSED: amber arms hold the captured measured pose; blue is the local standing decoder output before the arm hold.'
+      : ' Streams have independent sample times; compare the joint charts for tracking lag.');
 }
 
 function syncBodyControls() {
@@ -274,6 +279,8 @@ function renderStatus(snapshot) {
   const status = snapshot?.status ?? {};
   const rows = [
     ['body heartbeat', text(status.body_state)],
+    ['operator pause', status.operator_paused === true ? 'PAUSED: arms / fingers held'
+      : status.operator_paused === false ? 'off' : 'unavailable'],
     ['hand agent mode', text(status.hand_agent_mode)],
     ['hand agent fault', status.hand_agent_fault ? text(status.hand_agent_fault) : 'none'],
     ['hand command mode', text(snapshot?.hands?.published?.mode)],
@@ -679,12 +686,19 @@ async function pollSnapshot() {
 }
 
 async function pollHistory() {
+  if (state.historyPending) return;
+  state.historyPending = true;
   try {
-    const history = await fetchJson('/api/history?after=0');
-    state.historyRows = Array.isArray(history.rows) ? history.rows : [];
+    const history = await fetchJson(`/api/history?after=${state.historyCursor}`);
+    if (!Array.isArray(history.rows) || !Number.isSafeInteger(history.cursor)) return;
+    if (history.reset || history.cursor < state.historyCursor) state.historyRows = [];
+    state.historyRows = state.historyRows.concat(history.rows).slice(-3000);
+    state.historyCursor = history.cursor;
     for (const chart of state.charts.values()) chart.setRows(state.historyRows);
   } catch (error) {
     /* the snapshot badge already reports the connection state */
+  } finally {
+    state.historyPending = false;
   }
 }
 

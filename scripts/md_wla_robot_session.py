@@ -19,9 +19,10 @@ stays a separate process. Two things make the ordering painless:
 * the launcher already owns the agent's stdin and closes it on SIGTERM/SIGINT, so
   the hands stop the same way systemd stops them today.
 
-Single owner: the two hand ports are never shared, so this entry refuses to start
-while the systemd unit is active. It reports ``serial_ports_opened: true`` and names
-the agent it started instead of claiming the controller entry's "hands untouched".
+Single owner: agent mode refuses to start while either the system or user systemd
+unit is active. Use ``--hand-mode none`` to reuse an independently managed agent;
+the session then neither starts nor stops it. Agent mode reports
+``serial_ports_opened: true`` and names the child it started.
 """
 from __future__ import annotations
 
@@ -158,13 +159,16 @@ def camera_check(port=CAMERA_PORT, *, frames_timeout_s=DEFAULT_CAMERA_FRAMES_TIM
 
 
 def unit_is_active(unit=HAND_UNIT, runner=subprocess.run):
-    """True when systemd already owns the hand ports for this unit."""
-    try:
-        result = runner(('systemctl', 'is-active', unit), capture_output=True, text=True,
-                        timeout=10.0)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0 and 'active' in (result.stdout or '').strip()
+    """Check both systemd managers before starting another serial owner."""
+    for manager in (('systemctl',), ('systemctl', '--user')):
+        try:
+            result = runner(manager + ('is-active', unit), capture_output=True, text=True,
+                            timeout=10.0)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode == 0 and (result.stdout or '').strip() == 'active':
+            return True
+    return False
 
 
 def hand_agent_argv(controller_id, body_control_run_id, thor_address):
@@ -359,8 +363,8 @@ def check_session_preconditions(*, hand_mode, expect_controller):
     """Everything the controller entry does not already check for itself."""
     if hand_mode == 'agent' and unit_is_active():
         raise ValueError('systemd already runs ' + HAND_UNIT + ': the hand ports have one '
-                         'owner at a time; stop it first:\n'
-                         'sudo systemctl stop ' + HAND_UNIT)
+                         'owner at a time; reuse that agent with --hand-mode none '
+                         '(the controller session will not stop the service)')
     if hand_mode == 'agent':
         if not HAND_PYTHON.is_file():
             raise ValueError('missing hand interpreter ' + str(HAND_PYTHON))
@@ -407,7 +411,7 @@ def _main(argv=None, *, controller_profile='continuous'):
                              + DEFAULT_HAND_CONTROLLER_ID + ')')
     parser.add_argument('--hand-mode', choices=('agent', 'none'), default='agent',
                         help='agent: start the hand agent as this session child (default); '
-                             'none: hands stay external')
+                             'none: reuse an external hand agent without starting or stopping it')
     parser.add_argument('--initial-observation-wait-s', type=int,
                         help='forwarded to the controller entry (0 = wait indefinitely)')
     parser.add_argument('--session',
@@ -459,6 +463,9 @@ def _main(argv=None, *, controller_profile='continuous'):
                 ready_timeout_s=args.hand_ready_timeout_s,
                 stop_timeout_s=args.hand_stop_timeout_s)
             print('hand agent argv: ' + shlex.join(hooks.argv), flush=True)
+        else:
+            print('hand agent: externally managed; this session will not start or stop it',
+                  flush=True)
         code = entry.main(forwarded_argv(args), hooks=hooks)
         return code
     except ValueError as error:

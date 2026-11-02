@@ -1243,6 +1243,8 @@ def main() -> None:
             "token_expiry_action": "ignore_expired_token_use_local_encoder_reference",
             "local_standing": "stationary default-angle reference, encoder+decoder, live feedback",
             "source_switch_blend_seconds": 3,
+            "source_switch_blend_scope": "arms_only",
+            "base_target_filter": "unfiltered_live_policy",
             "hand_enable_gate": "explicit_flag_and_fresh_successful_dds_write",
             "enabled_without_thor_token": True,
             "remote_stop_supported": False,

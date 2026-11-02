@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
-from md_wla_stream_runtime import InferencePump
+from md_wla_stream_runtime import InferencePump, hand_plan_summary
 from md_wla_live_control import ClockMapping, MemorySink
 from md_wla_continuous_control import hand_body_ready, revoke_hands
 
@@ -17,6 +17,15 @@ class Selection:
     contract = SimpleNamespace(request_schema='test.request', response_schema='test.response')
     def validate_receipt(self, value):
         assert value == {'bundle_id': self.bundle_id}
+
+
+def test_hand_diagnostics_distinguish_a_missed_grasp_from_remaining_targets():
+    rows = tuple((1.0,) * 6 if index < 10 else (0.1,) * 6 for index in range(30))
+    plan = SimpleNamespace(left_radians=rows, right_radians=rows)
+    report = hand_plan_summary(plan, 17)
+    assert report['left']['all_max'] == [1.0] * 6
+    assert report['left']['remaining_max'] == [0.1] * 6
+    assert plan.left_radians is rows  # Diagnostics cannot alter the motor plan.
 
 
 class Immediate:
@@ -109,6 +118,91 @@ def test_plan_rows_are_never_replayed_past_their_own_second():
     assert pump.session.expired_rows >= 1
 
 
+@pytest.mark.parametrize('latency_ms, expected_gap_ms, first_row', [(300, 0, 9), (600, 200, 18)])
+def test_coverage_reports_latency_gaps_without_retiming_plans(latency_ms, expected_gap_ms, first_row):
+    pump, sink = fixture()
+    anchor = 2_000_000_000
+    latency = latency_ms * 1_000_000
+    pump.request_next(request(anchor))
+    pump.step(now_ns=lambda: anchor)
+    assert pump.step(now_ns=lambda: anchor + latency)['index'] == first_row
+    pump.request_next(request(anchor + latency))
+    pump.step(now_ns=lambda: anchor + latency)
+    pump.step(now_ns=lambda: anchor + 2 * latency)
+    stats = pump.coverage_stats
+    assert stats['responses'] == 2
+    assert stats['response_age_ms_max'] == latency_ms
+    assert stats['plan_gaps'] == int(expected_gap_ms > 0)
+    assert stats['plan_gap_ms_total'] == expected_gap_ms
+    assert stats['plan_gap_ms_max'] == expected_gap_ms
+    assert stats['boundary_token_l2'] == 0
+    event = [e for e in pump.events if e['event'] == 'response'][-1]
+    assert event['previous_plan_gap_ms'] == expected_gap_ms
+    assert event['first_row_index'] == first_row
+    assert pump.session.active_plan.valid_until_ns == anchor + latency + 1_000_000_000
+
+
+def test_ongoing_gap_is_reported_before_recovery_and_survives_stop():
+    pump, sink = fixture()
+    anchor = 2_000_000_000
+    pump.request_next(request(anchor))
+    pump.step(now_ns=lambda: anchor)
+    pump.step(now_ns=lambda: anchor + 20_000_000)
+    count = len(sink.packets)
+    assert pump.step(now_ns=lambda: anchor + 1_200_000_000) is None
+    coverage = pump.coverage()
+    assert coverage['plan_gaps'] == 1
+    assert coverage['ongoing_plan_gap_ms'] == coverage['plan_gap_ms_total'] == 200
+    assert len(sink.packets) == count
+    pump.stop('test_finished', now_ns=lambda: anchor + 1_200_000_000)
+    assert pump.coverage() == coverage
+
+
+def test_boundary_difference_uses_the_tokens_actually_sent():
+    def infer(req):
+        plan = response(req)
+        plan['motion'] = [[req['seq'] * 100.0 + i] * 64 for i in range(30)]
+        return plan
+    pump, _ = fixture(infer)
+    anchor = 2_000_000_000
+    pump.request_next(request(anchor))
+    pump.step(now_ns=lambda: anchor)
+    pump.step(now_ns=lambda: anchor + 20_000_000)
+    pump.step(now_ns=lambda: anchor + 220_000_000)  # Previous token = row 6.
+    pump.request_next(request(anchor + 225_000_000))
+    pump.step(now_ns=lambda: anchor + 225_000_000)
+    assert pump.step(now_ns=lambda: anchor + 230_000_000) is None  # Before send grid.
+    assert pump.coverage()['boundary_token_l2'] is None
+    assert pump.coverage()['overlap_token_l2'] == (100 - 6) * 8
+    assert pump.step(now_ns=lambda: anchor + 260_000_000)['index'] == 1
+    assert pump.coverage()['boundary_token_l2'] == (101 - 6) * 8
+
+
+@pytest.mark.parametrize('known_anchor', [False, True])
+def test_wait_for_new_camera_anchor_without_aborting_or_repeating_inference(known_anchor):
+    calls = []
+    def infer(req):
+        calls.append(req)
+        return response(req)
+    pump, _ = fixture(infer)
+    anchor = 2_000_000_000
+    pump.request_next(request(anchor))
+    pump.step(now_ns=lambda: anchor)
+    pump.step(now_ns=lambda: anchor + 100_000_000)
+    prepare = request(anchor)
+    if known_anchor:
+        prepare.anchor_ns = anchor
+        assert pump.request_next(prepare) is False
+    else:
+        pump.request_next(prepare)
+        pump.step(now_ns=lambda: anchor + 120_000_000)
+    assert len(calls) == 1 and not pump.closed and pump.future is None
+    pump.request_next(request(anchor + 150_000_000))
+    pump.step(now_ns=lambda: anchor + 150_000_000)
+    pump.step(now_ns=lambda: anchor + 250_000_000)
+    assert len(calls) == 2 and calls[-1]['seq'] == 1
+
+
 def test_fresh_plan_replaces_an_exhausted_one_without_reviving_old_rows():
     pump, sink = fixture()
     anchor = 2000000000
@@ -134,6 +228,66 @@ def test_http_loss_retries_new_request_without_closing_body_stream():
     pump.request_next(request(3000000000))
     pump.step(now_ns=lambda: 3000000000)
     assert pump.step(now_ns=lambda: 3001000000) is not None
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'warming_up', 'unchanged_observation'])
+def test_retryable_inference_outcome_does_not_skip_a_valid_body_tick(failure):
+    pump, _ = fixture()
+    anchor = 2_000_000_000
+    pump.request_next(request(anchor))
+    pump.step(now_ns=lambda: anchor)
+    pump.step(now_ns=lambda: anchor + 20_000_000)
+    if failure == 'unchanged_observation':
+        pump.request_next(request(anchor))
+        due = anchor + 40_000_000
+    else:
+        if failure == 'timeout':
+            pump.infer = lambda _: (_ for _ in ()).throw(TimeoutError('link lost'))
+        else:
+            pump.infer = lambda _: {'status': 'warming_up', 'reason': 'history'}
+        pump.request_next(request(anchor + 40_000_000))
+        pump.step(now_ns=lambda: anchor + 40_000_000)
+        due = anchor + 60_000_000
+    row = pump.step(now_ns=lambda: due)
+    assert row is not None and row['plan_id'] == 'request-0'
+    assert not pump.closed and pump.session.pending is None
+    assert pump.session.active_plan.valid_until_ns == anchor + 1_000_000_000
+
+
+def test_overdue_worker_is_not_replaced_until_it_finishes():
+    class DeferredInfer(Immediate):
+        pending = None
+        calls = 0
+        def submit(self, function, *args):
+            if args[0] == 'infer':
+                assert self.pending is None
+                self.calls += 1
+                self.pending = Future()
+                self.result = lambda: function(*args)
+                return self.pending
+            return super().submit(function, *args)
+
+    from md_wla_plan_bridge import BridgeError
+    pump, sink = fixture()
+    worker = DeferredInfer()
+    pump.executor = worker
+    anchor = 2_000_000_000
+    pump.request_next(request(anchor))
+    pump.step(now_ns=lambda: anchor)
+    assert pump.step(now_ns=lambda: anchor + 1_100_000_000) is None
+    with pytest.raises(BridgeError, match='only one'):
+        pump.request_next(request(anchor + 1_100_000_000))
+    assert worker.calls == 1 and sink.packets == []
+    worker.pending.set_result(worker.result())
+    worker.pending = None
+    assert pump.step(now_ns=lambda: anchor + 1_200_000_000) is None
+    assert pump.late_responses == 1 and pump.session.pending is None
+    pump.executor = Immediate()
+    pump.request_next(request(anchor + 1_200_000_000))
+    pump.step(now_ns=lambda: anchor + 1_200_000_000)
+    fresh = pump.step(now_ns=lambda: anchor + 1_220_000_000)
+    assert fresh['plan_id'] == 'request-1'
+    assert len(sink.packets) == 1
 
 
 def test_late_input_encoding_does_not_fault_continuous_session():
@@ -185,6 +339,7 @@ def test_hand_permission_expires_and_revoke_drops_cached_targets():
 @pytest.mark.parametrize('enable_hands', [False, True])
 def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatch, tmp_path, enable_hands):
     import md_wla_continuous_control as live
+    import md_wla_viewer
     from md_wla_observations import accepted_hand_sessions
     clock_ns = [2_000_000_000]
     def now():
@@ -250,11 +405,25 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
     monkeypatch.setattr(live, 'load_clock', lambda *a, **k: mapping)
     # InferencePump's default clock call is captured at import time; pass the
     # deterministic clock through its real step for this no-network integration.
+    pumps = []
     class Pump(InferencePump):
         def __init__(self, *a, **k):
             super().__init__(*a, **k, infer=response, executor=Immediate())
+            pumps.append(self)
         def step(self): return super().step(now_ns=now)
     monkeypatch.setattr(live, 'InferencePump', Pump)
+    viewer_samples = []
+    class Viewer:
+        def __init__(self, *a, **k):
+            self.url, self.bind = 'read-only-test', '127.0.0.1'
+            self.store = md_wla_viewer.ViewerStore()
+            self.store.update(body_q=[0.1] * 29, body_sample_ns=123,
+                              operator_paused=True, ages={'body_ms': 0})
+        def start(self): pass
+        def close(self): pass
+    monkeypatch.setattr(md_wla_viewer, 'ViewerServer', Viewer)
+    monkeypatch.setattr(live, 'publish_viewer_sample',
+                        lambda v, s, h, r, stamp, *a, **k: viewer_samples.append((stamp, r)))
     import hashlib
     artifact = tmp_path / 'artifact.json'
     artifact.write_text('{}')
@@ -265,7 +434,7 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
         observation_binding=artifact, observation_binding_sha256=digest,
         clock_map=artifact, clock_evidence=artifact, robot_boot_id='robot',
         observation_lease_ms=500, hand_state_hold_ms=0,
-        body_bind=Sink.endpoint, output=tmp_path/'output')
+        body_bind=Sink.endpoint, output=tmp_path/'output', viewer=enable_hands, viewer_port=19077)
     renewals = []
     def refresh():
         start = now()
@@ -281,6 +450,20 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
     assert max(b['sent_ns'] - a['sent_ns'] for a, b in zip(packets, packets[1:])) < 100_000_000
     assert all(b['plan_seq'] >= a['plan_seq'] for a, b in zip(packets, packets[1:]))
     assert report['clock_warmup_ms'] >= 2000
+    # Fast inference is no longer throttled to a fixed 400 ms period.
+    requests = list(pumps[0].requests)
+    assert max(b['anchor_ns'] - a['anchor_ns'] for a, b in zip(requests, requests[1:])) < 200_000_000
+    assert report['plan_coverage']['plan_gaps'] == 0
+    if enable_hands:
+        history = json.loads((args.output/'viewer_history.json').read_text())
+        assert history['schema'] == 'md_wla.viewer_history.v1'
+        assert history['rows'][0]['q_t'] == 123
+        assert history['rows'][0]['operator_paused'] is True
+        assert 100 < len(viewer_samples) < len(sink.packets)
+        assert min(b[0] - a[0] for a, b in zip(viewer_samples, viewer_samples[1:])) >= 50_000_000
+        assert all(row is not None for _, row in viewer_samples[2:])
+    else:
+        assert viewer_samples == []
     if enable_hands:
         # A clock renewal only re-pairs observations. It must not rotate the
         # session and must not disarm the hands: the body ignores both fields on

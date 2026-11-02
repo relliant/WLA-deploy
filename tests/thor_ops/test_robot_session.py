@@ -115,6 +115,23 @@ def test_unit_is_active_reads_systemd_status_only(monkeypatch):
     assert session.unit_is_active(runner=inactive) is False
 
 
+@pytest.mark.parametrize('system_unavailable', [False, True])
+def test_user_service_also_prevents_a_second_serial_owner(system_unavailable):
+    calls = []
+
+    def runner(argv, **kwargs):
+        calls.append(argv)
+        if '--user' in argv:
+            return subprocess.CompletedProcess(argv, 0, 'active\n', '')
+        if system_unavailable:
+            raise subprocess.TimeoutExpired(argv, 10)
+        return subprocess.CompletedProcess(argv, 3, 'inactive\n', '')
+
+    assert session.unit_is_active(runner=runner) is True
+    assert calls == [('systemctl', 'is-active', session.HAND_UNIT),
+                     ('systemctl', '--user', 'is-active', session.HAND_UNIT)]
+
+
 def test_agent_argv_pins_run_id_and_address():
     argv = session.hand_agent_argv("cid", "a" * 32, "192.168.123.222")
     assert argv[:2] == [str(session.HAND_PYTHON), "-I"]

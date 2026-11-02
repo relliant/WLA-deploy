@@ -324,7 +324,9 @@ def specialize(texts):
 
     // One blend per source change. The origin is the last target actually written
     // when it is still fresh, otherwise the measured pose: switching between a
-    // Thor token and the local reference must not step the joint targets.
+    // Thor token and the local reference must not step the arm targets.
+    // Legs/waist always receive this tick's policy output: blending their target
+    // against a frozen pose attenuates balance feedback for the entire ramp.
     void PrepareNativeV4SourceTransition() {
       const bool token_source = NativeV4TokenSourceActive();
       if (!native_v4_source_known_) {
@@ -357,7 +359,7 @@ def specialize(texts):
       // Never let a previous source's model permission outlive its target.
       native_v4_write_from_token_.store(false, std::memory_order_release);
       std::cout << "[v4 profile] source=" << (token_source ? "thor_token" : "local_reference")
-                << " blend=" << duration_ << "s" << std::endl;
+                << " arm_blend=" << duration_ << "s base=live_policy" << std::endl;
     }
 
     // One status line per second: without it an operator cannot tell a latched
@@ -515,7 +517,11 @@ def specialize(texts):
             "      motor_command_tmp.q_target=pose_resume_handover_.Apply(motor_command_tmp.q_target,control_dt_);",
             "      motor_command_tmp.q_target=pose_resume_handover_.Apply(motor_command_tmp.q_target,control_dt_);\n"
             "      if (native_v4_blend_) {\n"
-            "        motor_command_tmp.q_target=native_v4_blend_->Apply(motor_command_tmp.q_target,control_dt_);\n"
+            "        const auto live_policy_target = motor_command_tmp.q_target;\n"
+            "        motor_command_tmp.q_target=native_v4_blend_->Apply(live_policy_target,control_dt_);\n"
+            "        // Preserve every current leg/waist balance correction during the arm ramp.\n"
+            "        for (int joint = 0; joint < 15; ++joint)\n"
+            "          motor_command_tmp.q_target[joint] = live_policy_target[joint];\n"
             "        if (!native_v4_blend_->Active()) native_v4_blend_.reset();\n"
             "      }\n"
             "      motor_command_tmp.q_target = native_v4_arm_pause_.Apply(motor_command_tmp.q_target);")
@@ -686,6 +692,7 @@ def specialize(texts):
             "if (NativeV4LoopTimingEnabled() && token_copy_count % 50 == 0) {")
     replace(MAIN, '"source_blend_seconds":3,',
             '"source_blend_seconds":3,"pause_key":"p","resume_key":"[",'
-            '"pause_arms":"measured_position_hold",')
+            '"pause_arms":"measured_position_hold",'
+            '"source_blend_scope":"arms_only","base_target_filter":"unfiltered_live_policy",')
 
     return texts

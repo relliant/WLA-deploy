@@ -159,15 +159,19 @@ def listeners_on(port, proc_net=Path('/proc/net')):
     return found
 
 
-def require_free_endpoint(proc_net=Path('/proc/net')):
+def require_free_endpoint(proc_net=Path('/proc/net'), *, port=5557):
     # Also reject IPv6-only listeners, which need not conflict with an IPv4 bind.
-    if listeners_on(5557, proc_net):
-        raise ValueError('robot output port 5557 is already occupied')
+    if listeners_on(port, proc_net):
+        raise ValueError(f'robot output port {port} is already occupied')
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        # Match the native ZMQ listener: old TCP connections in TIME_WAIT do not
+        # own a listening endpoint. This still rejects an active listener and
+        # does not enable SO_REUSEPORT or bypass the inherited controller lock.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind(('0.0.0.0', 5557))  # No listen, connect, or published bytes.
+            probe.bind(('0.0.0.0', port))  # No listen, connect, or published bytes.
         except OSError as error:
-            raise ValueError('robot output port 5557 is unavailable: ' + str(error)) from error
+            raise ValueError(f'robot output port {port} is unavailable: ' + str(error)) from error
 
 
 def native_argv(session, out, body_control_run_id=None, initial_observation_wait_s=None,

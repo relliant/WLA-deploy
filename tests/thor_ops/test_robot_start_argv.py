@@ -4,7 +4,9 @@ Stdlib only: the entry never opens hardware while compiling argv, so the pinned
 flags, the fixed default and the shared run id are all testable off-host.
 """
 import importlib.util
+import errno
 from pathlib import Path
+import socket
 import sys
 
 import pytest
@@ -121,9 +123,36 @@ def test_a_closed_connection_is_not_a_listener(tmp_path):
     net = proc_net(tmp_path, TIME_WAIT_5557, LISTEN_5555)
     assert robot_start.listeners_on(5557, net) == []
     assert len(robot_start.listeners_on(5555, net)) == 1
-    # With no listener the check proceeds to its own bind probe, which is the
-    # authoritative test and is exercised on the robot.
-    assert "already occupied" not in "ok"
+
+
+def test_endpoint_probe_accepts_real_time_wait_after_controller_exit():
+    """Exercise a real closed TCP connection, not just fabricated /proc rows."""
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(('127.0.0.1', 0))
+        port = server.getsockname()[1]
+        server.listen(1)
+        with socket.create_connection(('127.0.0.1', port), timeout=2) as client:
+            accepted, _ = server.accept()
+            with accepted:
+                accepted.shutdown(socket.SHUT_WR)
+                assert client.recv(1) == b''
+    # The old probe fails even though the controller has exited completely.
+    with socket.socket() as old_probe:
+        with pytest.raises(OSError) as failure:
+            old_probe.bind(('0.0.0.0', port))
+        assert failure.value.errno == errno.EADDRINUSE
+    robot_start.require_free_endpoint(port=port)
+
+
+def test_endpoint_probe_still_rejects_a_real_listener_with_stale_proc_snapshot(tmp_path):
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(('127.0.0.1', 0))
+        port = server.getsockname()[1]
+        server.listen(1)
+        with pytest.raises(ValueError, match='unavailable'):
+            robot_start.require_free_endpoint(proc_net(tmp_path), port=port)
 
 
 def test_malformed_proc_rows_are_skipped_not_crashed(tmp_path):

@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 import hashlib
 import json
+import math
 from pathlib import Path
 import signal
 import threading
@@ -52,13 +53,14 @@ def history_not_ready_types(selection, sensor_history_not_ready=None):
 
 
 class InferencePump:
-    """One pending request, no concurrent session/sink access, no automatic retry.
+    """One pending request and a separately paced sender on the owning thread.
 
     prepare(session_id, seq) runs in the worker and returns a newly captured input
     request. Submission to HTTP happens only AFTER begin() reserves its identity
     on the loop thread. An older plan remains selectable during both worker stages,
-    within its original deadline. Any output gap or expiry closes the session even
-    if a fresh replacement response is waiting: a native fault must never be revived.
+    within its original deadline. Continuous mode can retry with fresh inputs
+    after a transient HTTP failure; it never extends or replays expired plans.
+    The diagnostic strict mode closes on an output lease gap instead.
     step() must be called frequently, independently of the inference cadence.
     """
     def __init__(self, session_id, mapping, sink, *, selection: ModelSelection, robot_boot_id,
@@ -99,6 +101,30 @@ class InferencePump:
         self.infer_samples_ns = deque(maxlen=32)
         self.accepted_ns = deque(maxlen=64)
         self.phase_started_ns = None
+        self.coverage_deadline_ns = None
+        self.coverage_stats = dict(responses=0, response_age_ms=None,
+                                   response_age_ms_max=0.0, first_row_index=None,
+                                   plan_gaps=0, plan_gap_ms_total=0.0,
+                                   plan_gap_ms_max=0.0, packet_gap_ms_max=0.0,
+                                   boundary_token_l2=None, overlap_token_l2=None)
+
+    def coverage(self, *, now_ns=None):
+        """Include an ongoing gap even if no replacement plan ever arrives.
+
+        Default to the last control tick so final reports remain tied to the
+        run's clock after stop() has cleared the active plan.
+        """
+        now = self.last_now_ns if now_ns is None else now_ns
+        ongoing = (max(0, now - self.coverage_deadline_ns) / 1e6
+                   if self.coverage_deadline_ns is not None else 0.0)
+        result = dict(self.coverage_stats)
+        result.update(ongoing_plan_gap_ms=ongoing,
+                      packet_age_ms=(max(0, now - self.stream.last_sent_ns) / 1e6
+                                     if self.stream.last_sent_ns >= 0 else None))
+        result['plan_gaps'] += int(ongoing > 0)
+        result['plan_gap_ms_total'] += ongoing
+        result['plan_gap_ms_max'] = max(result['plan_gap_ms_max'], ongoing)
+        return result
 
     def _timed(self, stage, call, *args):
         """Run one worker stage and record its duration, even when it raises."""
@@ -161,15 +187,118 @@ class InferencePump:
             raise BridgeError('pump is closed; a new session is required')
         if self.future is not None:
             raise BridgeError('only one input preparation/inference may be outstanding')
+        # Camera delivery can be slower than inference. Do not spend time
+        # encoding the same frozen observation again, or abort on its anchor.
+        anchor = getattr(prepare, 'anchor_ns', None)
+        if anchor is not None and anchor <= self.session.last_anchor_ns:
+            return False
         try:
             self.future = self.executor.submit(
                 self._timed, 'prepare', prepare,
                 self.session.session_id, self.session.last_seq + 1)
             self.phase = 'prepare'
             self.phase_started_ns = time.monotonic_ns()
+            return True
         except BaseException:
             self.stop('input submission failed')
             raise
+
+    def _complete_request(self, now):
+        """Consume worker output without skipping the independent body tick."""
+        try:
+            result = self.future.result()
+        except Exception as error:
+            if not self.continuous or self.phase != 'infer':
+                raise
+            self.events.append(dict(event='inference_unavailable', error=str(error), now_ns=now))
+            self.future = self.phase = self.session.pending = None
+            return None
+        self.future = None
+        if self.phase == 'prepare':
+            if self.continuous and now >= result['anchor_ns'] + SECOND_NS:
+                self.phase = None
+                self.events.append(dict(event='late_preparation_discarded', now_ns=now))
+                return None
+            if self.continuous and result['anchor_ns'] <= self.session.last_anchor_ns:
+                self.phase = None
+                self.events.append(dict(event='unchanged_observation_discarded', now_ns=now))
+                return None
+            # Preparation owns its returned object; no caller mutates it
+            # afterwards. Only this loop reserves or advances the session.
+            self.session.begin(result, now_ns=now)
+            self.requests.append(result)
+            self.events.append(dict(event='request', now_ns=now, seq=result['seq'],
+                                    request_id=result['request_id'], anchor_ns=result['anchor_ns']))
+            self.future = self.executor.submit(self._timed, 'infer', self.infer, result)
+            self.phase = 'infer'
+            self.phase_started_ns = now
+        else:
+            status = result.get('status') if type(result) is dict else None
+            if status == 'warming_up':
+                # The service has not yet collected enough observation history.
+                # This is the normal answer to the first requests after a restart,
+                # so drop the slot and retry on the next cadence instead of
+                # treating a missing plan as a malformed one.
+                self.warming_up_responses += 1
+                self.phase = None
+                self.session.pending = None
+                self.events.append(dict(event='model_warming_up', now_ns=now,
+                                        reason=result.get('reason')))
+                return None
+            if status != 'ok':
+                raise BridgeError('model answered %s: %s'
+                                  % (status, result.get('reason')))
+            if now >= result['valid_until_ns']:
+                # Same case as above, discovered only when the call returned.
+                self.late_responses += 1
+                self.phase = None
+                self.session.pending = None
+                self.events.append(dict(event='late_response_discarded', now_ns=now,
+                                        plan_id=result.get('plan_id'),
+                                        anchor_ns=result.get('anchor_ns'),
+                                        valid_until_ns=result.get('valid_until_ns')))
+            else:
+                previous = self.session.active_plan
+                self.session.accept(result, now_ns=now)
+                self.responses.append(result)
+                selected = self.session.select(now)
+                age_ms = (now - result['anchor_ns']) / 1e6
+                gap_ms = max(0, now - previous.valid_until_ns) / 1e6 if previous else 0.0
+                # Compare plans at the SAME absolute instant. This separates
+                # replanning discontinuity from ordinary motion along a plan.
+                overlap = None
+                if previous is not None and now < previous.valid_until_ns:
+                    old_index = (now - previous.binding.anchor_ns) * 30 // SECOND_NS
+                    overlap = math.dist(selected.motion, previous.motion[old_index])
+                self.coverage_deadline_ns = result['valid_until_ns']
+                stats = self.coverage_stats
+                stats['responses'] += 1
+                stats.update(response_age_ms=age_ms, first_row_index=selected.index,
+                             overlap_token_l2=overlap)
+                stats['response_age_ms_max'] = max(stats['response_age_ms_max'], age_ms)
+                stats['plan_gaps'] += int(gap_ms > 0)
+                stats['plan_gap_ms_total'] += gap_ms
+                stats['plan_gap_ms_max'] = max(stats['plan_gap_ms_max'], gap_ms)
+                with self._timing_lock:
+                    self.accepted_ns.append(now)
+                self.overdue_logged = False
+                self.events.append(dict(event='response', now_ns=now,
+                                        plan_id=result['plan_id'], anchor_ns=result['anchor_ns'],
+                                        response_age_ms=age_ms, first_row_index=selected.index,
+                                        previous_plan_gap_ms=gap_ms, overlap_token_l2=overlap,
+                                        service_timing_ns=result.get('timing_ns'),
+                                        service_duration_ns=result.get('duration_ns'),
+                                        hand_targets=hand_plan_summary(self.session.active_plan,
+                                                                       selected.index)))
+                self.phase = None
+            if not self.started and len(self.responses) <= self.warmup_responses:
+                # Warm only with current observations and valid responses.
+                # Never send these rows, rebase their anchors or renew them.
+                self.session.active_plan = None
+                self.coverage_deadline_ns = None
+                self.events.append(dict(event='startup_warmup_discard', now_ns=now,
+                                        plan_id=result['plan_id'],
+                                        valid_until_ns=result['valid_until_ns']))
 
     def step(self, *, now_ns=time.monotonic_ns):
         if self.closed:
@@ -188,9 +317,8 @@ class InferencePump:
                     raise BridgeError('sender output gap exhausted native packet lease')
             if self.session.pending is not None and now >= self.session.pending.anchor_ns + SECOND_NS:
                 # The response missed its own one-second plan window: its rows can no
-                # longer be sent, but the receiver holds the previous plan's final row
-                # (kRowHoldSlack) inside a three-second expiry, so this is dropped
-                # instead of ending a run that is still being fed.
+                # longer be sent. Drop it without extending its deadline. The
+                # native receiver's independent token timeout owns fallback.
                 if self.future is not None and self.future.done():
                     try:
                         late = self.future.result()
@@ -208,81 +336,27 @@ class InferencePump:
                                             anchor_ns=late.get('anchor_ns'),
                                             valid_until_ns=late.get('valid_until_ns')))
                 elif not self.overdue_logged:
-                    # The worker still owns the HTTP call. Keep emitting the current
-                    # plan's final row meanwhile; a second request is never queued.
+                    # The worker still owns the HTTP call. Only still-valid rows
+                    # of the old plan may be emitted; never queue a second call.
                     self.overdue_logged = True
                     self.events.append(dict(event='response_overdue_in_flight', now_ns=now,
                                             anchor_ns=self.session.pending.anchor_ns))
             if self.future is not None and self.future.done():
-                try:
-                    result = self.future.result()
-                except Exception as error:
-                    if not self.continuous or self.phase != 'infer':
-                        raise
-                    self.events.append(dict(event='inference_unavailable', error=str(error), now_ns=now))
-                    self.future = self.phase = self.session.pending = None
-                    return None
-                self.future = None
-                if self.phase == 'prepare':
-                    if self.continuous and now >= result['anchor_ns'] + SECOND_NS:
-                        self.phase = None
-                        self.events.append(dict(event='late_preparation_discarded', now_ns=now))
-                        return None
-                    # Preparation owns its returned object; no caller mutates it
-                    # afterwards. Only this loop reserves or advances the session.
-                    self.session.begin(result, now_ns=now)
-                    self.requests.append(result)
-                    self.events.append(dict(event='request', now_ns=now, seq=result['seq'],
-                                            request_id=result['request_id'], anchor_ns=result['anchor_ns']))
-                    self.future = self.executor.submit(self._timed, 'infer', self.infer, result)
-                    self.phase = 'infer'
-                    self.phase_started_ns = now
-                else:
-                    status = result.get('status') if type(result) is dict else None
-                    if status == 'warming_up':
-                        # The service has not yet collected enough observation history.
-                        # This is the normal answer to the first requests after a restart,
-                        # so drop the slot and retry on the next cadence instead of
-                        # treating a missing plan as a malformed one.
-                        self.warming_up_responses += 1
-                        self.phase = None
-                        self.session.pending = None
-                        self.events.append(dict(event='model_warming_up', now_ns=now,
-                                                reason=result.get('reason')))
-                        return None
-                    if status != 'ok':
-                        raise BridgeError('model answered %s: %s'
-                                          % (status, result.get('reason')))
-                    if now >= result['valid_until_ns']:
-                        # Same case as above, discovered only when the call returned.
-                        self.late_responses += 1
-                        self.phase = None
-                        self.session.pending = None
-                        self.events.append(dict(event='late_response_discarded', now_ns=now,
-                                                plan_id=result.get('plan_id'),
-                                                anchor_ns=result.get('anchor_ns'),
-                                                valid_until_ns=result.get('valid_until_ns')))
-                    else:
-                        self.responses.append(result)
-                        self.session.accept(result, now_ns=now)
-                        with self._timing_lock:
-                            self.accepted_ns.append(now)
-                        self.overdue_logged = False
-                        self.events.append(dict(event='response', now_ns=now,
-                                                plan_id=result['plan_id'], anchor_ns=result['anchor_ns']))
-                        self.phase = None
-                    if not self.started and len(self.responses) <= self.warmup_responses:
-                        # Warm only with current observations and valid responses.
-                        # Never send these rows, rebase their anchors or renew them.
-                        self.session.active_plan = None
-                        self.events.append(dict(event='startup_warmup_discard', now_ns=now,
-                                                plan_id=result['plan_id'],
-                                                valid_until_ns=result['valid_until_ns']))
+                self._complete_request(now)
             if self.session.active_plan is not None:
+                previous_sent_ns = self.stream.last_sent_ns
+                previous_tick = self.stream.last_tick
                 row = self.stream.emit_once(now_ns=now_ns)
                 if self.stream.closed:
                     raise BridgeError('sender closed: ' + str(self.session.stop_reason))
                 if row is not None:
+                    if previous_tick is not None and previous_tick.plan_id != row['plan_id']:
+                        self.coverage_stats['boundary_token_l2'] = math.dist(
+                            self.stream.last_tick.motion, previous_tick.motion)
+                    if previous_sent_ns >= 0:
+                        gap_ms = (row['now_ns'] - previous_sent_ns) / 1e6
+                        self.coverage_stats['packet_gap_ms_max'] = max(
+                            self.coverage_stats['packet_gap_ms_max'], gap_ms)
                     self.started = True
                     self.ticks.append(row)
                 return row
@@ -302,6 +376,25 @@ class InferencePump:
             self.future.cancel()
         if self.owns_executor:
             self.executor.shutdown(wait=False, cancel_futures=True)
+
+
+def hand_plan_summary(plan, first_selected_index):
+    """Distinguish absent grasp targets from grasp rows already lost to latency.
+
+    Keep original contract values (Revo2 is SDK-normalized, BrainCo radians).
+    These diagnostics never change plan selection or motor targets.
+    """
+    summary = {'first_selected_index': first_selected_index}
+    for side in ('left', 'right'):
+        rows = getattr(plan, side + '_radians')
+        remaining = rows[first_selected_index:]
+        summary[side] = {
+            'all_min': [min(column) for column in zip(*rows)],
+            'all_max': [max(column) for column in zip(*rows)],
+            'remaining_min': [min(column) for column in zip(*remaining)],
+            'remaining_max': [max(column) for column in zip(*remaining)],
+        }
+    return summary
 
 
 class RecordedSource:
@@ -407,6 +500,7 @@ class ShadowSource:
                         history_id=history_identity(frames, states, times, description),
                         frames_rgb=encode_frames(frames), **{contract.state_field: states.tolist()},
                         description=description, noise_seed=0)
+        encode.anchor_ns = int(times[-1])
         return encode
 
     def close(self):
@@ -478,7 +572,7 @@ def run_capture(args, *, selection: ModelSelection | None = None):
                 source.sensors.require_fresh(now)
             pump.step()
             now = time.monotonic_ns()
-            if pump.future is None and (not pump.requests or now >= pump.requests[-1]['anchor_ns'] + 400_000_000):
+            if pump.future is None:
                 if isinstance(source, ShadowSource):
                     try:
                         prepare = source.frozen_prepare(now)
@@ -509,7 +603,8 @@ def run_capture(args, *, selection: ModelSelection | None = None):
             report.update(stop_reason=pump.reason, stop_error=pump.stream.stop_error,
                           captured_ticks=len(pump.ticks), requests_submitted=len(pump.requests),
                           responses_received=len(pump.responses),
-                          responses_discarded_late=pump.late_responses)
+                          responses_discarded_late=pump.late_responses,
+                          timing=pump.timing(), plan_coverage=pump.coverage())
         if source:
             try:
                 source.close()

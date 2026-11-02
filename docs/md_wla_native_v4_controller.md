@@ -66,13 +66,19 @@ encoder 与 decoder 宽度不同，旧配置喂给新 encoder 会静默错位，
 
 ## 0.2 验收状态
 
-**当前安装（2026-10-30）：发布名仍为 `md_wla-g1-controller-native-v4`，profile `native_v4`。**
-二进制为 `12a5f410fe4daafe3f41612d5a558790f0146de10906185aa9dd26ecd5b87d78`、
-5,794,976 字节，正式路径仍是 `assets/native-controller/g1_deploy_onnx_ref`。
+**当前安装（2026-11-01）：发布名仍为 `md_wla-g1-controller-native-v4`，profile `native_v4`。**
+二进制为 `eb6ca0aef06b0a7f09b1648ca233aedbb67e317d2716126af5028ff22ccb72cd`、
+5,790,784 字节，正式路径仍是 `assets/native-controller/g1_deploy_onnx_ref`。
 已完成机器人本机构建、库路径检查、encoder/decoder CUDA graph 自检与入口 dry-run，
 没有启动控制器或发送动作。目标遥测能力 `body_targets_telemetry=true`。
-本次部署记录见 [deploy/native-v4-pause-renewal-20261030.json](../deploy/native-v4-pause-renewal-20261030.json)。
-旧控制器保留在机器人 `assets/native-controller-rollback-20261030-pause-r1`。
+本次部署记录见 [deploy/native-v4-arm-feedback-20261101.json](../deploy/native-v4-arm-feedback-20261101.json)。
+旧控制器保留在机器人 `assets/native-controller-rollback-20261101-arm-feedback-r1`。
+
+2026-11-01 操作者报告 `p` 后身体失去支撑。旧实现将腿/腰的实时策略输出与一个冻结目标
+做 3 秒混合，起始权重为 0，削弱了闭环平衡修正。当前实现只混合手臂 15–28 号电机，
+腿/腰 0–14 号电机直接使用当次策略输出；暂停时手臂仍保持按键时测量姿态。
+构建信息新增 `source_blend_scope=arms_only`、`base_target_filter=unfiltered_live_policy`。
+已通过逐周期动态腿部输入回归和无设备引擎检查，尚未执行修复后的实机暂停验收。
 
 **历史身体 token 交权验收（2026-10-21）** 对应旧二进制 `a47055f5…`、5,772,176 字节，
 不是本次新构建的物理验收。历史记录见 `deploy/g1/evidence/native-v4/ACCEPTANCE.md`。
@@ -194,6 +200,27 @@ Thor 读取 `operator_paused` 后让已使能的手部进入 `hold`，保持现�
 
 手部代理使用独立进程组，退出先关闭 owner 通道并等待 SDK 收尾；超时才清理本次启动的
 进程组，避免只杀 launcher 遗留串口子进程。正常退出后的 `owner_channel_lost` 是清理事件。
+
+2026-11-02 的重启日志进一步确认两项部署缺陷，现已修复并同步 G1：
+
+- `5557` 无监听进程时，原始 TCP bind 探测仍被旧连接的 `TIME_WAIT` 拦住。
+  探测改用 `SO_REUSEADDR`，保留监听检查、进程检查和控制器锁；没有启用
+  `SO_REUSEPORT`。本机真实 TCP 连接回归覆盖退出后立即重绑和仍有监听者两种情况。
+- policy 手部启动器显式设置 `--shutdown-timeout-ms 5000`。代理原默认值仅 1000 ms，
+  SDK close 的固定 settle 就要 1000 ms，另有 read/stop/close 与进程收尾开销。
+  `physical-service-20261102T142716Z/sdk-operations.jsonl` 中左手 close 未完成、
+  `workers_ended=1/2`；下一次失败启动也有相同的不完整收尾。5 秒预算仅影响退出等待，
+  不修改 200 ms 动作租约、停止命令或设备身份检查。
+
+这些证据确认退出等待不足，但不能证明它是后续 `901` 超时的唯一原因：同次右手已记录
+close 完成，下一次仍连接失败。现场无人占用串口时，只读设备身份查询仍对双手超时；
+USB 适配器和上游 hub 均为 active。软件修复尚未经实机启动—退出—重启验收。
+应先恢复手部供电/RS-485 通信，再复测；不要通过跳过身份检查或反复强杀来启动。
+
+本地相关测试 79 项通过；G1 使用真实代理收尾函数的无硬件测试中，1.15 秒收尾子进程
+在旧 1 秒预算下被 SIGTERM，在新 5 秒预算下正常结束。两份脚本备份及哈希见 G1
+`experiments/hand-restart-fix-20261102T063806Z/deployment.json`。本次未启动机器人控制器
+或手部代理，只进行了设备身份读取。
 
 完整重启机器人会话会改变手部反馈身份。原 Thor 发送端仍绑定旧身份时会报
 `dual-hand measured feedback identity changed`，需要在新机器人会话就绪后重新启动 Thor

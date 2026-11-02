@@ -408,6 +408,10 @@ def test_robot_launcher_keeps_glove_by_default_and_switches_to_policy_explicitly
     assert "--native-sonic-body" not in policy
     assert policy[policy.index("--expected-body-control-source") + 1] == "sonic_deploy"
     assert "--permit-actuation" in policy and "--owner-stdin" in policy
+    # The child must finish the SDK's one-second close settle and bounded
+    # stop/close operations before the parent terminates it (old default: 1 s).
+    assert policy[policy.index("--shutdown-timeout-ms") + 1] == "5000"
+    assert policy[policy.index("--expected-command-lease-ms") + 1] == "200"
     # The agent's own run id is the body controller's, and the run directory stays
     # this workspace's, so a restart never rewrites another launch's evidence.
     assert policy[policy.index("--run-id") + 1] == CONTROLLER_RUN_ID

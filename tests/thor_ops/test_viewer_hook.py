@@ -160,7 +160,7 @@ def test_a_sample_reaches_the_store_through_the_hook():
     row = {'now_ns': 0, 'frame_index': 11,
            'packet_hex': packet([1.0] * 64).hex(),
            'left_radians': [0.6] * 6, 'right_radians': [0.7] * 6}
-    control.publish_viewer_sample(viewer, source, None, row, 0)
+    control.publish_viewer_sample(viewer, source, None, row, 10)
     snapshot = store.snapshot()
     assert snapshot['body']['q'][0] == 0.3
     assert snapshot['hands']['measured']['left'] == [0.4] * 6
@@ -254,3 +254,65 @@ def test_body_state_is_read_through_a_mapping_too():
     source = SimpleNamespace(sensors=SimpleNamespace(
         body_status=(MappingProxyType({'state': 'enabled'}), 1)))
     assert control.viewer_body_state(source) == 'enabled'
+
+
+def test_live_measurement_ages_expire_cached_poses_even_with_fresh_camera():
+    from md_wla_viewer import ViewerStore
+
+    control = load_control()
+    now = 2_000_000_000
+    packet = SimpleNamespace(hands={
+        side: SimpleNamespace(position_norm=[0.1] * 6) for side in ('left', 'right')})
+    sensors = SimpleNamespace(
+        body=[(now - 20_000_000, [0.2] * 29)],
+        hands=[(now - 10_000_000, packet, (now - 30_000_000, now - 10_000_000))],
+        freshness=lambda _: {'body_accepted_ms': 20, 'hands_accepted_ms': 10},
+        body_operator_paused=(False, now),
+        last_camera_jpeg=b'jpeg', last_camera_jpeg_ns=now)
+    store = ViewerStore()
+    viewer, source = SimpleNamespace(store=store), SimpleNamespace(sensors=sensors)
+    control.publish_viewer_sample(viewer, source, None, None, now)
+    snapshot = store.snapshot()
+    assert snapshot['body']['age_ms'] == 20
+    assert snapshot['hands']['measured']['age_ms'] == 30
+    assert snapshot['has_body']
+    assert snapshot['status']['operator_paused'] is False
+
+    # No body/hand packet arrives, while camera receipts continue.
+    later = now + 600_000_000
+    sensors.last_camera_jpeg_ns = later
+    control.publish_viewer_sample(viewer, source, None, None, later)
+    snapshot = store.snapshot()
+    assert snapshot['body']['age_ms'] == 620
+    assert snapshot['hands']['measured']['age_ms'] == 630
+    assert snapshot['body']['q'] is None
+    assert not snapshot['has_body']
+    assert snapshot['hands']['measured']['left'] is None
+    assert snapshot['status']['operator_paused'] is None
+
+
+def test_one_stale_hand_and_paused_model_targets_are_not_shown_as_live():
+    from md_wla_viewer import ViewerStore
+
+    control = load_control()
+    now = 2_000_000_000
+    packet = SimpleNamespace(hands={
+        side: SimpleNamespace(position_norm=[0.1] * 6) for side in ('left', 'right')})
+    sensors = SimpleNamespace(
+        hands=[(now, packet, (now - 600_000_000, now))],
+        body_operator_paused=(True, now))
+    row = {'now_ns': now, 'frame_index': 1, 'packet_hex': None,
+           'left_radians': [0.6] * 6, 'right_radians': [0.7] * 6}
+    store = ViewerStore()
+    control.publish_viewer_sample(SimpleNamespace(store=store),
+                                  SimpleNamespace(sensors=sensors), None, row, now)
+    snapshot = store.snapshot()
+    assert snapshot['hands']['measured']['left'] is None
+    assert snapshot['hands']['model']['left'] is None
+    assert snapshot['status']['operator_paused'] is True
+
+    sensors.body_operator_paused = (False, now)
+    control.publish_viewer_sample(SimpleNamespace(store=store),
+                                  SimpleNamespace(sensors=sensors), None, row,
+                                  now + 600_000_000)
+    assert store.snapshot()['hands']['model']['left'] is None

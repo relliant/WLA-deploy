@@ -20,6 +20,7 @@ from wla_model_selection import load_selection
 from launch_thor_model_service import (
     AUTHORIZATION, HOST, PORT, SCHEMA, architecture_environment,
     check_port_available, open_directory, process_identity, publish, read_regular,
+    torch_num_threads,
 )
 
 
@@ -39,6 +40,8 @@ class PendingPolicy:
 
 
 def load_runtime(bundle_dir):
+    import torch
+    torch.set_num_threads(torch_num_threads(os.environ))
     from md_wla_revo2_compat import (
         enable_dirty_revo2_source, enable_legacy_revo2_normalization,
     )
@@ -53,6 +56,9 @@ def load_runtime(bundle_dir):
 
     serving = serving_contract(bundle_dir)
     policy_type = serving.policy_server_class
+    if serving.name == 'revo2':
+        from md_wla_revo2_prompt import training_prompt_policy_class
+        policy_type = training_prompt_policy_class(policy_type)
     if diagnostics_enabled(os.environ):
         policy_type = diagnostic_policy_class(
             policy_type, action_masks=serving.contract_module.action_masks)
@@ -142,6 +148,9 @@ def run(root, bundle, model_path, output, lock_fd, *, runtime_loader=None):
         os.environ.update(environment)
         check_port_available()
         loader, policy_type, server_factory = (runtime_loader or load_runtime)(selection.bundle_path)
+        if runtime_loader is None:
+            import torch
+            state['torch_num_threads'] = torch.get_num_threads()
         if stop.is_set():
             update(state='stopped', stop_requested=True)
             return 0

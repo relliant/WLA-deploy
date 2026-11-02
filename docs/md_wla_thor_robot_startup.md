@@ -218,7 +218,10 @@ python tools/md_wla_robot_session.py --thor-address 192.168.123.222
 - **单属主**：`revo2-physical-agent.service` 处于 `active` 时直接拒绝（同一对串口不能有两个属主）。沿用控制器入口的启动锁、进程与 5557/5556 占用检查。
 - **手部代理**：以本会话的子进程启动 `runtime/hand/venv` + `tools/revo2_physical_agent_launcher.py --command-source policy --controller-id <id> --body-control-run-id <固定值> --thor-address <地址>`。给了固定 run id 后 launcher **不再读控制器心跳**，所以顺序不再敏感；退出时 SIGTERM launcher，它关闭代理 stdin，代理按既有逻辑干净收手（等价于 systemd 停止路径）。
 - **报告如实标注**：`serial_ports_opened: true`、`hand_agent_started/ready/stop`、`services_changed: false`（本入口不碰 systemd）。手部代理的 stdout 落在本次运行目录的 `hand-agent.log`。
-- **systemd 那条路仍在**：unit 补齐 `--thor-address` 与固定 `--body-control-run-id` 后可独立运行，两者互斥（unit active 时会话入口拒绝）。
+- **复用常驻服务**：unit 补齐 `--thor-address` 与固定 `--body-control-run-id` 后可独立运行。
+  会话添加 `--hand-mode none`，只运行身体控制器，不创建或关闭代理；默认 `agent` 模式在
+  系统级或用户级同名 unit active 时拒绝重复占用。当前用户级配置与通用/示例命令见
+  README 的「2.2 G1：复用常驻手部代理」。
 
 ### 两键接管：`]` 站直、`[` 交权（r10）
 

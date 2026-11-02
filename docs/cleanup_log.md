@@ -1050,3 +1050,200 @@
 - 精确删除清单：机器人 `service/cleanup-native-20261021.json`，工作站冻结目录下
   `cleanup-local.json`；新 r18 的临时构建树保留用于首次交权验收，不为每次实验复制代码。
 - r18 实现、验证和现场步骤见当时的 r18 接入说明（该文档已清理，冻结证据在 `deploy/g1/snapshots/pre-native-v4-20261021/source/frozen-standing/`）。
+
+## 2026-10-31：推理调度与动作连续性修复（本地完成，等待确认后同步）
+
+- 用户确认训练数据回放正常、使用 SONIC v1.1。本轮以部署链路为修复对象，没有修改 checkpoint、
+  归一化、sampler、decoder 或 G1 原生控制器。尚不能声称大幅摆臂已经由实机验证消除。
+- 移除连续控制、录制预览和内存捕获中的 400 ms 最小请求间隔；上一轮完成且有新观测即可提交。
+  同一时刻仍最多一个准备/推理任务，未完成的超时任务不会被另一个任务覆盖。
+  重复观测被跳过，不重复编码/推理，也不因此中断会话。
+- 本地复现并修复：HTTP 异常、模型预热或重复观测的结果处理提前返回，跳过当次仍有效的身体发送。
+  现在推理结果处理和身体 tick 独立；1 秒有效期、30 Hz 计划行和 50 Hz 身体调度均保留，过期行不重播。
+- 监控取样由控制循环每轮调用改为 20 Hz。缓存最后一次实际发送的行用于显示，并保留其原始时间，
+  避免两次发包之间画面反复清空。推理服务默认使用 4 个 CPU 线程，可通过
+  `MD_WLA_TORCH_NUM_THREADS` 调整，实际值写入服务 state。
+- `plan_coverage` 记录响应年龄、第一条可用行、覆盖空档、正在持续的空档、发包间隔，
+  以及实际切换 token 差异和同一时刻的新旧计划差异。token L2 不是关节角，不能直接解释为摆臂幅度。
+
+### 断连前的基线证据
+
+- Thor 上 job77636 step500 的现场运行
+  `experiments/md_wla-thor-fixed-20261030T134850.286288Z-19d8552f/capture`
+  记录推理往返平均约 565 ms、响应距观测平均约 582 ms；保存的包中存在 120–600 ms 空档。
+  400 ms 原来是最小间隔，推理超过它时并不会额外再等 400 ms，因此只删限速不足以解释或解决所有空档。
+- 同一模型、录制输入、仅 MemorySink 的更新前 30 秒基线：59 份有效计划；去掉前 3 份后响应年龄
+  平均 462.824 ms、最大 553.886 ms，2 次覆盖空档、最大 22.727 ms，最大发包间隔 46.470 ms。
+  原始报告：Thor 部署根下
+  `experiments/operations/stream-bench-before-c794e718566a4191851ee7fc8f187a02.json`。
+- 14/4/14/4 线程交替测试：四组预热后均值分别为 441.080、336.931、333.712、337.883 ms。
+  后一组 14 线程同样稳定，因此线程数不是已证实的唯一延迟原因。
+  跨配置最大输出差异 0.0078125，与同配置重复运行的最大差异相同；没有证明逐位一致。
+  原始报告：`experiments/operations/thread-latency-86f9a957e30f49fcacc7c24b9ea397fc.json`。
+  这两轮均未建立机器人命令连接。
+
+### 本地验证与待办
+
+- 分批覆盖 Thor 操作、部署同步、监控页面和 native 暂停/token 播放回归，最终测试集合
+  **549 passed、2 skipped**；跳过的是需要当前训练 serving 包的真实 codec 集成测试、
+  以及需要显式提供完整 Revo2 源码的关联性测试。模型线程设置与 serving 路由使用替身完成单元验证。
+  本地旧 reference 环境缺少 `md_wla.deploy.serving`，不能替代 Thor 当前运行时验证。
+- 监控服务测试最初被沙箱禁止本地端口监听；在允许 localhost 监听后 25 项全部通过。
+  五个部署脚本通过 Python 3.10 语法检查，`git diff --check` 无错误。
+- 同步尝试在 SSH 建连阶段超时，没有成功更新部署脚本，也没有重启模型服务。
+  用户明确要求先本地修复、等其确认 Thor 和 G1 可连接后再同步；本轮遵循此要求，不继续尝试远程连接。
+- 恢复后的工作：重新核对当前进程和文件差异，同步五个 Thor 脚本，保持同一模型/配置重启空闲服务，
+  先做无动作连续推理对比，再结合现场动作日志核对摆臂是否消除。本轮没有 G1 二进制变更需要安装。
+
+## 2026-11-01：推理连续性修复已同步，实机测试交由操作者
+
+- 用户确认 Thor/G1 可连接并要求同步后自行测试。通过 `mondo-thor`、`mondo-g1-6514`
+  核对两端没有运行模型服务、动作发送器或机器人控制器；未启动、停止或重启这些进程。
+- Thor 的五个待更新文件均与仓库 HEAD 基线完全一致，没有设备独有修改。已同步
+  `launch_thor_model_service.py`、`thor_model_service.py`、`md_wla_stream_runtime.py`、
+  `md_wla_continuous_control.py`、`md_wla_viewer_recorded.py` 到
+  `/home/nvidia/lsy/md_wla_depoly/g1_brainco/tools/`。
+  同步后 30 个部署文件全部通过 SHA-256 复核。
+  `tools/source-receipt.json` SHA-256：
+  `bd497d1ece5f5d31e482f2ccdf7696e615b3ec3037c8185225831907351687da`。
+- G1 `/home/unitree/lsy/md_wla_deploy/tools/` 的 10 个部署文件已经完全一致，无需覆盖；
+  本次没有 G1 二进制或 decoder 修改。
+- Thor bridge 环境通过五个脚本的语法检查；模型环境成功导入当前 Revo2 serving，
+  `torch_num_threads=4`。所选 job77636 step500 bundle、backbone 和两套 Python 路径均存在。
+  此检查没有加载模型权重、执行推理或建立机器人命令连接，不能视为动作效果验收。
+- 现场网络尚需操作者恢复：Thor 管理网 `192.168.103.188` 可达，但有线接口均为 NO-CARRIER，
+  `192.168.123.222` 未配置；到 G1 `192.168.123.164` 的路由落在 Wi-Fi 默认网关。
+  G1 有线地址仍为 `192.168.123.164`。未擅自更改地址或将动作通道切换到 Wi-Fi。
+- 操作者恢复原有线控制网后，按 README 的模型服务、G1 会话、Thor 发送器顺序启动测试。
+  新发送器的启动提示应包含 `inference=on_completion_with_fresh_observation`；
+  暂停/恢复继续使用 G1 终端的 `p` / `[`。本次实机效果留待操作者验证。
+
+## 2026-11-01：手部启动被被动串口占用服务阻断
+
+- 操作者运行 `native-fixed-f0d35fde66b04dc1b88850ffff381ddd` 时，手部代理因
+  `configured tty is already open` 退出；`result.json` 确认 `controller_started=false`。
+- G1 PID 3940 / 3953 均为 `/usr/bin/sleep infinity`，分别由用户级
+  `revo2-serial-keeper-left.service` / `revo2-serial-keeper-right.service` 管理，
+  FD 3 持有 `/dev/ttyACM0` / `/dev/ttyACM1`。服务定义仅打开设备后 sleep，不读写设备，
+  与前台代理的独占预检冲突。真正的 `revo2-physical-agent.service` 为 inactive/disabled，
+  没有其他手部代理或身体控制进程在运行。
+- 停止两个已核对 PID、可执行文件、cgroup 和设备 FD 的 keeper 服务后，发现其同名 `.path`
+  单元仍 active/enabled，会在精确 USB by-id 设备出现时重新启动 keeper。
+  已对这两个 `.path` 执行 `systemctl --user disable --now`，并再次停止对应 keeper 服务。
+  单元定义文件保留在 `/home/unitree/.config/systemd/user/`，没有删除或绕过代理的独占检查。
+- 最终复核：两个 `.path` inactive/disabled，两个 `.service` inactive、MainPID=0；
+  两个 tty 节点仍存在，当前用户可见的进程没有持有它们。未启动代理、控制器或发送动作。
+  操作者可重新运行原前台会话命令；双手初始化和实机效果仍由这次重试确认。
+
+## 2026-11-01：准备复用常驻手部代理，保留现场正在运行的会话
+
+- 用户要求复用手部服务。入口现有 `--hand-mode none` 已允许外部代理独立存活，
+  没有必要再创建第二份代理或放宽串口独占检查。手部运行时的 body boot guard 会在
+  身体控制器重启时 `force_disarm("body_controller_restarted")`；心跳租约超时也解除使能，
+  代理进程本身可继续运行，恢复需要重新 arm / enable。
+- 系统级 `revo2-physical-agent.service` 为 inactive/disabled，配置缺固定 body run id 和
+  有线 Thor 地址。SSH 用户没有免密 sudo，采用同一启动器的用户级服务，未更改系统级单元。
+  新模板 `src/md_wla_deploy_kit/revo2-physical-agent.user.service` 已安装为 G1 的
+  `/home/unitree/.config/systemd/user/revo2-physical-agent.service`，固定 run id、controller id、
+  Thor `192.168.123.222` 均与当前前台会话一致；不设置开机自启。
+- 用户单元通过 G1 `systemd-analyze --user verify`，已 daemon-reload，但**尚未启动**。
+  安装前发现操作者 18:10 启动了新的前台会话：session PID 6239、手部 launcher PID 6246、
+  controller PID 6289，运行目录 `native-fixed-fe64cc2d66654f098945061595991152`。
+  该子进程归会话所有，不能在身体控制仍运行时将其停止再迁移到 systemd；保留当前运行。
+- 只读订阅当前代理约 4 秒收到 188 个反馈包；末包双手 valid=true、fault 为空，
+  accepted_mode=enable、lease_valid=true，双手最新命令均已应用。此为操作者当前会话的状态，
+  不是新常驻单元的启动验证；本轮未启动身体控制器、未发送手部命令。
+- 入口补充检查用户级同名服务，避免默认 agent 模式重复打开串口，并提示使用
+  `--hand-mode none` 复用。24 项入口测试通过，G1 十个 tools 文件 SHA-256 全部一致；
+  README 补充通用模板和具体示例。新服务的首次启动及跨身体控制器重启验证待当前测试结束后进行。
+
+## 2026-11-01：实机日志暴露暂停闭环衰减及 viewer 阻塞，修复已同步
+
+- 本次证据来自 Thor `md_wla-thor-fixed-20261101T101040.419169Z-19ae87de`、
+  G1 `native-fixed-fe64cc2d66654f098945061595991152`。580 个返回计划中累计记录 483 次
+  计划断档（末次包括操作者停止后的尾段），停止前最大包间隔 2505.7 ms。
+  G1 多次打印 `local_reference` / `thor_token` 来源切换；同一计划内部的发送间隔最大
+  269 ms，说明不只是模型计划之间没有覆盖。模型设备阶段约 300–320 ms，不能把
+  HTTP/主循环额外等待归为 decoder 版本或训练数据问题。
+- 暂停缺陷：`native_v4_blend_` 原先对 29 关节全部使用 3 秒冻结起点混合，alpha 从 0
+  开始，相当于压低腿/腰实时平衡修正。改为仅手臂使用混合结果，腿/腰使用当前策略输出，
+  `ArmPause` 仍只保持 15–28 号电机的测量姿态。生成代码测试使用真实 PolicyHandover，
+  验证暂停、混合首帧、全过程和恢复时交替变化的腿部修正均原样通过；遥测测试也区分
+  手臂混合与腿/腰实时目标。没有修改 SONIC v1.1 权重、观察契约、增益或 token 超时。
+- viewer 缺陷：浏览器每 200 ms 请求 `after=0` 全量历史，3000 行约 5.6 MB，Thor
+  单次 JSON 序列化约 97 ms，并阻塞共享 GIL。页面改为 cursor 增量读取、禁止重叠请求；
+  HTTP 每页硬限 128 行，旧页面也不能再次请求巨量历史；分页游标只前进到实际返回行，
+  保留重启复位与历史环上限。需刷新浏览器以启用增量页面。
+- 同一模型的无动作对比使用录制输入、真实 HTTP 推理、MemorySink：每种运行 12 秒，
+  旧全量 viewer 14 次计划缺口、包间隔最大 293.9 ms；新分页 0 次缺口、最大 41.8 ms。
+  主循环最大停顿 209.8 → 31.5 ms。旧组首次 prepare 含导入预热，不能将两组完整耗时
+  直接解释成实机吞吐提升；序列化单独复现和计划内断档提供独立证据。无动作结果不等于
+  手臂、暂停或抓取的物理验收。
+- 手部 SDK 记录覆盖约 376 秒：左右各 25 次 stop；左 1849 次位置写入，右 1847 次。
+  实际写入左手目标范围 `[56..99,879..925,0,0,0,0..33]`，右手
+  `[0..222,869..922,0..85,0..85,0..73,0..68]`（SDK raw 0–1000）。
+  执行过位置写入，但四指没有收到明显闭合目标；写入间隔最大约 1.66 s。
+  因此前次代理 ready 不能视为抓取成功，触觉 degraded 日志也不能单独证明电机故障。
+  增加每个计划完整/剩余行的手部 min/max 诊断、服务总耗时和代理 mode_reject_reason /
+  lease_valid，下一次可区分原计划无闭合目标、闭合行已过期和执行被联锁中断。
+  没有强制合手、修改模型手部输出或把未验证的训练/观测问题宣称为已修复。
+- 本地 native/viewer 套件原 119 项中 118 项通过，1 项旧遥测断言要求全身混合；按新的
+  仅手臂语义修订后，该项与新增 HTTP 上限回归通过。相关后续套件 23 项、发送器 29 项
+  均通过，JS 语法和 diff 检查通过。G1 隔离构建、SONIC 契约和 CUDA 引擎自检通过。
+- 已安装 G1 二进制 `eb6ca0ae…`（完整摘要见部署记录），旧 `12a5f410…` 保留于
+  `assets/native-controller-rollback-20261101-arm-feedback-r1`。
+  已同步 Thor 的 `md_wla_viewer.py`、`md_wla_stream_runtime.py`、
+  `md_wla_continuous_control.py` 和 `tools/viewer_static/app.mjs`。
+  安装前后核对控制器已退出；未启动控制器、手部服务或动作发送器。现有模型服务保留运行。
+  实机效果由操作者复测，手指完整闭合原因仍需新的逐计划证据确认。
+
+### 2026-11-02：三路姿态年龄、暂停提示与手指目标排查
+
+- 本次留存的 752 份计划中，全部 30 帧四指目标最大值左手 0.04074、右手 0.06492；
+  没有明显闭合目标被延迟裁剪的证据。SDK 日志存在两侧数千次成功写入；离线训练/部署
+  解码对比一致。结论限于计划输出接近张开，尚未定位上游原因。
+- 修复 viewer 的 freshness 字段不匹配，按实测时间戳计算年龄并隐藏超过 500 ms 的姿态；
+  双手使用较老侧时间。增加暂停说明，并在发送停止后保存最近三路关节历史。
+- 87 项相关回归、JS 语法、diff 检查通过；两份 Python 文件和前端已同步 Thor，
+  哈希复核通过。未更换 G1 控制器，未启动机器人动作。
+- 详细证据和未解决项见 `docs/md_wla_20261102_inference_diagnosis.md`。
+
+### 2026-11-02：恢复 Revo2 训练提示词并验证手指闭合链路
+
+- 原服务只给模型任务句子，训练使用 Robot / Control mode / Task 三行提示词。
+  新增 `md_wla_revo2_prompt.py`，通过 policy 的 predictor 扩展复用训练渲染器；
+  服务 receipt 增加 `revo2_training_static_task_v1` 标记，并纳入 Thor 同步清单。
+- 用户明确授权复制实际训练视图的 episode 0 / 6 到 Thor；校验源文件哈希后，
+  两段抓取前后 12 点对照的右手 MAE 算术平均由 0.04146 降到 0.03469。
+  四指尚张开的真实输入能预测约 0.83 的闭合。旧提示词在这些输入上也能闭合，
+  故本修复不能被表述为现场不闭合问题的唯一原因已查明。
+- 真实 HTTP 服务、模拟 500 ms 延迟选帧和手部报文构造验证了闭合目标保留，
+  报文目标等于对应模型输出。没有启动机器人控制、手部代理或动作发布器。
+- 本地 30 项通过、2 项训练依赖测试跳过；Thor 实际环境对应集成测试 14 项通过。
+  已同步两份服务代码，31 项部署文件哈希复核一致；同一 bundle 的模型服务已恢复。
+  详细路径、对照范围和实机待验证项见同日诊断文档。
+
+### 2026-11-02：Thor 模型服务切换到 wb173 step1100
+
+- 按用户指定 checkpoint
+  `/data/nas_ray/home/allen.he/md_wla_revo2_runs/wb173-public-20e-8g-7508-20261030-r1/checkpoints/step-1100`
+  导出并通过既有 OSS 通道部署到 Thor
+  `/home/nvidia/lsy/md_wla_depoly/g1_brainco/releases/md_wla-revo2-wb173-step1100/bundle`。
+  bundle ID 为 `ebfe5d4614228e2f6fc0c74a1b59abf0f0538d77e3f6f1eeb5e6399917f853d4`。
+- 导出使用干净的 `37e70143f989ce8a9d46573df2226f935cdf43c0` 源码副本；训练源码
+  `7508a769670b65b6f5509edcb7e1df3f3ff9e08d`。保留原本地未提交修改。
+  归一化含训练 episode 列表，无需 waiver；骨干和 SONIC 资产沿用相同版本。
+- 用户明确批准后，仅删除 Thor 上旧 `md_wla-revo2-job76639-step540` 副本以腾空间；
+  H100 `/root/md_wla_relay/md_wla-revo2-job76639-step540/bundle` 备份仍在，
+  Thor 留存 manifest 于 `experiments/operations/retired-step540-20261102/`。
+  step500 权重和共享 backbone 保留。
+- 确认没有动作发送器运行后，通过身份校验停止旧 step500 服务并启动新服务。
+  新进程 PID `1581213`，运行目录
+  `experiments/service/20261102T045126.470600Z-c55504037a284604801ffd79338d3ce8`。
+  `model_loaded=true`、`interface_ready=true`，HTTP 身份与目标 bundle 一致，
+  保留 `revo2_training_static_task_v1` 提示词修复。
+- 录制输入首次冷启动返回计划过期；工具按既有逻辑预热重试后通过。
+  成功证据：`experiments/operations/20261102T045257.606411Z-recorded-smoke.json`；
+  部署回执：`experiments/relay-20261102T045258.329126Z/deployment.json`。
+  `robot_commands_sent=0`、`robot_command_sockets=0`，未启动机器人控制或手部代理。
+  发送器须显式使用 `MD_WLA_BUNDLE=releases/md_wla-revo2-wb173-step1100/bundle`。

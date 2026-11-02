@@ -141,6 +141,17 @@ def test_camera_is_404_until_a_frame_arrives(serving):
     assert response.read() == b'\xff\xd8frame\xff\xd9'
 
 
+def test_history_http_bounds_even_a_legacy_full_ring_request(serving):
+    _viewer, store, base = serving
+    for index in range(300):
+        store.update(body_q=[float(index)] * 29)
+    first = json.loads(get(base + '/api/history?after=0').read())
+    assert len(first['rows']) == 128 and first['cursor'] == 128
+    second = json.loads(get(base + '/api/history?after=128').read())
+    assert len(second['rows']) == 128 and second['rows'][0]['seq'] == 129
+    assert second['cursor'] == 256
+
+
 def test_a_cross_origin_origin_header_is_refused(serving):
     _viewer, _store, base = serving
     request = urllib.request.Request(base + '/api/snapshot',

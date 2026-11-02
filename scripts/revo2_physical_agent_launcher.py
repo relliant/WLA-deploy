@@ -68,6 +68,10 @@ POLICY_BODY_CONTROL_ENDPOINT = "tcp://127.0.0.1:5557"
 BODY_CONTROL_TOPIC = "sonic_body_control"
 BODY_CONTROL_SOURCE = "sonic_deploy"
 BODY_STATUS_TIMEOUT_S = 15.0
+# The agent's 1000 ms default races the SDK's mandatory 1 s close settle alone.
+# Allow the bounded read/stop/close sequence plus process teardown to complete
+# before the parent escalates. This does not extend the 200 ms motion lease.
+POLICY_SHUTDOWN_TIMEOUT_MS = 5000
 
 # Physical USB port of each hand adapter, exactly as udev reports it in ID_PATH.
 # The device node is SERIAL_BY_PATH + the adapter id path; some kernels and hubs
@@ -235,6 +239,7 @@ def build_argv(command_source="glove", *, controller_id=None, run_id=None,
         # control lease comes from the deployed controller instead of this agent.
         argv += [
             "--command-source", "policy",
+            "--shutdown-timeout-ms", str(POLICY_SHUTDOWN_TIMEOUT_MS),
             "--expected-command-source", "policy",
             "--command-endpoint", command_endpoint or POLICY_COMMAND_ENDPOINT,
             "--body-control-endpoint", POLICY_BODY_CONTROL_ENDPOINT,

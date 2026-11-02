@@ -16,13 +16,13 @@ WorkingDirectory=/home/unitree/lsy/md_wla_deploy
 # only ever names this one file. It lives in the workspace tools/ copy that the
 # repository syncs, and it resolves the hand checkout, venv and run directory
 # inside the same workspace (runtime/hand/).
-# The launcher runs under the hand venv: policy mode reads the body
-# controller heartbeat (zmq + msgpack) to match its run id.
+# The launcher runs under the hand venv. In policy mode, pin the body run id so
+# the hand agent can start before the body controller and survive its restarts.
 ExecStart=/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python -I -B /home/unitree/lsy/md_wla_deploy/tools/revo2_physical_agent_launcher.py
 # WLA policy configuration: the Thor entry owns the hands instead. The controller
 # id must equal the Thor --hand-controller-id of the same run. Editing this line
 # requires `sudo systemctl daemon-reload` and ends the current hand session.
-#ExecStart=/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python -I -B /home/unitree/lsy/md_wla_deploy/tools/revo2_physical_agent_launcher.py --command-source policy --controller-id pico-revo2-policy-r1
+#ExecStart=/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python -I -B /home/unitree/lsy/md_wla_deploy/tools/revo2_physical_agent_launcher.py --command-source policy --controller-id pico-revo2-policy-r1 --body-control-run-id 20261015000000000000000000000000 --thor-address 192.168.123.222
 
 # The launcher forwards SIGTERM to the agent by closing its stdin (the agent's
 # --owner-stdin owner channel), so the agent stops the hands cleanly.
