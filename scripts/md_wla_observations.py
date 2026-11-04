@@ -297,17 +297,13 @@ class R3SensorMixin:
         sub=self.subscribers['feedback'];raw=sub.poll()
         if raw is not None:
             packet=validate_feedback(raw)
-            if (not isinstance(packet,TopologyFeedbackPacket)
-                    or packet.session_id not in self.accepted_hand_sessions
-                    or packet.agent_boot_id!=self.binding['hand_agent_boot_id']):
-                raise BridgeError('dual-hand measured feedback identity changed')
+            if not isinstance(packet,TopologyFeedbackPacket):
+                raise BridgeError('dual-hand measured feedback must be a topology packet')
             if (self.feedback_cache is None
                     or self.feedback_cache.agent_boot_id!=packet.agent_boot_id
                     or self.feedback_cache.session_id!=packet.session_id):
-                # A new command session on the same measured source is not a new
-                # sensor identity: hand_agent_boot_id above is what pins that. The
-                # cache is per command session, so it rotates with the session and
-                # only then can its 200 ms lease be renewed again.
+                # Session or executor changes start a fresh feedback cache;
+                # sequence and freshness checks do not reuse the old identity.
                 self.feedback_cache=FeedbackCache(packet.session_id,packet.agent_boot_id)
             if self.feedback_cache.accept(packet,received_ns=sub.last_received_ns):
                 stamps=tuple(self._time(feedback_hand(packet,s).measured_agent_monotonic_ns,

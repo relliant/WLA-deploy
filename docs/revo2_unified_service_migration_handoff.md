@@ -1,230 +1,354 @@
-# 跨仓库交接：迁移到 Revo2 统一手部服务
+# Revo2 统一手部服务：接口与迁移交接
 
-更新时间：2026-11-04。读者：负责迁移其他仓库的 agent / 开发者。
+更新时间：2026-11-04。适用读者：接入手部控制的应用开发者、其他项目的迁移负责人及部署维护人员。
 
-## 1. 任务与授权边界
+本文可独立转发，不依赖特定工作区、仓库目录或历史安装记录。文中描述的是**统一执行器 + 单一来源中继（relay）的双手接口约定**，不是任何设备当前在线、就绪或已完成动作验收的证明。
 
-目标：将目标仓库内仍依赖旧 glove/policy 代理模式、身体联锁或旧恢复载荷的**活动使用路径**迁移到统一手部执行器。不是全局替换服务名称，也不是删光所有历史字符串。
+## 1. 服务职责与接入边界
 
-默认仅允许：读取目标仓库、修改代码/文档/测试、离线构建、无硬件测试。
+统一执行器是双手设备的唯一所有者，常驻持有串口，通过网络接收目标。应用不得同时打开设备或另起一个执行器。
 
-**本交接文档不是实机操作授权。** 未获得该次任务的明确授权，不得：
-- SSH 到机器人或其他主机、部署文件、安装/启停/reload/enable 服务；
-- 打开串口、运行真实 SDK、启动控制源或发送动作目标；
-- USB reset、拔插设备、修改驱动、重启机器人；
-- 提交或推送、覆盖现有恢复包、删除已有未提交工作。
+职责划分：
 
-其他会话曾获部署授权，不代表当前 agent 获得授权。遇到 sudo 限制不要绕过或索要密码。
+| 层级 | 负责 | 不负责 |
+| --- | --- | --- |
+| 上游应用 | 显式动作许可、选择控制源、生成新鲜目标、处理用户停止 | 直接访问串口、依赖身体状态替手部授权 |
+| 来源中继（relay） | 订阅一个指定上游、校验报文、管理会话/序号、转发到本机执行器 | 自动切源、故障时自动接管其他输入、生成动作 |
+| 统一执行器 | 设备独占、目标校验、接收端租约、执行/取消、测量与故障反馈 | glove/policy 模式授权、身体心跳或 run ID 联锁 |
 
-## 2. 权威参考与当前事实
+**核心行为：合法的新鲜 `enable` 可直接执行，不需要先 `arm`，也不等待身体控制权交接。** `source` 只作诊断标签，不是权限凭证。
 
-参考仓库工作站路径：`/home/sia_luo/Project/md_wla_brainco`。本文相对链接均以本文件所在的 `docs/` 为基准；在其他仓库中请访问上述仓库，不要假定相对路径相同。
+服务名称可继续使用 `revo2-physical-agent.service`。服务名不变不代表实现仍是旧版；应通过运行时版本、协议及反馈能力判断。系统级和用户级服务管理器只能选一个，不允许双重托管同一设备。
 
-| 参考 | 用途 |
-| --- | --- |
-| [README](../README.md) | 当前日常启动流程和操作警告 |
-| [launcher](../scripts/revo2_physical_agent_launcher.py) | 唯一设备所有者入口、runtime 能力门槛和独占锁 |
-| [source relay](../scripts/md_wla_hand_source.py) | 独立选源、严格命令校验、会话及停止屏障 |
-| [health probe](../scripts/md_wla_hand_health.py) | 不打开串口的反馈健康检查 |
-| [sender](../scripts/md_wla_revo2_live.py) | 新鲜目标单发、过期取消、显式许可 |
-| [session](../scripts/md_wla_robot_session.py) | 常驻复用与 relay 生命周期 |
-| [runtime generator](../src/md_wla_deploy_kit/revo2_unified_executor.py) | 固定基线生成真正的统一 runtime |
-| [runtime patch](../src/md_wla_deploy_kit/revo2_unified_executor.patch) | 状态机、协议和执行语义变更 |
-| [sync manifest](../src/md_wla_deploy_kit/sync_deployment.py) | robot / Thor 工具依赖和来源回执 |
-| [recovery tool](../src/md_wla_deploy_kit/unified_recovery.py) | 离线配套构建、校验和新目录恢复 |
-| [安装回执](../deploy/revo2-unified-installed-20261103-qxrn5153.json) | 本次现场安装与首次失败、后续健康结果 |
-
-已知现场状态（是历史验证事实，不是实时在线检查）：
-- G1 根：`/home/unitree/lsy/md_wla_deploy`。
-- Thor 根：`/home/nvidia/lsy/md_wla_depoly/g1_brainco`，`depoly` 是实际拼写。
-- 现场采用**系统级** `revo2-physical-agent.service`，不是用户级服务。
-- 旧 glove override 已迁出，实际启动不带 source/body 参数，`Restart=no`。
-- 用户提供过健康结果 `healthy=true`，agent boot ID `0afa93ce-72ee-4d7d-902c-987cb0f7e69c`。不能将该 boot ID 固定为未来运行身份。
-- 后续仓库清理没有再次同步板端；不要把本地 HEAD/工作树当作已安装版本。
-- 没有据此验收实际手部动作、任务效果或物理停止时间。
-
-## 3. 新架构：名字不变，职责改变
+## 2. 网络拓扑与连接方式
 
 ```text
-Thor / AGX 上游命令发布者（显式选定一个）
-    -> G1 md_wla_hand_source.py（独立 relay）
-    -> G1 tcp://127.0.0.1:5560
-    -> 常驻统一 physical executor
-    -> worker / SDK / USB
-
-反馈：5561；触觉：5562。
-身体状态 5557 不再是手部执行器的依赖。
+上游应用（PUB/XPUB，bind 上游命令地址）
+    ↓ ZeroMQ + MessagePack
+机器人上的来源中继（SUB，connect 上游地址）
+    ↓ XPUB，bind tcp://127.0.0.1:5560
+统一执行器（SUB，connect 本机命令地址）
+    ↓
+双手 worker / SDK / USB
 ```
 
-- 服务仍名为 `revo2-physical-agent.service`；launcher 仍名为 `revo2_physical_agent_launcher.py`。
-- 底层不识别 glove/policy 的控制权，不依赖身体 heartbeat、body run ID 或 arm 握手。
-- `glove`、`policy`、`manual_test` 仍可作为上层 source 标签；不要误删独立选源功能。
-- 执行器唯一持有设备；设备独占锁、输入校验、序号保护、租约、故障检查和 ACK 对应性必须保留。
-- 切换 source 只停止旧 relay、启动新 relay，不关闭串口、不重启执行器，不自动切源或故障回退到其他输入。
+| 通道 | 默认端口/地址 | 接入用途 |
+| --- | --- | --- |
+| 上游命令 | `tcp://<上游数据面IPv4>:<命令端口>`，由部署方指定 | 应用 bind，中继 connect；不要从管理网地址推断 |
+| 中继 → 执行器 | `tcp://127.0.0.1:5560`，机器人本机固定地址 | 仅中继 bind；应用不应绕过中继竞争这个出口 |
+| 手部反馈 | 机器人数据面地址，端口 `5561` | 只读消费者订阅执行器反馈 |
+| 触觉 | 机器人数据面地址，端口 `5562` | 独立触觉流，不是命令或执行 ACK 接口 |
 
-### 新旧使用方式对照
+`127.0.0.1` 指机器人自身，不是远程应用所在机器。数据面地址、接口和防火墙由部署方确认。身体状态端口 `5557` 不再是手部执行器的授权依赖。
 
-| 旧行为 | 新要求 |
-| --- | --- |
-| launcher 传 glove/policy 或 `--command-source` | launcher 无来源模式；在 relay 显式选源 |
-| executor 指向 Thor/AGX 命令地址 | executor 固定连接 G1 loopback 5560；relay 连接上游 |
-| `--native-sonic-body`、body endpoint/run-ID 配对 | 从手部执行路径删除；BODY 自己的 run-ID/安全检查保留 |
-| controller_id 作为命令权限 | 不发送 `controller_id`，身份是 session/seq |
-| 先 arm，再等待 ACK/身体 enabled 才 enable | 新鲜合法目标直接 enable；无前置 arm |
-| tick/heartbeat 不断重发旧模型目标 | 新行单发；过期停止，不伪装为新意图续租 |
-| 身体会话结束同时关闭常驻串口 | 只清理会话自有 relay；常驻执行器保留 |
-| systemd active 就当就绪 | 能力与连续新鲜双手反馈健康检查 |
-| 只复制新 launcher/tools | 配套 runtime 与反馈 contract 一起迁移 |
+### 传输帧格式
 
-## 4. 协议及停止语义：不可凭印象改写
+命令和反馈均为**单个 ZeroMQ frame，内容是一个 MessagePack map**。不带应用 topic，不使用 `[topic, payload]` 多帧信封；订阅端设置空过滤器 `SUBSCRIBE=b""`。执行器拒绝 multipart 命令。
 
-传输沿用 ZeroMQ + MessagePack，schema 名仍为 `revo2.command.v3` / `revo2.feedback.v3`。
-**schema 名相同不代表与旧严格校验器兼容。** 使用参考代码的构包与校验函数，不另写宽松 fallback。
+Python 编解码等价约定如下（仅序列化示意，不建立连接、不发送）：
 
-### 命令
+```python
+payload = msgpack.packb(packet, use_bin_type=True)
+packet = msgpack.unpackb(payload, raw=False, strict_map_key=True)
+```
 
-当前 relay 的严格顶层字段：
-`schema, session_id, seq, control_frame_index, sender_monotonic_ns, lease_ms, source, mode, actuated_sides, hands`。
+上游命令通常使用 `5560`，但上游地址必须由部署方显式提供。执行器反馈默认 bind `tcp://0.0.0.0:5561`，机器人本机只读探针连接 `tcp://127.0.0.1:5561`；远程消费者连接机器人实际数据面 IPv4，不能将 `0.0.0.0` 当作目标地址。
 
-- `session_id` 非空，`seq` 单调；拒绝重复、回退和已退出的旧 session。
-- 当前 relay 只接受双手拓扑：`actuated_sides == ["left", "right"]`。
-- 每手字段为 `target, valid, source_frame_index`。
-- `target` 为 6 维 SDK 归一化值 `[0,1]`；拒绝 bool、NaN、Inf、错误维度、越界和未知字段。
-- enable 时两手 target 有效；停止模式仍使用完整协议结构，但 `valid=false`。不要将占位数值解释为零位动作。
-- `lease_ms=200`。发送方时钟字段用于诊断，不能跨主机直接相减判新鲜度。
-- `controller_id` 是非法旧字段，不得加回或为兼容而放宽底层校验。
-- 外部 glove 若格式不同，在上层适配并测试；不能声称未经验证的外部生产者已兼容。
+### 连接约束
 
-### 直接执行、取消与租约
+- 来源中继只连接一个显式选择的上游；不做自动 failover。
+- 本机命令出口只有一个绑定者。启动新中继前必须结束旧中继，不能抢占地址。
+- 新来源会话、执行器重新订阅后，中继先建立停止屏障，再转发目标；无订阅者时不缓存目标等待以后执行。
+- 这不是 HTTP、RPC 或请求-响应 API。网络发送成功不等于执行器接受，更不等于硬件已经到位或停止。
+- 本协议的 `session_id`、`seq` 和 `source` 不提供身份认证。应仅在受控网络使用，网络访问控制由部署系统提供。
 
-- sender 的 `offer_row()` 校验当前新鲜行并单发 enable；重复行不重新发送。
-- `tick()` 不续发缓存模型目标；过期时发一次 stop 并清缓存。
-- wire `arm/hold/disarm/stop` 都是取消/清目标语义，不授予执行权限、不恢复旧缓存。
-- 显式 hold 可以重复发送无目标取消包；这不是旧模型目标 heartbeat，也不保证物理保持。
-- 可选人工 measured-hold 是额外显式许可的 enable 目标功能，不等于 wire hold；不得默认开启。
-- 200 ms 是执行器接收/处理有效命令起算的本地租约，过期发起 cancel；**不是端到端年龄，也不是硬件已在 200 ms 内停止的保证**。
-- SDK move/stop 调用仍有边界，错误/过迟 ACK 不得释放旧动作；保留每侧匹配 Cancelled ACK 的屏障。
-- 非法/重复报文不能刷新有效目标租约。新 source、stop、断流不得让旧队列目标复活。
+## 3. 命令接口：`revo2.command.v3`
 
-### 反馈兼容
+本节定义的是**上游应用向来源中继发送的严格双手接口**。底层执行器可能支持更宽的拓扑，但不能据此放宽中继接口。
 
-新反馈要求以下精确能力声明：
+报文使用 MessagePack map；以下 JSON 仅用于展示字段。字段名区分大小写。顶层和每手对象均不得缺字段或增加未知字段，尤其不能携带旧字段 `controller_id`。
+
+### 3.1 顶层字段
+
+| 字段 | 类型 | 必须满足 |
+| --- | --- | --- |
+| `schema` | string | 固定为 `revo2.command.v3` |
+| `session_id` | string | 非空；每次新的发布者会话使用新的唯一值，建议随机 UUID |
+| `seq` | integer | 非负；同一会话内严格递增，不能重复或回退；允许不连续 |
+| `control_frame_index` | integer | 非负，应用提供的控制帧索引；不是权限标识 |
+| `sender_monotonic_ns` | integer | 非负，发送端单调时钟纳秒值，仅作诊断，不能跨主机直接比较 |
+| `lease_ms` | integer | 固定为 `200`，不能通过调大此值延长控制权 |
+| `source` | string | `glove`、`policy`、`manual_test` 三者之一；诊断标签 |
+| `mode` | string | `enable`、`arm`、`hold`、`disarm`、`stop` 之一 |
+| `actuated_sides` | array[string] | 必须恰好为 `["left", "right"]`，顺序也固定 |
+| `hands` | map | 必须恰好包含 `left` 和 `right` |
+
+整数不能使用布尔值、浮点数或数字字符串替代。发送端应使用标准 MessagePack 整数，不直接编码框架自定义标量对象。
+
+### 3.2 每手字段
+
+`hands.left` 和 `hands.right` 使用相同结构：
+
+| 字段 | 类型 | 必须满足 |
+| --- | --- | --- |
+| `target` | array[number] | 恰好 6 项，每项有限且在 `[0,1]`；拒绝 bool、NaN、Inf 和字符串 |
+| `valid` | boolean | `enable` 时两手都必须为 `true`；其他模式两手都必须为 `false` |
+| `source_frame_index` | integer | 非负，目标来源帧索引 |
+
+`target` 是 **SDK 归一化控制通道值**，不是弧度、角度或通用机器人关节向量。模型输出若不是这个约定，必须在应用适配层显式转换；不得凭“都是 6 维”直接接入。
+
+协议定义的 6 通道顺序固定为：
+
+| 数组下标 | 通道 | 含义 |
+| --- | --- | --- |
+| 0 | `thumb_flex` | 拇指弯曲 |
+| 1 | `thumb_opposition` | 拇指对掌 |
+| 2 | `index` | 食指 |
+| 3 | `middle` | 中指 |
+| 4 | `ring` | 无名指 |
+| 5 | `pinky` | 小指 |
+
+命令及反馈中的所有 6 维手部数组均使用此顺序。数值方向及物理含义还需与交付设备的 SDK/映射表核对；不能凭示例数值推断开合方向、零位或安全姿态。
+
+### 3.3 模式语义
+
+| `mode` | 行为 | 是否可携带有效目标 |
+| --- | --- | --- |
+| `enable` | 提交一个新鲜双手目标；无前置 arm/body 条件，但仍受故障、设备状态和取消屏障约束 | 是，两手 `valid=true` |
+| `stop` | 取消并清除待执行目标 | 否 |
+| `disarm` | 兼容性取消命令，不构成以后 enable 的必要步骤 | 否 |
+| `hold` | 无目标的取消命令；不是“持续维持上一目标” | 否 |
+| `arm` | 兼容性取消命令，不授予控制权 | 否 |
+
+当前中继将全部非 `enable` 模式统一转发为下游 `stop`。因此消费者不能要求反馈原样回显上游的 `arm` 或 `hold`。
+
+停止报文仍需完整 `target` 数组，但 `valid=false`。占位的全零数组**不是归零动作**。需要人工“保持测得姿态”时，必须另行显式许可并生成新的 `enable` 目标；不能用 wire `hold` 冒充。
+
+### 3.4 完整报文示例
+
+下面是**格式示例，不是可直接向实机发送的安全姿态**。示例会话与时间戳不得用于真实发布。
+
+新鲜目标：
+
+```json
+{
+  "schema": "revo2.command.v3",
+  "session_id": "example-session-do-not-use-on-hardware",
+  "seq": 0,
+  "control_frame_index": 100,
+  "sender_monotonic_ns": 1000000000,
+  "lease_ms": 200,
+  "source": "policy",
+  "mode": "enable",
+  "actuated_sides": ["left", "right"],
+  "hands": {
+    "left": {"target": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6], "valid": true, "source_frame_index": 100},
+    "right": {"target": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6], "valid": true, "source_frame_index": 100}
+  }
+}
+```
+
+同一会话的取消命令：
+
+```json
+{
+  "schema": "revo2.command.v3",
+  "session_id": "example-session-do-not-use-on-hardware",
+  "seq": 1,
+  "control_frame_index": 101,
+  "sender_monotonic_ns": 1050000000,
+  "lease_ms": 200,
+  "source": "policy",
+  "mode": "stop",
+  "actuated_sides": ["left", "right"],
+  "hands": {
+    "left": {"target": [0, 0, 0, 0, 0, 0], "valid": false, "source_frame_index": 101},
+    "right": {"target": [0, 0, 0, 0, 0, 0], "valid": false, "source_frame_index": 101}
+  }
+}
+```
+
+## 4. 会话、新鲜度与停止保证
+
+### 4.1 两段会话，不是透明转发
+
+会话/序号检查是运行进程内的防重放保护，不是跨重启的持久化安全认证。不要复用历史会话或重放已记录的数据包来恢复控制；离线回放也应由新发布者会话重新生成命令。
+
+中继校验上游 `session_id/seq`，拒绝重复、回退及其已退出的旧会话。中继另外维护**自己的下游会话和序号**，并用本机单调时钟和配置的 `source` 重建输出报文；上游标签不用于授权，也不决定中继选源。
+
+应用重启应创建新会话，不能在旧会话中将 `seq` 重置为零。会话切换不是多个发布者竞争控制权的机制；选源应由外部编排显式完成。
+
+### 4.2 新鲜目标与租约
+
+- 新的有效目标产生时发送一次；不要仅为保活而重发缓存模型目标、换序号伪装新意图。
+- 应用负责在自己的时钟域判断目标年龄；目标过期、推理断流或用户停止时清理缓存并发送取消。
+- 执行器使用接收端本地的 `200 ms` 租约，过期发起取消；不能用不同主机的单调时钟差计算端到端年龄。
+- 重复或非法报文不能刷新有效目标租约。
+- `200 ms` **不是**网络端到端延迟上限，也**不是**硬件已经在 200 ms 内停止的保证。
+- 显式无目标 `hold` 可以重复发送取消，但不能续租旧动作。
+
+### 4.3 取消与物理状态
+
+停止、断流、切源必须清除待执行目标。执行器内部需要等待每侧匹配的取消 ACK，错误或迟到 ACK 不得释放旧动作；接入方不能删除这层保护。
+
+这类 worker/SDK ACK 是内部执行同步机制，不是上游命令 socket 的逐包应答。停止报文可能丢失；应用退出时发送取消只是尽力而为，不能据此宣称双手已物理停止。
+
+需要“整机停止”时，应用必须分别处理身体和手部。身体暂停键、身体 fault、heartbeat 丢失和身体会话结束均不再自动构成手部停止命令。
+
+## 5. 反馈与就绪判定：`revo2.feedback.v3`
+
+反馈是独立的只读订阅流，不应通过打开串口、调用 SDK 或另启执行器来做健康探测。
+
+### 5.1 反馈字段
+
+以下是完整字段集合，严格校验器拒绝缺字段和未知字段。整数不接受 bool 替代；数值数组必须有限。
+
+**顶层：**
+
+| 字段 | 类型/约束 | 含义 |
+| --- | --- | --- |
+| `schema` | string，固定 `revo2.feedback.v3` | 反馈 schema |
+| `session_id` | 非空 string | 执行器侧命令会话；经中继接入时不是上游应用的会话 ID |
+| `agent_boot_id` | 非空 string | 执行器本次启动身份；重启后需重新建立观测窗口 |
+| `feedback_seq` | integer ≥ 0 | 反馈序号，不是命令序号 |
+| `agent_monotonic_ns` | integer ≥ 0 | 反馈生成时的执行器单调时钟 |
+| `accepted_mode` | 命令模式枚举 | 执行器接受的模式，不代表物理到位 |
+| `last_mode_seq` | integer ≥ -1 | 最近模式处理关联的下游命令序号；-1 表示尚无对应记录 |
+| `lease_valid` | boolean | 当前接收端命令租约是否有效 |
+| `lease_remaining_ms` | integer ≥ 0 | 剩余租约时间 |
+| `mode_reject_reason` | string，可为空 | 模式拒绝原因 |
+| `global_fault` | string，可为空 | 全局故障；健康要求为空 |
+| `capabilities` | map | 下一节定义的精确能力集合 |
+| `actuated_sides` | array[string] | 本文双手部署要求 `["left", "right"]` |
+| `hands` | map | 键恰好匹配 `actuated_sides` |
+
+**每手 `hands.left` / `hands.right`：**
+
+| 字段 | 类型/约束 | 含义 |
+| --- | --- | --- |
+| `state` | string 枚举，见下文 | 执行器逻辑状态 |
+| `last_received_seq` | integer ≥ -1 | 本侧最近接收的下游命令序号 |
+| `last_applied_seq` | integer ≥ -1 | 最近经执行确认的下游命令序号 |
+| `last_applied_control_frame_index` | integer ≥ -1 | 对应执行目标的控制帧 |
+| `received_agent_monotonic_ns` | integer ≥ 0 | 接收命令的执行器本地时间 |
+| `applied_agent_monotonic_ns` | integer ≥ 0 | SDK move 确认可见后的时间，不是到位时间 |
+| `requested` | 6 项 number，各在 `[0,1]` | 请求目标 |
+| `applied` | 6 项 number，各在 `[0,1]` | 经量化且执行确认的目标，不是测量位置 |
+| `clipped_mask` | 6 项 boolean | 各通道裁剪标记；发送方仍须拒绝越界输入 |
+| `position_raw` | 6 项 integer，各在 `0..1000` | 测得的原始位置 |
+| `position_norm` | 6 项 number，各在 `[0,1]` | 测得的归一化位置 |
+| `speed_raw` | 6 项 integer | SDK 原始速度值，不擅自解释为 SI 单位 |
+| `current_raw` | 6 项 integer | SDK 原始电流值，不擅自解释为安培 |
+| `motor_state` | 6 项 integer | SDK 电机状态值 |
+| `measured_agent_monotonic_ns` | integer ≥ 0 | 实际测量时间 |
+| `valid` | boolean | 动作有效状态，**不是“存在有效测量”标志** |
+| `fault` | string，可为空 | 本侧故障 |
+| `reject_reason` | string，可为空 | 本侧拒绝原因，例如 `cancel_pending` |
+
+`state` 枚举为 `disarmed`、`armed`、`enabled`、`holding`、`stopped`、`stale`、`fault`、`unavailable`。保留这些兼容性枚举不代表需要旧 arm 握手。尚无接收/执行记录的序号或控制帧可为 `-1`。
+
+**线上没有 `measured_valid` 字段。** `valid=false` 可以与新鲜、无故障的测量同时出现，例如手部处于 `disarmed` 或 `stopped`。动作状态、SDK 执行确认和测量位置必须分别判断；不能将 `last_applied_seq` 或 `applied` 当作物理到位确认。
+
+中继会改写会话和序号，因此这些反馈序号关联的是**中继到执行器**这一段，不能直接拿上游 `seq` 做逐包 ACK 匹配。控制帧可用于诊断关联，但不是全局唯一的交付凭证。
+
+### 5.2 统一执行器能力
+
+新反馈的顶层 `capabilities` 字段必须为以下精确对象（不能放到每手对象中，也不能增加其他键）：
 
 ```json
 {"direct_enable": true, "source_diagnostic_only": true, "body_control_interlock": false}
 ```
 
-- G1 runtime 与所有实际导入 `sonic_contract.py` 的 Thor/观测消费者必须配套更新。旧 strict validator 和新扩展双向不兼容。
-- 查清真实 import 来源：checkout、site-packages、内置副本、容器、PYTHONPATH；不能只改一个没人使用的源码文件。
-- G1 launcher 显式使用 checkout，要求 `UNIFIED_EXECUTOR_VERSION == 1`；不要混合更新旧 wheel 的单个 contract 文件。
-- 不给旧的只读反馈 producer 伪造新能力；它不是执行器。
-- health 要求同一 boot 的连续递增反馈、双手新鲜测量和无故障。disarmed 但测量新鲜可以健康；不能要求运动有效才算健康。
+含义分别为：新鲜 enable 直接执行、source 仅作诊断、没有身体控制联锁。旧的只读测量 producer 不能通过伪造这组能力冒充统一执行器。
 
-## 5. 目标仓库排查与替换步骤
+**schema 名没有变化不代表协议向后兼容。** 旧严格反馈校验器与新扩展不兼容；执行器与实际使用的反馈校验模块必须成套交付。必须核查真实 import 来源，不能只更新一个未被运行环境加载的源码副本。
 
-### A. 先建立实际依赖清单
+### 5.3 健康不等于运动
 
-先读目标仓库本身的说明和工作树状态，保护已有改动。搜索但不要自动替换：
+当前只读健康检查使用以下判据，而不是要求 `valid=true` 或 `lease_valid=true`：
 
-```text
-revo2-physical-agent / revo2_physical_agent_launcher / sonic_physical_agent
-command-source / expected-command-source / native-sonic-body
-body-control-run-id / body_control / controller_id
-auto-hand-sequence / auto_hand_sequence / arm / accepted_mode
-systemctl / subprocess / ssh / source-receipt
-5560 / 5561 / sonic_contract / revo2.command.v3 / revo2.feedback.v3
-```
+1. 报文结构、双手拓扑及能力声明正确，`global_fault` 为空。
+2. `agent_monotonic_ns` 和两手 `measured_agent_monotonic_ns` 均大于零。
+3. 每手 `fault` 为空，`state` 不是 `fault`、`unavailable` 或 `stale`；`position_norm` 为合法的 6 维测量。
+4. 每手测量年龄满足 `0 <= agent_monotonic_ns - measured_agent_monotonic_ns < 100000000`，即小于 100 ms。两者都来自执行器时钟，可相减；这不包含远程网络传输时间。
+5. 连续两包的 `agent_boot_id` 相同，`feedback_seq`、`agent_monotonic_ns` 和两手测量时间均严格递增。
+6. 探针本地接收这两包的间隔严格大于零且小于 200 ms；非法反馈会重置连续观测窗口。
 
-覆盖脚本、shell wrapper、service/drop-in、launch 文件、容器入口、部署工具、恢复包、CI、测试和当前操作文档。
-为每个命中标记：活动消费者 / 来源 relay / BODY 独立逻辑 / 历史证据 / 生成器基线 / 负向测试。
-尤其检查复制的 `tools/`、忽略目录和打包输入，避免改源码但仍发布旧副本。
+只读探针的结果对象为 `{"healthy": true或false, "detail": "说明"}`，成功退出码为 `0`，不健康为 `1`。`disarmed`、`armed`、`enabled`、`holding`、`stopped` 都可能健康，前提是测量新鲜且无故障。
 
-### B. 迁移最小调用链
+`systemd active`、端口可连接、收到一包反馈和模型 ready 均不足以证明手部就绪。就绪检查也不能代替物理动作或停止时间验收。
 
-1. 固定参考版本和每个实际使用文件的哈希，记录 dirty 来源，不假装为干净 release。
-2. 保持现有服务名与单一设备所有者；替换旧参数/状态机，不新增竞争执行器。
-3. 将来源地址/选择移到上层 relay，保持唯一 loopback 出口和订阅/会话停止屏障。
-4. 调用方直接提交新鲜目标；删除自动握手/身体授权门槛及无效 CLI/report 字段。
-5. 保留上层显式动作许可，capture/preview/recorded-smoke 不发送目标。
-6. session 默认 reuse：健康检查成功后启动自有 relay；退出只清理自有资源。
-7. 对反馈消费者迁移严格 contract，并核对打包后的真实 import 来源。
-8. 同步文档、测试和恢复链路；不能留下“当前 restore”仍还原旧代理。
+触觉通道是另一个接口；本文不定义其完整 schema，也不将触觉数据当作动作完成确认。
 
-批准保留的 session 模式是：`reuse` 默认、`none` 为弃用的 reuse 别名、显式临时 `agent`、纯身体 `disabled`。
-不要仅因为名字像旧模式就删除这些接口；临时 agent 同样必须启动统一执行器且遵守独占。
+## 6. 推荐接入流程
 
-### C. 正确处理发行物与恢复包
+### 开始控制前
 
-- 不修改被冻结的旧 source bundle 来消除 grep 命中，它可能是生成器的固定输入。
-- 使用参考生成器输出完整未提交工作树及回执；`git bundle HEAD` 不含未提交补丁，不能用它冒充新 runtime。
-- 输出到新目录，校验全文件清单、工具依赖、协议一致、平台/ABI 和恢复目标路径。
-- 历史恢复路径应明确拒绝旧执行器恢复或成为显式历史只读入口，不能只是加一个容易忽略的警告。
-- 参考候选为 [revo2-unified-20261104-v2](../deploy/recovery/revo2-unified-20261104-v2)，不是当前板端完整镜像，也不是自包含恢复工具包。
-- 使用当前仓库的恢复工具与该 payload 配合；Thor contract 是待安装环境的交付物，不能声称已完成 Thor 环境恢复。
-- manifest 证明完整性，不证明来源可信。恢复流程会执行打包的 Python 和显式选择的 camera Python 做 ABI/venv 准备；仅使用可信输入。
-- 不运行 ARM 二进制来做工作站测试；用合成环境验证恢复和重定位。
+1. 与部署方确认数据面地址、上游命令端口、唯一来源中继、反馈端点及设备映射。
+2. 确认统一执行器已由选定的服务管理器启动，并完成反馈健康检查；应用日常启动不重启它。
+3. 确认本次操作有明确动作许可、设备处于安全测试条件。
+4. 由会话编排启动或复用唯一中继。启动中继会建立动作通路，不属于只读检查。
+5. 应用创建新会话，校验新鲜目标后发布 `enable`。不发送自动 arm→enable 握手，也不等待身体授权。
 
-## 6. 操作说明必须同步的变化
+### 停止或退出
 
-1. **启动带手部许可的发送器后，手部可在身体 `[` 交权前动作。**
-2. 身体 `p/P`、`]`、`[`、body fault/heartbeat 不再是手部停止或授权开关。
-3. 上层可显式实现整机 stop，但必须真的向身体和手部分别发停止/结束动作，不依赖隐式联锁。
-4. 本仓库 Thor `STOP` 停止身体发布并尽力发送手部 stop；它不是身体 v4 的停止指令，也不是物理停止确认。
-5. 常驻服务无需每日重启。现场 USB 曾出现最后 fd 关闭后重开无响应，避免无谓探测/重开，不推断驱动已修复。
-6. system/user manager 二选一；当前 G1 是 system。不要在正常启动流程混入 `systemctl --user start`。
-7. 数据面地址必须两端一致；管理网/浏览器地址不是自动替代值。示例数据面 Thor `192.168.123.222`、G1 `192.168.123.164`，必须按目标现场核实。
-8. 手部执行器健康和模型 ready 都不代表动作已物理验收。
+1. 先停止产生新的 enable，清除模型/发送队列中的旧目标。
+2. 发布完整的取消报文；不得随后从缓存恢复 enable。
+3. 结束应用及其拥有的来源中继；保留常驻执行器和设备句柄。
+4. 如需证明物理停止，按现场安全规程独立确认，不只查看发送计数或模式字段。
 
-仅供现场操作者在另行授权后参考的只读健康命令（迁移 agent 不自动执行）：
+### 切换控制源
 
-```bash
-cd /home/unitree/lsy/md_wla_deploy &&
-runtime/hand/venv/bin/python -I -B tools/md_wla_hand_health.py --timeout-s 30
-```
+先取消旧源并结束旧中继，再为新源创建会话及中继。新中继需重新建立停止屏障。不要通过重启执行器、关闭/重开串口来切源，也不要在旧源失败后自动切到另一个来源。
 
-独立 relay 命令会建立动作通路，不是只读探测。它不应与已经自动管理 policy relay 的 session 同时启动。
+## 7. 从旧服务迁移时的改动清单
 
-## 7. 无硬件验收清单
+| 旧依赖 | 迁移要求 |
+| --- | --- |
+| 执行器的 glove/policy 启动模式、source 授权参数 | 移到独立中继的显式选源配置 |
+| 执行器直接连接远程应用 | 改为连接机器人本机固定命令出口 |
+| 手部依赖 body heartbeat / body run ID | 从手部授权链移除；保留身体自己的安全检查 |
+| `controller_id` | 删除；使用新会话和递增序号，不把它们误当认证 |
+| 自动 arm→enable 握手、等待身体 enabled | 改为显式许可后的新鲜 enable |
+| 心跳反复续发旧模型目标 | 改为新鲜目标单发、过期取消 |
+| 退出应用就终止常驻手部服务 | 只清理应用自有中继和其他会话资源 |
+| 只检查进程 active | 改为能力、连续反馈及双手测量健康检查 |
+| 只更新 launcher | 配套更新执行器 runtime、反馈校验模块和实际打包副本 |
+| 恢复包仍携带旧代理 | 更新完整恢复链并阻止默认恢复旧执行器 |
 
-- [ ] 新入口拒绝旧 runtime，命令行不再暴露 executor source/body 配对参数。
-- [ ] 没有 BODY heartbeat / arm 握手时，fresh enable 在 fake worker 上可执行。
-- [ ] capture、dry-run、help、print-argv 不接设备、不发布动作。
-- [ ] 拒绝 bool/NaN/Inf/越界/缺字段/旧 controller_id/错误拓扑。
-- [ ] 重复/乱序/退休 session 不执行、不续租；过期目标不重播。
-- [ ] stop、hold、disarm、切源、断流清缓存；匹配 ACK 屏障和异常路径仍有效。
-- [ ] relay 唯一 bind；无订阅者时不积压目标；重启/重订阅先经过停止屏障。
-- [ ] 健康检查核对能力、boot/seq/测量时钟递增和双手新鲜度，不只看 active。
-- [ ] 默认 session 退出不会杀死/重启常驻执行器；只清理自有子进程。
-- [ ] robot/Thor contract 匹配；实际导入位置正确；分发工具的本地依赖齐全。
-- [ ] 恢复拒绝旧载荷、缺项/篡改、平台/ABI不匹配和已存在目标。
-- [ ] 模拟成功恢复后，venv 链接、cfg、shebang、activation/.pth 不指向临时目录。
-- [ ] 旧基线哈希未变；当前文档没有旧启动/联锁操作，剩余旧字符串有分类说明。
+保留旧模式名称并不一定是错误。例如上层会话管理器可以支持“复用常驻执行器”“显式临时执行器”“纯身体禁用手部”。这些是生命周期策略，不是执行器的 glove/policy 授权模式。
 
-可参考的测试：
-- [生成器](../tests/deploy_kit/test_revo2_unified_executor.py)、[恢复](../tests/deploy_kit/test_unified_recovery.py)、[分发](../tests/deploy_kit/test_sync_deployment.py)。
-- [relay](../tests/thor_ops/test_hand_source.py)、[health](../tests/thor_ops/test_hand_health.py)、[sender](../tests/thor_ops/test_revo2_sender_decoupling.py)、[设备锁](../tests/thor_ops/test_revo2_launcher_lock.py)、[session](../tests/thor_ops/test_robot_session.py)。
+排查范围应覆盖源码、启动脚本、容器、服务配置、复制的工具目录、安装包、恢复载荷、测试和操作文档。区分活动代码、历史记录、固定生成基线和负向测试，不机械删除所有旧字符串或重命名服务。
 
-参考仓库最后验证：恢复/portable/generator 专项 47 passed，部署工具 187 passed / 1 skipped。
-全套环境另有 4 项 GR00T 外部测试缺 `tyro`；这是已知环境缺项，不可照抄成目标仓库测试通过。
-目标 agent 必须运行自己修改后的测试并如实记录结果。
+## 8. 交付物与验收
 
-## 8. 目标 agent 最终交付格式
+### 8.1 部署方需提供的接口交付物
 
-1. 修改范围：旧使用点 → 新调用链，涉及的入口/协议/恢复/文档。
-2. 兼容说明：保留的 API、删除的 CLI、各消费者 contract/import 来源。
-3. 文件与构建身份：来源版本、dirty 状态、关键文件哈希、离线产物位置。
-4. 测试命令与实际结果；失败、缺依赖、未测试项单列。
-5. 剩余旧字符串清单及保留理由。
-6. 部署状态：明确“仅仓库修改，未部署/未启停/未动作验证”，除非另获授权并实际执行。
-7. 后续部署顺序、需人工决策的配置和回滚材料；不要未经授权执行。
+本文不能代替设备专属配置及可运行发行物。对接前应取得：
 
-## 9. 可直接交给其他 agent 的任务文本
+- 执行器、中继及严格协议校验模块的配套版本和哈希；不能只提供 schema 名。
+- 6 通道 SDK 映射表：左右手顺序、方向、归一化定义及设备限制。
+- 上游命令地址、反馈/触觉地址和唯一中继的管理责任人。
+- 实际运行时和依赖环境的安装说明；完整反馈 schema/校验器及测试样例。
+- 服务管理方式、只读健康检查方法、故障处理和回滚规程。
 
-> 阅读 `/home/sia_luo/Project/md_wla_brainco/docs/revo2_unified_service_migration_handoff.md`，
-> 将当前目标仓库中使用旧 Revo2 手部服务的活动路径迁移到该文档描述的统一执行器。
-> 先清点源码、启动入口、分发/恢复副本和协议消费者，区分历史基线与活动调用。
-> 保留现有工作树修改，不机械改服务名，不删 BODY 自身安全，不放宽底层校验。
-> 控制源选择上移，fresh enable 无 arm/body 前置，保留独占、停止屏障、序号与本地租约。
-> 同步代码、测试和操作文档，完成无硬件验证，按交接文档第 8 节报告。
-> 本次只授权本地仓库迁移和离线测试；不连接/部署机器人、不启停服务、不打开串口、
-> 不启动真实控制源或发送目标、不改 USB 驱动、不提交或推送。阻塞时报告，不绕过保护。
+不要使用旧 wheel 与零散覆盖文件拼出未经验证的混合执行器。恢复包应记录实际文件哈希、平台/ABI 和未提交改动来源；完整性校验不等于来源可信。历史基线可保留，但不能作为新版默认恢复入口。
+
+### 8.2 无硬件验收清单
+
+- [ ] 完整 enable/stop 示例通过严格校验；未知字段、缺字段、bool、NaN/Inf、越界、错误维度被拒绝。
+- [ ] 无 body heartbeat、无 arm 前置时，合法 fresh enable 在假 worker 上可执行。
+- [ ] 无动作许可的 capture/preview 不启动命令发布，不访问设备。
+- [ ] 重复、乱序、退休会话和过期目标不执行、不续租。
+- [ ] stop/hold/disarm/arm、切源、断流清除旧目标；迟到 ACK 不使旧动作复活。
+- [ ] 无订阅者不积压目标；重新订阅和会话切换先建立停止屏障。
+- [ ] 默认应用退出不终止常驻执行器；设备独占和唯一中继出口仍有效。
+- [ ] 健康检查同时覆盖能力、boot、反馈递增、双手测量和故障状态。
+- [ ] 实际运行环境的反馈校验器与执行器配套，不伪造能力声明。
+- [ ] 安装/恢复副本和操作文档没有退回旧联锁调用路径。
+
+迁移交付应说明修改范围、兼容性变化、版本与哈希、实际测试结果、未验证项、部署状态和回滚方式。其他项目的通过记录不能当作本项目的验收。
+
+### 8.3 操作授权
+
+本文是接口说明，**不是连接设备、部署、启停服务或发送动作的授权**。默认先完成本地迁移和无硬件测试；实机验证另行确认。不要为了诊断而自动重开串口、reset USB、改驱动或重启机器人，也不要绕过现场权限和设备独占保护。

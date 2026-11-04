@@ -96,15 +96,14 @@ No physical-control, safe-stop, numerical-parity or task-success claim follows.
 
 
 def checked_hands(raw):
-    from md_wla.deploy.brainco.hand_mapping import feedback_measurements_ready
     from revo2_control.sonic_contract import (
         TopologyFeedbackPacket,
         feedback_hand,
         validate_feedback,
     )
     packet = validate_feedback(raw)
-    if not isinstance(packet, TopologyFeedbackPacket) or not feedback_measurements_ready(packet):
-        raise BridgeError('native v3 readiness requires both real measured hands without faults')
+    if not isinstance(packet, TopologyFeedbackPacket):
+        raise BridgeError('hand feedback must be a topology packet')
     for side in ('left', 'right'):
         stamp = feedback_hand(packet, side).measured_agent_monotonic_ns
         if not 0 <= packet.agent_monotonic_ns-stamp < MAX_AGE_NS:

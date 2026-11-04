@@ -39,7 +39,6 @@ from md_wla.data.video import nearest_history_selection, read_video_frames  # no
 from md_wla.deploy.brainco.wire import encode_frames  # noqa: E402
 from md_wla.deploy.revo2.observation import history_identity  # noqa: E402
 
-CONTRACT_SCHEMA = "g1.revo2.bundle.v1"
 RAW_STATE_WIDTH = 41
 FRAME_SHAPE = (4, 480, 640, 3)
 
@@ -73,7 +72,13 @@ def build(view: Path, bundle: Path, episode: int, output: Path) -> dict:
         raise ValueError(f"unexpected frame tensor: {frames.shape} {frames.dtype}")
     states4, times4 = states[indices], grid_ns[indices]
     task_text = record["task"]["instruction"]
-    contract = CONTRACT_BY_SCHEMA[CONTRACT_SCHEMA]
+    bundle_manifest = json.loads((bundle / "bundle.json").read_text())
+    try:
+        contract = CONTRACT_BY_SCHEMA[bundle_manifest["schema"]]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("bundle has no supported schema") from exc
+    if contract.name != "revo2":
+        raise ValueError("recorded Revo2 request requires a Revo2 bundle")
     request = {
         "schema": contract.request_schema,
         "bundle_id": hashlib.sha256((bundle / "bundle.json").read_bytes()).hexdigest(),

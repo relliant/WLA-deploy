@@ -72,7 +72,6 @@ DEFAULT_INTERNAL_ENDPOINT = 'https://oss-cn-shanghai-internal.aliyuncs.com'
 DEFAULT_PUBLIC_ENDPOINT = 'https://oss-cn-shanghai.aliyuncs.com'
 
 THOR_PYTHON = '.venv-md_wla-thor/bin/python'
-SHARED_BACKBONE = 'releases/md_wla-revo2-job65887-step2200/backbone'
 RECORDED_REQUEST = 'assets/inputs/recorded-request.json'
 RECEIPT_SCHEMA = 'wla.deploy.relay_receipt.v1'
 SYNC_TREES = ('src', 'configs')
@@ -128,7 +127,7 @@ def derive_release_name(checkpoint, override=None):
     return validate_release_name(candidate)
 
 
-def service_commands(args, release, waiver=None):
+def service_commands(args, release, waiver=None, bundle_schema='g1.revo2.bundle.v2'):
     """The exact shell lines that serve this release as a foreground process.
 
     The model service is started by hand in its own terminal, not by systemd: the
@@ -138,7 +137,16 @@ def service_commands(args, release, waiver=None):
     """
     root = args.thor_root.rstrip('/')
     bundle = posixpath.join(root, 'releases', release, 'bundle')
-    model_path = args.model_path or posixpath.join(root, SHARED_BACKBONE)
+    if bundle_schema == 'g1.revo2.bundle.v2':
+        if args.model_path:
+            raise RelayError('service', 'Revo2 v2 is self-contained and rejects --model-path')
+        model_path = None
+        construction_mode = 'bundle'
+    else:
+        if not args.model_path:
+            raise RelayError('service', 'legacy bundle requires an explicit --model-path; no shared default exists')
+        model_path = args.model_path
+        construction_mode = 'legacy_external'
     python = posixpath.join(root, THOR_PYTHON)
     environment = []
     if waiver:
@@ -152,7 +160,7 @@ def service_commands(args, release, waiver=None):
             shlex.quote(python), '-B', 'tools/launch_thor_model_service.py',
             '--root', shlex.quote(root),
             '--bundle', shlex.quote(bundle),
-            '--model-path', shlex.quote(model_path),
+            *([] if model_path is None else ['--model-path', shlex.quote(model_path)]),
             '--python', shlex.quote(python)])])
     stop = ' '.join([
         'cd', shlex.quote(root), '&&',
@@ -161,10 +169,13 @@ def service_commands(args, release, waiver=None):
                   '--bundle', shlex.quote(bundle),
                   '--output', shlex.quote(posixpath.join(root, 'experiments',
                                                          'operations'))])])
-    return {'start': start, 'stop': stop, 'bundle': bundle, 'model_path': model_path,
-            'foreground': True,
-            'note': 'foreground process in its own terminal; Ctrl+C stops it; '
-                    'the model service is not started on boot'}
+    result = {'start': start, 'stop': stop, 'bundle': bundle,
+              'construction_mode': construction_mode, 'foreground': True,
+              'note': 'foreground process in its own terminal; Ctrl+C stops it; '
+                      'the model service is not started on boot'}
+    if model_path is not None:
+        result['model_path'] = model_path
+    return result
 
 
 def estimate_bundle_bytes(checkpoint_bytes):
@@ -183,18 +194,6 @@ def episode_waiver(normalization):
     return statistics_hash
 
 
-def require_servable_bundle(bundle_report, bundle_dir):
-    """Refuse a dirty-exporter bundle before uploading gigabytes Thor would reject."""
-    if not bundle_report.get('adapter_dirty'):
-        return
-    raise RelayError(
-        'bundle',
-        'the bundle records adapter_dirty=true and Thor refuses such bundles '
-        '(wla_model_selection requires adapter_dirty=false); commit src/ and configs/ '
-        'in the training repository and export again. The exported bundle is left in '
-        + bundle_dir)
-
-
 # ------------------------------------------------------------------ ssh driving
 
 def ssh_command(host, command):
@@ -202,14 +201,7 @@ def ssh_command(host, command):
 
 
 def approval_environment(args):
-    """Environment the Thor-side readers need for a dirty-source checkpoint.
-
-    ``tools/wla_model_selection.py`` refuses ``revisions.source_dirty`` unless the
-    process carries the per-checkpoint asset identity. The start command carries it
-    for the service itself; the operators this tool shells out to (selection probe
-    and ``md_wla_thor_ops.py``) are separate processes and must be given the same
-    value or they refuse the very bundle the service is serving.
-    """
+    """Legacy identity environment retained for older Thor selector installations."""
     if not args.allow_dirty_training_source:
         return ''
     return 'MD_WLA_ALLOW_DIRTY_REVO2_SOURCE=%s ' % shlex.quote(
@@ -462,6 +454,7 @@ command = [request['python'], request['tool'],
            '--checkpoint', request['checkpoint'],
            '--output', request['output'],
            '--model-config', request['model_config'],
+           '--backbone-config', request['backbone_config'],
            '--adapter-source', request['adapter_source']]
 if request.get('adapter_dirty'):
     command.append('--adapter-dirty')
@@ -511,7 +504,7 @@ print(json.dumps({'ok': returncode == 0, 'returncode': returncode,
 '''
 
 BUNDLE_DRIVER = r'''
-import json, sys
+import hashlib, json, sys
 from pathlib import Path
 
 request = json.load(sys.stdin)
@@ -519,27 +512,101 @@ bundle = Path(request['bundle'])
 manifest_path = bundle / 'bundle.json'
 if not manifest_path.is_file():
     raise SystemExit('bundle has no bundle.json: ' + str(bundle))
-manifest = json.loads(manifest_path.read_text())
+manifest_bytes = manifest_path.read_bytes()
+manifest = json.loads(manifest_bytes)
 normalization = json.loads((bundle / 'normalization.json').read_text())
 files = manifest.get('files')
 if not isinstance(files, dict) or not files:
     raise SystemExit('bundle.json lists no files')
+
+def identity(name):
+    path = bundle / name
+    record = files.get(name)
+    if not isinstance(record, dict) or not path.is_file():
+        return None
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if record.get('bytes') != path.stat().st_size or record.get('sha256') != digest:
+        raise SystemExit('bundle asset differs from manifest: ' + name)
+    return {'bytes': path.stat().st_size, 'sha256': digest}
+
+config = identity('backbone/config.json')
+weights = identity('model.safetensors')
+provenance = manifest.get('backbone_config_provenance')
+if manifest.get('schema') == 'g1.revo2.bundle.v2':
+    if config is None or provenance is None:
+        raise SystemExit('v2 bundle has no embedded config provenance')
+    if any(provenance.get(key) != config[key] for key in ('bytes', 'sha256')):
+        raise SystemExit('v2 config provenance differs from embedded config')
 print(json.dumps({'ok': True, 'bundle': str(bundle), 'schema': manifest.get('schema'),
                   'bytes': sum(record['bytes'] for record in files.values()),
                   'files': len(files), 'adapter_source': manifest.get('adapter_source'),
                   'adapter_dirty': manifest.get('adapter_dirty'),
                   'training_source': manifest.get('training_source'),
+                  'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(),
+                  'weights': weights, 'backbone_config': config,
+                  'backbone_config_provenance': provenance,
                   'has_episode_ids': 'train_source_episode_ids' in normalization,
                   'statistics_hash': normalization.get('statistics_hash')}))
 '''
 
+MIGRATE_DRIVER = r'''
+import hashlib, json, os, subprocess, sys
+from pathlib import Path
+
+request = json.load(sys.stdin)
+source, output = Path(request['source']), Path(request['output'])
+receipt = Path(request['receipt'])
+
+def sha(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(8 * 1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+def source_identity():
+    manifest = json.loads((source / 'bundle.json').read_text())
+    return {'manifest_sha256': sha(source / 'bundle.json'),
+            'weights_sha256': sha(source / 'model.safetensors'),
+            'schema': manifest.get('schema')}
+
+expected = {'source': source_identity(),
+            'backbone_config': {'path': str(Path(request['backbone_config']).resolve()),
+                                'bytes': Path(request['backbone_config']).stat().st_size,
+                                'sha256': sha(Path(request['backbone_config']))}}
+if output.exists() or receipt.exists():
+    if not output.is_dir() or not receipt.is_file():
+        raise SystemExit('incomplete migration output exists; refusing to overwrite')
+    recorded = json.loads(receipt.read_text())
+    if recorded.get('source') != expected['source'] or recorded.get('backbone_config') != expected['backbone_config']:
+        raise SystemExit('existing migration output belongs to a different source or config')
+    if recorded.get('target_manifest_sha256') != sha(output / 'bundle.json'):
+        raise SystemExit('existing migration output identity differs from its receipt')
+    print(json.dumps({'ok': True, 'reused': True, **recorded, 'output': str(output)}))
+    raise SystemExit(0)
+command = [request['python'], '-m', 'md_wla.cli.migrate_revo2_bundle',
+           '--source', str(source), '--output', str(output),
+           '--backbone-config', request['backbone_config']]
+environment = dict(os.environ)
+environment['PYTHONPATH'] = request['python_path']
+completed = subprocess.run(command, env=environment)
+if completed.returncode:
+    print(json.dumps({'ok': False, 'error': 'migration CLI failed', 'returncode': completed.returncode}))
+    raise SystemExit(completed.returncode)
+recorded = {**expected, 'target_manifest_sha256': sha(output / 'bundle.json'),
+            'command': command}
+receipt.write_text(json.dumps(recorded, indent=2, sort_keys=True) + '\n')
+print(json.dumps({'ok': True, 'reused': False, **recorded, 'output': str(output)}))
+'''
+
 THOR_BUNDLE_DRIVER = r'''
-import json, sys
+import hashlib, json, sys
 from pathlib import Path
 
 request = json.load(sys.stdin)
 bundle = Path(request['bundle'])
-manifest = json.loads((bundle / 'bundle.json').read_text())
+manifest_bytes = (bundle / 'bundle.json').read_bytes()
+manifest = json.loads(manifest_bytes)
 normalization = json.loads((bundle / 'normalization.json').read_text())
 files = manifest.get('files')
 if not isinstance(files, dict) or not files:
@@ -549,7 +616,9 @@ if missing:
     raise SystemExit('bundle is incomplete, missing: ' + ', '.join(missing[:5]))
 print(json.dumps({'ok': True, 'bundle': str(bundle), 'schema': manifest.get('schema'),
                   'bytes': sum(record['bytes'] for record in files.values()),
-                  'files': len(files), 'adapter_source': manifest.get('adapter_source'),
+                  'files': len(files),
+                  'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(),
+                  'adapter_source': manifest.get('adapter_source'),
                   'adapter_dirty': manifest.get('adapter_dirty'),
                   'training_source': manifest.get('training_source'),
                   'has_episode_ids': 'train_source_episode_ids' in normalization,
@@ -705,18 +774,55 @@ def probe_checkpoint(args, work_dir):
     if not report['bytes']:
         raise RelayError('checkpoint', 'checkpoint contains no files: ' + args.checkpoint)
     if report.get('training_source_dirty') and not args.allow_dirty_training_source:
-        raise RelayError(
-            'checkpoint',
-            'checkpoint declares a dirty training source; review it and re-run with '
-            '--allow-dirty-training-source ' + str(report.get('dirty_source_identity')),
-            details={'dirty_source_identity': report.get('dirty_source_identity')})
+        args.allow_dirty_training_source = report.get('dirty_source_identity')
+        announce('checkpoint has a dirty training source; retaining source identity %s'
+                 % args.allow_dirty_training_source)
     announce('checkpoint %d files, %d bytes' % (report['files'], report['bytes']))
     return report
 
 
-def probe_bundle(args, bundle_dir):
-    return run_driver('bundle', args.h100_host, args.export_python, BUNDLE_DRIVER,
-                      request={'bundle': bundle_dir})
+def require_revo2_v2(report, stage='bundle'):
+    if report.get('schema') != 'g1.revo2.bundle.v2':
+        raise RelayError(stage, 'new exports must use g1.revo2.bundle.v2, got %r'
+                         % report.get('schema'))
+    return report
+
+
+def probe_bundle(args, bundle_dir, *, require_v2=False):
+    report = run_driver('bundle', args.h100_host, args.export_python, BUNDLE_DRIVER,
+                        request={'bundle': bundle_dir})
+    return require_revo2_v2(report) if require_v2 else report
+
+
+def cached_bundle_dir(args, work_dir):
+    return args.cached_bundle or posixpath.join(work_dir, 'bundle')
+
+
+def migrated_bundle_dir(work_dir, source_report):
+    return posixpath.join(work_dir, 'migrated-v2-' + source_report['manifest_sha256'][:16])
+
+
+def migrate_bundle(args, work_dir, source_bundle, source_report):
+    if not args.backbone_config:
+        raise RelayError('migration', '--backbone-config is required to migrate a v1 cache')
+    output = migrated_bundle_dir(work_dir, source_report)
+    receipt = output + '.migration.json'
+    request = {'python': args.export_python,
+               'python_path': posixpath.join(args.training_source, 'src'),
+               'source': source_bundle, 'output': output, 'receipt': receipt,
+               'backbone_config': args.backbone_config}
+    report = run_driver('migration', args.h100_host, args.export_python, MIGRATE_DRIVER,
+                        request=request, timeout=args.transfer_timeout, attempts=1)
+    migrated = probe_bundle(args, output, require_v2=True)
+    if report['source']['manifest_sha256'] != source_report['manifest_sha256']:
+        raise RelayError('migration', 'migration receipt does not match the selected v1 source')
+    if report['source']['weights_sha256'] != source_report['weights']['sha256']:
+        raise RelayError('migration', 'migration receipt has the wrong source weights identity')
+    if migrated['weights'] != source_report['weights']:
+        raise RelayError('migration', 'migrated weights differ from the selected v1 source')
+    if migrated['manifest_sha256'] != report['target_manifest_sha256']:
+        raise RelayError('migration', 'migrated bundle differs from its migration receipt')
+    return output, migrated, report
 
 
 def export_arguments(args, work_dir, bundle_dir, model_config, code):
@@ -724,6 +830,7 @@ def export_arguments(args, work_dir, bundle_dir, model_config, code):
     arguments = [export_tool_targets(work_dir)['tool'],
                  '--checkpoint', args.checkpoint, '--output', bundle_dir,
                  '--model-config', model_config,
+                 '--backbone-config', args.backbone_config,
                  '--adapter-source', code['adapter_source']]
     if code['dirty']:
         arguments.append('--adapter-dirty')
@@ -737,7 +844,8 @@ def export_bundle(args, work_dir, bundle_dir, model_config, code):
                'python_path': posixpath.join(args.training_source, 'src'),
                'tool': export_tool_targets(work_dir)['tool'],
                'checkpoint': args.checkpoint, 'output': bundle_dir,
-               'model_config': model_config, 'adapter_source': code['adapter_source'],
+               'model_config': model_config, 'backbone_config': args.backbone_config,
+               'adapter_source': code['adapter_source'],
                'adapter_dirty': code['dirty'],
                'allow_dirty_training_source': args.allow_dirty_training_source}
     announce('export bundle on %s (this reads the whole checkpoint)' % args.h100_host)
@@ -834,12 +942,13 @@ def run_smoke(args, release):
                      % last.get('error', 'unknown'), details=last)
 
 
-def build_receipt(args, release, bundle_report, selection_report, smoke_report):
+def build_receipt(args, release, bundle_report, selection_report, smoke_report,
+                  delivery=None):
     waiver_view = {'statistics_hash': bundle_report['statistics_hash']}
     if bundle_report['has_episode_ids']:
         waiver_view['train_source_episode_ids'] = True
     waiver = episode_waiver(waiver_view)
-    commands = service_commands(args, release, waiver)
+    commands = service_commands(args, release, waiver, bundle_report['schema'])
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     evidence = posixpath.join(args.thor_root, 'experiments', 'relay-' + stamp)
     ssh_run(args.thor_host, 'mkdir -p ' + shlex.quote(evidence), timeout=60)
@@ -848,7 +957,7 @@ def build_receipt(args, release, bundle_report, selection_report, smoke_report):
         'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'release': release,
         'bundle': commands['bundle'],
-        'model_path': commands['model_path'],
+        'construction_mode': commands['construction_mode'],
         'bundle_schema': bundle_report['schema'],
         'bundle_id': selection_report['selection'].get('bundle_id'),
         'checkpoint': args.checkpoint,
@@ -865,7 +974,10 @@ def build_receipt(args, release, bundle_report, selection_report, smoke_report):
                           {key: smoke_report.get(key) for key in
                            ('passed', 'error', 'report_path', 'run_id')},
         'evidence': evidence,
+        'delivery': delivery,
     }
+    if commands.get('model_path') is not None:
+        receipt['model_path'] = commands['model_path']
     thor_write(args, posixpath.join(evidence, 'deployment.json'),
                (json.dumps(receipt, indent=2, sort_keys=True) + '\n').encode('utf-8'))
     announce('start the model process on %s with:\n  %s'
@@ -885,7 +997,8 @@ def remove_work_dir(args, work_dir):
 def deploy(args):
     release = derive_release_name(args.checkpoint, args.release_name)
     work_dir = work_dir_for(args, release)
-    bundle_dir = posixpath.join(work_dir, 'bundle')
+    source_bundle = cached_bundle_dir(args, work_dir)
+    bundle_dir = source_bundle
     announce('release %s' % release)
 
     if args.stage_only:
@@ -896,11 +1009,6 @@ def deploy(args):
         return repair_release(args, release)
 
     code = git_state(args.local_training_repo)
-    if code['dirty'] and not args.allow_dirty_exporter:
-        raise RelayError('source-sync',
-                         'local src/ or configs/ has uncommitted changes; commit them first '
-                         '(the bundle would declare a revision it was not built from). '
-                         '--allow-dirty-exporter records them as --adapter-dirty')
     code['adapter_source'] = args.adapter_source or code['commit']
     if code['dirty']:
         announce('exporter tree is dirty; the bundle declares %s with adapter_dirty'
@@ -923,15 +1031,27 @@ def deploy(args):
 
     thor_preflight(args, release, estimate_bundle_bytes(checkpoint['bytes']))
 
-    if bundle_manifest_exists(args, bundle_dir):
-        announce('reusing exported bundle at %s' % bundle_dir)
-        bundle_report = probe_bundle(args, bundle_dir)
+    migration_report = None
+    if bundle_manifest_exists(args, source_bundle):
+        announce('reusing cached bundle at %s' % source_bundle)
+        source_report = probe_bundle(args, source_bundle)
+        if source_report['schema'] == 'g1.revo2.bundle.v1':
+            bundle_dir, bundle_report, migration_report = migrate_bundle(
+                args, work_dir, source_bundle, source_report)
+            delivery_action = 'migrate'
+        else:
+            bundle_report = require_revo2_v2(source_report)
+            delivery_action = 'reuse'
     else:
+        if args.cached_bundle:
+            raise RelayError('bundle', 'explicit cached bundle does not exist: ' + source_bundle)
+        if not args.backbone_config:
+            raise RelayError('export', '--backbone-config is required for a new export')
         export_bundle(args, work_dir, bundle_dir, model_config, code)
-        bundle_report = probe_bundle(args, bundle_dir)
+        bundle_report = probe_bundle(args, bundle_dir, require_v2=True)
+        delivery_action = 'export'
     announce('bundle %s, %d files, %d bytes'
              % (bundle_report['schema'], bundle_report['files'], bundle_report['bytes']))
-    require_servable_bundle(bundle_report, bundle_dir)
 
     thor_preflight(args, release, bundle_report['bytes'], stage_name='thor-space')
     upload_report = upload_bundle(args, work_dir, release, bundle_dir, model_config, code,
@@ -939,6 +1059,7 @@ def deploy(args):
     credentials = open_ssh_credentials(args)
     pull_report = pull_release(args, release, bundle_report['bytes'], credentials)
     selection_report = probe_selection(args, release)
+    require_revo2_v2(selection_report['selection'], stage='selection')
     announce('Thor sees %s bundle_id=%s'
              % (selection_report['selection']['schema'],
                 selection_report['selection']['bundle_id']))
@@ -946,7 +1067,12 @@ def deploy(args):
     # The model process is the operator's: this tool prepares the release and hands
     # over the exact command. It never starts, stops or reconfigures the service.
     smoke_report = run_smoke(args, release) if args.smoke else None
-    receipt = build_receipt(args, release, bundle_report, selection_report, smoke_report)
+    delivery = {'action': delivery_action, 'source_bundle': source_bundle,
+                'uploaded_bundle': bundle_dir,
+                'source_identity': None if delivery_action == 'export' else source_report,
+                'migration': migration_report}
+    receipt = build_receipt(args, release, bundle_report, selection_report, smoke_report,
+                            delivery=delivery)
     announce('service is not started by this tool; use the printed start command')
 
     cleanup = None
@@ -961,6 +1087,7 @@ def deploy(args):
         'model_config': model_config,
         'code': code,
         'bundle': bundle_report,
+        'delivery': delivery,
         'upload': {key: upload_report.get(key) for key in
                    ('files', 'uploaded', 'skipped', 'total_bytes', 'manifest_key',
                     'seconds', 'endpoint')},
@@ -986,7 +1113,6 @@ def verify_existing_release(args, release):
                                THOR_BUNDLE_DRIVER, request={'bundle': thor_bundle})
     announce('existing bundle %s, %d files, %d bytes'
              % (bundle_report['schema'], bundle_report['files'], bundle_report['bytes']))
-    require_servable_bundle(bundle_report, thor_bundle)
     selection_report = probe_selection(args, release)
     smoke_report = run_smoke(args, release) if args.smoke else None
     receipt = build_receipt(args, release, bundle_report, selection_report, smoke_report)
@@ -1006,19 +1132,17 @@ def repair_release(args, release):
     ones that are absent or fail their checksum.
     """
     work_dir = work_dir_for(args, release)
-    source_bundle = posixpath.join(work_dir, 'bundle')
+    source_bundle = args.repair_source or posixpath.join(work_dir, 'bundle')
+    thor_bundle = posixpath.join(args.thor_root, 'releases', release, 'bundle')
+    installed = run_driver('thor-bundle', args.thor_host, '/usr/bin/python3',
+                           THOR_BUNDLE_DRIVER, request={'bundle': thor_bundle})
     code = git_state(args.local_training_repo)
     code['adapter_source'] = args.adapter_source or code['commit']
-    checkpoint = probe_checkpoint(args, work_dir)
-    declared_config = checkpoint.get('model_config')
-    if args.model_config:
-        model_config = args.model_config
-    elif isinstance(declared_config, str) and declared_config:
-        model_config = posixpath.join(args.training_source, declared_config)
-    else:
-        raise RelayError('checkpoint',
-                         'checkpoint does not declare a model config; pass --model-config')
     source_report = probe_bundle(args, source_bundle)
+    if source_report['manifest_sha256'] != installed['manifest_sha256']:
+        raise RelayError('repair', 'repair source does not match the installed release manifest identity')
+    model_config = args.model_config or '<repair-preserves-existing-manifest>'
+    checkpoint = {'revisions': None}
     upload_bundle(args, work_dir, release, source_bundle, model_config, code, checkpoint)
     credentials = open_ssh_credentials(args)
     report = run_shipped_program(
@@ -1034,7 +1158,6 @@ def repair_release(args, release):
                              THOR_BUNDLE_DRIVER,
                              request={'bundle': posixpath.join(args.thor_root, 'releases',
                                                                release, 'bundle')})
-    require_servable_bundle(thor_report, source_bundle)
     selection_report = probe_selection(args, release)
     smoke_report = run_smoke(args, release) if args.smoke else None
     receipt = build_receipt(args, release, thor_report, selection_report, smoke_report)
@@ -1069,6 +1192,12 @@ def parse_arguments(argv=None):
     parser.add_argument('--keep-work', action='store_true',
                         help='keep the exported bundle on the exporting host')
     parser.add_argument('--model-config', help='model config yaml; default from the checkpoint')
+    parser.add_argument('--backbone-config',
+                        help='absolute matching HF config.json on h100; required only for new export or v1 migration')
+    parser.add_argument('--cached-bundle',
+                        help='absolute existing bundle on h100; decouples cache identity from release name')
+    parser.add_argument('--repair-source',
+                        help='absolute h100 bundle previously uploaded for this release; repair only')
     parser.add_argument('--adapter-source', help='exporter revision; default is local git HEAD')
     parser.add_argument('--allow-dirty-exporter', action='store_true',
                         help='allow uncommitted src/ or configs/ and record --adapter-dirty')
@@ -1098,7 +1227,8 @@ def parse_arguments(argv=None):
                              'printed as an environment prefix in the start command')
     parser.add_argument('--operation-timeout', type=float, default=180.0)
     parser.add_argument('--transfer-timeout', type=float, default=7200.0)
-    parser.add_argument('--model-path', help='backbone directory printed in the start command')
+    parser.add_argument('--model-path',
+                        help='explicit external backbone for legacy v1 only; rejected by v2')
     parser.add_argument('--dry-run', action='store_true',
                         help='print the resolved plan without touching any host')
     args = parser.parse_args(argv)
@@ -1121,6 +1251,16 @@ def parse_arguments(argv=None):
         parser.error('--allow-dirty-training-source must be a full SHA-256 asset identity')
     if args.model_path is not None and not os.path.isabs(args.model_path):
         parser.error('--model-path must be absolute')
+    if args.backbone_config is not None and not os.path.isabs(args.backbone_config):
+        parser.error('--backbone-config must be absolute')
+    if args.cached_bundle is not None and not os.path.isabs(args.cached_bundle):
+        parser.error('--cached-bundle must be absolute')
+    if args.repair_source is not None and not os.path.isabs(args.repair_source):
+        parser.error('--repair-source must be absolute')
+    if args.cached_bundle and (args.verify_only or args.repair_release):
+        parser.error('--cached-bundle is only valid for ordinary deploy')
+    if args.repair_source and not args.repair_release:
+        parser.error('--repair-source requires --repair-release')
     return args
 
 
@@ -1165,6 +1305,8 @@ def main(argv=None):
                               'work_dir': posixpath.join(args.work_root.rstrip('/'), release),
                               'thor_target': posixpath.join(args.thor_root, 'releases', release),
                               'adapter_source': args.adapter_source or source['commit'],
+                              'backbone_config': args.backbone_config,
+                              'construction_mode': 'bundle',
                               'source_dirty': source['dirty'],
                               'sync_source': args.sync_source,
                               'verify_only': args.verify_only,

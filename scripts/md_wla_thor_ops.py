@@ -36,7 +36,7 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wla_model_selection import DEFAULT_MODEL_URL, load_selection
 from launch_thor_model_service import (
-    AUTHORIZATION, HOST, PORT, SCHEMA, open_directory,
+    AUTHORIZATION, HOST, PORT, LEGACY_SCHEMA, SCHEMA, open_directory,
     process_identity, publish, read_regular,
 )
 
@@ -59,7 +59,8 @@ def prepare_output(path):
 
 
 def checked_run(root, pointer, selection):
-    if (pointer.get('schema') != SCHEMA or pointer.get('bundle_id') != selection.bundle_id
+    if (pointer.get('schema') not in (SCHEMA, LEGACY_SCHEMA)
+            or pointer.get('bundle_id') != selection.bundle_id
             or pointer.get('training_source') != selection.training_source
             or pointer.get('bundle') != str(selection.bundle_path)
             or pointer.get('selection') != selection.as_record()

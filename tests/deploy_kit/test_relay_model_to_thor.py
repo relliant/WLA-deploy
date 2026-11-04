@@ -7,6 +7,7 @@ refusal path is covered without SSH or credentials.
 import base64
 import hashlib
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 
@@ -52,10 +53,37 @@ def test_release_name_override_is_validated():
 
 def service_args(**overrides):
     args = relay.parse_arguments(["--checkpoint", f"{ROOT}/checkpoints/step-540",
-                                  "--thor-root", ROOT])
+                                  "--thor-root", ROOT,
+                                  "--backbone-config", f"{ROOT}/configs/qwen/config.json"])
     for name, value in overrides.items():
         setattr(args, name, value)
     return args
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_checkpoint_retains_dirty_identity_without_blocking(monkeypatch, dirty):
+    identity = "c" * 64
+    report = {"success_marker": True, "bytes": 1024, "files": 1,
+              "training_source_dirty": dirty, "dirty_source_identity": identity}
+    monkeypatch.setattr(relay, "run_driver", lambda *a, **kw: report)
+    args = service_args()
+    assert relay.probe_checkpoint(args, "/tmp/relay-test") == report
+    assert args.allow_dirty_training_source == (identity if dirty else None)
+    if dirty:
+        arguments = relay.export_arguments(
+            args, "/tmp/relay-test", "/tmp/bundle", "/tmp/config",
+            {"adapter_source": "a" * 40, "dirty": False})
+        assert arguments[-2:] == ["--allow-dirty-source", identity]
+        assert identity in relay.service_commands(args, RELEASE)["start"]
+
+
+@pytest.mark.parametrize("marker,size", [(False, 1024), (True, 0)])
+def test_checkpoint_still_requires_complete_nonempty_files(monkeypatch, marker, size):
+    report = {"success_marker": marker, "bytes": size, "files": 1,
+              "training_source_dirty": True, "dirty_source_identity": "c" * 64}
+    monkeypatch.setattr(relay, "run_driver", lambda *a, **kw: report)
+    with pytest.raises(relay.RelayError):
+        relay.probe_checkpoint(service_args(), "/tmp/relay-test")
 
 
 def test_start_command_serves_the_release_as_a_foreground_process():
@@ -64,7 +92,9 @@ def test_start_command_serves_the_release_as_a_foreground_process():
     assert start.startswith("cd " + ROOT)
     assert "tools/launch_thor_model_service.py" in start
     assert f"--bundle {ROOT}/releases/{RELEASE}/bundle" in start
-    assert "--model-path" in start and "backbone" in start
+    assert "--model-path" not in start
+    assert commands["construction_mode"] == "bundle"
+    assert "model_path" not in commands
     assert commands["foreground"] is True
     assert "not started on boot" in commands["note"]
 
@@ -95,10 +125,18 @@ def test_stop_command_is_bound_to_the_same_bundle():
     assert f"--bundle {ROOT}/releases/{RELEASE}/bundle" in stop
 
 
-def test_an_explicit_model_path_overrides_the_shared_backbone():
-    commands = relay.service_commands(
-        service_args(model_path="/elsewhere/backbone"), RELEASE)
+def test_v2_rejects_an_external_model_path():
+    with pytest.raises(relay.RelayError, match="self-contained"):
+        relay.service_commands(service_args(model_path="/elsewhere/backbone"), RELEASE)
+
+
+def test_v1_requires_and_preserves_an_explicit_model_path():
+    with pytest.raises(relay.RelayError, match="explicit --model-path"):
+        relay.service_commands(service_args(), RELEASE, bundle_schema="g1.revo2.bundle.v1")
+    commands = relay.service_commands(service_args(model_path="/elsewhere/backbone"), RELEASE,
+                                      bundle_schema="g1.revo2.bundle.v1")
     assert "--model-path /elsewhere/backbone" in commands["start"]
+    assert commands["construction_mode"] == "legacy_external"
 
 
 # ---------------------------------------------------------------- bundle semantics
@@ -124,16 +162,78 @@ def test_bundle_estimate_stays_below_the_checkpoint():
     assert relay.estimate_bundle_bytes(24_700_000_000) > 20_000_000_000
 
 
-def test_servable_bundle_check_passes_a_clean_export():
-    assert relay.require_servable_bundle({"adapter_dirty": False}, "/b") is None
-    assert relay.require_servable_bundle({}, "/b") is None
+def test_dirty_exporter_rejection_helper_and_calls_are_removed():
+    source = inspect.getsource(relay)
+    assert "require_servable_bundle" not in source
 
 
-def test_servable_bundle_check_stops_a_dirty_export_before_the_upload():
-    with pytest.raises(relay.RelayError) as raised:
-        relay.require_servable_bundle({"adapter_dirty": True}, "/work/bundle")
-    assert "adapter_dirty" in str(raised.value)
-    assert "/work/bundle" in str(raised.value)
+def dirty_bundle_report():
+    return {"schema": "g1.revo2.bundle.v2", "files": 11, "bytes": 1024,
+            "manifest_sha256": "f" * 64, "adapter_dirty": True,
+            "normalization": {"train_source_episode_ids": ["e1"]}}
+
+
+def selection_report():
+    return {"selection": {"schema": "g1.revo2.bundle.v2", "bundle_id": "e" * 64}}
+
+
+def test_deploy_reuses_a_dirty_exported_bundle(monkeypatch):
+    args = service_args(keep_work=True, sync_source=False)
+    monkeypatch.setattr(relay, "git_state", lambda _path: {"commit": "a" * 40, "dirty": True})
+    monkeypatch.setattr(relay, "ship_export_tool", lambda *_args: None)
+    monkeypatch.setattr(relay, "probe_checkpoint", lambda *_args: {
+        "bytes": 2048, "model_config": "configs/revo2.yaml"})
+    monkeypatch.setattr(relay, "thor_preflight", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(relay, "bundle_manifest_exists", lambda *_args: True)
+    monkeypatch.setattr(relay, "probe_bundle", lambda *_args: dirty_bundle_report())
+    monkeypatch.setattr(relay, "export_bundle", lambda *_args: pytest.fail("bundle re-exported"))
+    monkeypatch.setattr(relay, "upload_bundle", lambda *_args: {})
+    monkeypatch.setattr(relay, "open_ssh_credentials", lambda *_args: {})
+    monkeypatch.setattr(relay, "pull_release", lambda *_args: {})
+    monkeypatch.setattr(relay, "probe_selection", lambda *_args: selection_report())
+    monkeypatch.setattr(relay, "build_receipt", lambda *_args, **_kwargs: {
+        "service": {"bundle": "/release/bundle"}})
+
+    result = relay.deploy(args)
+
+    assert result["ok"] is True
+    assert result["code"]["dirty"] is True
+    assert result["bundle"]["adapter_dirty"] is True
+
+
+def test_verify_existing_release_accepts_a_dirty_exporter(monkeypatch):
+    args = service_args()
+    monkeypatch.setattr(relay, "run_driver", lambda *_args, **_kwargs: dirty_bundle_report())
+    monkeypatch.setattr(relay, "probe_selection", lambda *_args: selection_report())
+    monkeypatch.setattr(relay, "build_receipt", lambda *_args, **_kwargs: {
+        "service": {"bundle": "/release/bundle"}})
+
+    result = relay.verify_existing_release(args, RELEASE)
+
+    assert result["verify_only"] is True
+    assert result["bundle"]["adapter_dirty"] is True
+
+
+def test_repair_release_accepts_a_dirty_exporter(monkeypatch):
+    args = service_args()
+    monkeypatch.setattr(relay, "git_state", lambda _path: {"commit": "a" * 40, "dirty": True})
+    monkeypatch.setattr(relay, "probe_checkpoint", lambda *_args: {
+        "bytes": 2048, "model_config": "configs/revo2.yaml"})
+    monkeypatch.setattr(relay, "probe_bundle", lambda *_args: dirty_bundle_report())
+    monkeypatch.setattr(relay, "upload_bundle", lambda *_args: {})
+    monkeypatch.setattr(relay, "open_ssh_credentials", lambda *_args: {})
+    monkeypatch.setattr(relay, "run_shipped_program", lambda *_args, **_kwargs: {
+        "verified": 11, "fetched": 1, "files": 11, "seconds": 0.1})
+    monkeypatch.setattr(relay, "run_driver", lambda *_args, **_kwargs: dirty_bundle_report())
+    monkeypatch.setattr(relay, "probe_selection", lambda *_args: selection_report())
+    monkeypatch.setattr(relay, "build_receipt", lambda *_args, **_kwargs: {
+        "service": {"bundle": "/release/bundle"}})
+
+    result = relay.repair_release(args, RELEASE)
+
+    assert result["repaired"] is True
+    assert result["bundle"]["adapter_dirty"] is True
+    assert result["repair"]["fetched"] == 1
 
 
 # --------------------------------------------------------------------- arguments
@@ -183,7 +283,8 @@ def test_export_tool_layout_matches_the_wrapper_import_contract():
 
 def test_work_directory_follows_the_release_name():
     args = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
-                                  "--thor-root", ROOT])
+                                  "--thor-root", ROOT,
+                                  "--backbone-config", "/configs/qwen/config.json"])
     assert relay.work_dir_for(args) == "/root/md_wla_relay/md_wla-revo2-c-step540"
 
 
@@ -222,9 +323,45 @@ def test_arguments_require_absolute_paths():
                                "--allow-dirty-training-source", "not-a-hash"])
 
 
+def test_backbone_config_is_only_syntactically_required_for_actual_conversion():
+    reused = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
+                                   "--thor-root", ROOT])
+    assert reused.backbone_config is None
+    verified = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
+                                     "--thor-root", ROOT, "--verify-only"])
+    assert verified.backbone_config is None
+
+
+def test_explicit_cache_is_absolute_and_only_for_deploy():
+    args = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
+                                 "--thor-root", ROOT, "--cached-bundle", "/old/bundle"])
+    assert args.cached_bundle == "/old/bundle"
+    with pytest.raises(SystemExit):
+        relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
+                               "--thor-root", ROOT, "--cached-bundle", "relative"])
+    with pytest.raises(SystemExit):
+        relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
+                               "--thor-root", ROOT, "--cached-bundle", "/old/bundle",
+                               "--repair-release"])
+    repair = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
+                                    "--thor-root", ROOT, "--repair-release",
+                                    "--repair-source", "/old/migrated-v2"])
+    assert repair.repair_source == "/old/migrated-v2"
+
+
+def test_cleanup_target_remains_release_work_dir_for_explicit_cache(monkeypatch):
+    args = service_args(cached_bundle="/shared/old-release/bundle")
+    seen = {}
+    monkeypatch.setattr(relay, "run_driver", lambda *_a, **kw: seen.update(kw["request"]) or {})
+    relay.remove_work_dir(args, "/root/md_wla_relay/new-release")
+    assert seen["path"] == "/root/md_wla_relay/new-release"
+    assert seen["path"] != args.cached_bundle
+
+
 def test_arguments_default_to_the_documented_hosts_and_bucket():
     args = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
-                                  "--thor-root", ROOT])
+                                  "--thor-root", ROOT,
+                                  "--backbone-config", "/configs/qwen/config.json"])
     assert args.thor_host == "mondo-thor"
     assert args.h100_host == "mondo-aliyun-h100"
     assert args.bucket == "md-ai-kit-train-sh"

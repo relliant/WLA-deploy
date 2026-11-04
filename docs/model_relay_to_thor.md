@@ -12,6 +12,7 @@
 cd /home/sia_luo/Project/md_wla_brainco
 python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
   --checkpoint /data/nas_ray/home/allen.he/md_wla_revo2_runs/<run>/checkpoints/step-540 \
+  --backbone-config /absolute/path/on/h100/to/matching/config.json \
   --release-name md_wla-revo2-job76639-step540 \
   --thor-root /home/nvidia/lsy/md_wla_depoly/g1_brainco
 ```
@@ -21,8 +22,8 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
   （`<run>/checkpoints/step-540` → `md_wla-revo2-<run>-step540`）。**同一个模型请始终用同一个名字**，
   release 目录不可覆盖。
 - `--thor-root` 是 Thor 部署根。
-- checkpoint 自己声明 `source_dirty` 时必须补
-  `--allow-dirty-training-source <64位资产身份>`；不给时工具会在导出前停住并把这个身份打印出来。
+- `--backbone-config` 是 **h100 上**与该训练 revision 匹配的 HF `config.json`，仅在实际新导出或把 v1 缓存迁移为 v2 时必需；已有 v2 缓存、`--verify-only`、`--repair-release` 不需要。
+- checkpoint 声明 `source_dirty` 时，工具保留并透传其资产身份。
 
 跑完在终端打印一份 JSON 摘要和成功横幅；权威回执在 Thor
 `experiments/relay-<UTC时间戳>/deployment.json`，其中的 `service.start` / `service.stop`
@@ -50,9 +51,12 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | 模型进程已经在跑，想复核这个 release | 加 `--verify-only --smoke`（仍要传同一个 `--checkpoint` 与 `--thor-root`，release 名由它派生）：重读 Thor 上的 release 并跑 recorded-smoke，不重跑 22G |
 | 拉取成功但缺文件 / 校验不过 | 加 `--repair-release`：先补齐 OSS（上传器幂等），再逐个文件核对，只补缺失或损坏的那些 |
 | 中途断了 | **原命令重跑**：源码同步幂等、已导出的 bundle 跳过、已传对象跳过、下载从 `.relay-partial/<release>/` 续传 |
+| 旧 v1 缓存升级为独立 v2 | 原命令加匹配 revision 的 `--backbone-config`；工具调用现有 `md_wla.cli.migrate_revo2_bundle` 普通复制到本次 work 目录的独立输出，原 v1 不改、不硬链接，上传迁移后的 v2 |
+| 新 release 复用旧缓存 | 加 `--cached-bundle /h100/absolute/old/bundle`；缓存路径与 `--release-name` 解耦。显式源永不被本次 cleanup 删除 |
 | 切回旧模型 | Ctrl+C 停当前进程，再用旧 release 的 `service.start`（回执或 `--verify-only`)起一次 |
 | 本地导出代码有未提交改动 | 默认拒绝；确要用就加 `--allow-dirty-exporter`（bundle 会记 `adapter_dirty=true`，Thor 随后会拒绝，只适合先看导出结果） |
-| 想换 backbone | `--model-path <Thor 上的绝对路径>`；默认沿用 `releases/md_wla-revo2-job65887-step2200/backbone` |
+| 新 v2 导出使用匹配 backbone 结构 | `--backbone-config <h100 上匹配训练 revision 的 config.json>`；配置会进入 bundle |
+| 启动旧 v1 release | 显式 `--model-path <Thor 上的绝对路径>`；没有共享默认值 |
 | 想先看它要做什么 | `--dry-run`，不连任何主机 |
 
 ## 4. 参数速查
@@ -64,11 +68,14 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | `--thor-root` | 必填 | Thor 部署根（含 `releases/`、`tools/`） |
 | `--allow-dirty-training-source` | 无 | checkpoint 声明脏源码时的资产身份（SHA-256） |
 | `--verify-only`（别名 `--activate-only`） | 关 | 复用 Thor 上已有的 release：只校验、打印启动命令；`--checkpoint` 仍必填，用来确定 release 名 |
-| `--repair-release` | 关 | 补齐已有 release 的缺失/损坏文件 |
+| `--repair-release` | 关 | 补齐已有 release 的缺失/损坏文件；修复源 manifest 必须与已发布身份一致 |
+| `--repair-source` | 默认该 release 的 work 缓存 | 仅 repair 使用；迁移发布可显式指向当时实际上传的 v2 bundle，不能误用原 v1 |
 | `--stage-only` | 关 | 兼容保留；工具本来就不碰服务 |
 | `--allow-missing-episodes` | 无 | 旧式 normalization 缺 episode 列表时的 statistics hash |
 | `--smoke` | 关 | 对**已经在跑**的模型进程跑 recorded-smoke |
-| `--model-path` | 共享 backbone | 传给服务启动器的 backbone 目录 |
+| `--backbone-config` | 仅新导出/v1迁移必填 | h100 上匹配训练 revision 的 HF `config.json`；复制进 v2 bundle |
+| `--cached-bundle` | 无 | h100 上已有 bundle 的绝对路径；仅普通 deploy 可用，可用新 release 名复用旧缓存 |
+| `--model-path` | 无 | 仅 legacy v1 的显式外部 backbone；v2 会拒绝 |
 | `--keep-work` | 关 | 保留 h100 上的导出中间产物（默认成功后删除） |
 | `--bucket` / `--prefix` / `--oss-auth-file` | `md-ai-kit-train-sh` / `models/thor_relay` / h100 上的 auth.json | OSS 位置与凭证 |
 | `--endpoint-internal` / `--endpoint-public` | 上海内网 / 上海公网 | 上传走内网，Thor 只能走公网 |
@@ -112,7 +119,9 @@ flowchart LR
 不另造一套。工具把它和依赖 [md_wla_revo2_compat.py](../scripts/md_wla_revo2_compat.py) 按
 `src/md_wla_deploy_kit` + `scripts` 的目录形状投到 `<work>/<release>/tool/` 再执行。
 导出把 24.7G 分片读进 CPU 内存（约需 50G RAM）再一次性写 22G safetensors，全程静默，
-工具每 30 秒打一行 staging 体积。
+工具每 30 秒打一行 staging 体积。新导出生成 `g1.revo2.bundle.v2`，把明确指定的
+`--backbone-config` 复制为 `backbone/config.json` 并纳入 manifest；运行时不再访问该源路径、共享权重或网络。
+已有 v2 缓存经过完整 manifest、内嵌 config 大小/hash 与 provenance 校验后直接复用。已有 v1 缓存则调用训练仓库现成迁移 CLI，输出名绑定源 manifest identity；已有迁移输出只有在源 manifest、权重 identity 和 config provenance 全部匹配时才复用，否则拒绝覆盖。回执的 `delivery.action` 明确区分 `export`、`reuse`、`migrate`，并记录实际源与上传目录。
 
 两个「脏」是分开的：
 
@@ -146,7 +155,7 @@ Thor 运行时是冻结的、没有 `oss2`，下载器 `relay_thor_puller.py` �
 2. 读 `bundle/normalization.json` 判断是否需要 `MD_WLA_ALLOW_MISSING_REVO2_EPISODES`；
 3. 生成两条命令并写进回执：
    - `service.start`：`cd <root> && [许可环境变量] .venv-md_wla-thor/bin/python -B
-     tools/launch_thor_model_service.py --root … --bundle … --model-path … --python …`
+     tools/launch_thor_model_service.py --root … --bundle … --python …`（v2 不含 `--model-path`）
    - `service.stop`：`tools/md_wla_thor_ops.py stop --root … --bundle …`
 4. 加 `--smoke` 时对你**已经起好**的进程跑
    `recorded-smoke --request assets/inputs/recorded-request.json`（首次推理是冷启动，会自动重试一次）。

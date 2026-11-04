@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Launch a selected BrainCo model in the existing isolated runtime, foreground.
 
-Example (replace every path explicitly):
+Example (self-contained Revo2 v2 bundle):
   python scripts/launch_thor_model_service.py --root /deployment \
-    --bundle /models/A/bundle --model-path /models/A/backbone \
+    --bundle /models/A/bundle \
     --python /deployment/.venv-md_wla-thor/bin/python
+For a legacy v1 bundle, also pass its explicit external --model-path.
 Then use md_wla_thor_ops.py status/stop --root /deployment --bundle /models/A/bundle.
 No robot transports, service installation, historical evidence or parity gates.
 """
@@ -26,7 +27,8 @@ from wla_model_selection import load_selection
 
 HOST = '127.0.0.1'
 PORT = 18077
-SCHEMA = 'wla.deploy.thor_model_service_launch.v1'
+SCHEMA = 'wla.deploy.thor_model_service_launch.v2'
+LEGACY_SCHEMA = 'wla.deploy.thor_model_service_launch.v1'
 AUTHORIZATION = {'no_robot': True, 'actuation': False, 'stop_other_services': False}
 
 
@@ -222,14 +224,25 @@ def architecture_environment(selection, environment):
     return environment
 
 
-def launch(root, bundle, model_path, python=None):
+def construction_for(selection, model_path):
+    if selection.manifest['schema'] == 'g1.revo2.bundle.v2':
+        if model_path is not None:
+            raise ValueError('Revo2 v2 is self-contained and rejects external --model-path')
+        return 'bundle', None
+    if model_path is None:
+        raise ValueError('Legacy bundle requires an explicit --model-path; migrate to Revo2 v2 for bundle-only loading')
+    resolved = Path(model_path).resolve(strict=True)
+    if not resolved.is_dir():
+        raise ValueError('model-path must be a local backbone directory')
+    return 'legacy_external', resolved
+
+
+def launch(root, bundle, model_path=None, python=None):
     root = Path(root).absolute()
     root_fd = open_directory(root)
     os.close(root_fd)
     selection = load_selection(bundle)
-    model_path = Path(model_path).resolve(strict=True)
-    if not model_path.is_dir():
-        raise ValueError('model-path must be a local backbone directory')
+    construction_mode, model_path = construction_for(selection, model_path)
     python = Path(python or root / '.venv-md_wla-thor/bin/python').absolute()
     python_parent = open_directory(python.parent)
     os.close(python_parent)
@@ -254,20 +267,25 @@ def launch(root, bundle, model_path, python=None):
             os.close(parent)
         run_fd = open_directory(output)
         argv = [str(python), '-I', '-B', str(runner), '--root', str(root),
-                '--bundle', str(selection.bundle_path), '--model-path', str(model_path),
+                '--bundle', str(selection.bundle_path),
                 '--output', str(output), '--lock-fd', str(lock_fd), '--no-robot']
+        if model_path is not None:
+            argv[8:8] = ['--model-path', str(model_path)]
         record = {'schema': SCHEMA, 'run_id': run_id,
                   'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                   'identity_path': str(output / 'launch.json'), 'output': str(output),
                   'selection': selection.as_record(), 'bundle': str(selection.bundle_path),
                   'bundle_id': selection.bundle_id, 'training_source': selection.training_source,
-                  'model_path': str(model_path), 'python': str(python), 'argv': argv,
+                  'construction_mode': construction_mode,
+                  'python': str(python), 'argv': argv,
                   'torch_num_threads': torch_num_threads(environment),
                   'process': process_identity(os.getpid()), 'host': HOST, 'port': PORT,
                   'authorization': dict(AUTHORIZATION), 'state': 'launch_requested',
                   'model_loaded': False, 'interface_ready': False,
                   'recorded_inference_checked': False, 'strict_numerical_parity_passed': False,
                   'physical_control_ready': False}
+        if model_path is not None:
+            record['model_path'] = str(model_path)
         publish(run_fd, 'selection.json', selection.as_record())
         from md_wla_revo2_compat import APPROVAL_ENVIRONMENT, SOURCE_APPROVAL_ENVIRONMENT
         overrides = {}
@@ -306,7 +324,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--bundle', type=Path, required=True)
-    parser.add_argument('--model-path', type=Path, required=True)
+    parser.add_argument('--model-path', type=Path,
+                        help='Explicit external backbone for legacy bundles only; rejected by Revo2 v2')
     parser.add_argument('--python', type=Path, help='Existing runtime; default ROOT/.venv-md_wla-thor/bin/python')
     args = parser.parse_args(argv)
     try:

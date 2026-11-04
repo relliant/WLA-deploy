@@ -234,13 +234,16 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --thor-address <thor>
 ### 7.2 Thor：模型服务（前台）与发送端（前台）
 
 模型服务是**前台进程**，由操作者在专用终端起、`Ctrl+C` 停；不上 systemd，开机不自启。
-`--bundle` / `--model-path` 与需要的 `MD_WLA_ALLOW_*` 许可由 `relay_model_to_thor.py`
-打印（回执里的 `service.start`）：
+`--bundle` 与需要的 `MD_WLA_ALLOW_*` 许可由 `relay_model_to_thor.py`
+打印（回执里的 `service.start`）。新的 `g1.revo2.bundle.v2` 自带
+`backbone/config.json`，不使用外部 model path：
 
 ```bash
 python tools/launch_thor_model_service.py --root "$PWD" \
-  --bundle releases/…/bundle --model-path releases/…/backbone --python <venv>
+  --bundle releases/…/bundle --python <venv>
 ```
+
+`--model-path` 只保留给 legacy v1，且必须由操作者显式提供。
 
 只绑 `127.0.0.1:18077`，声明 `no_robot` / `actuation: false`。
 

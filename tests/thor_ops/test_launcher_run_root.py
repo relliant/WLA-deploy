@@ -17,6 +17,26 @@ launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
 
 
+class Selection:
+    def __init__(self, schema):
+        self.manifest = {"schema": schema}
+
+
+def test_v2_uses_bundle_construction_and_rejects_external_path(tmp_path):
+    assert launcher.construction_for(Selection("g1.revo2.bundle.v2"), None) == ("bundle", None)
+    with pytest.raises(ValueError, match="rejects external"):
+        launcher.construction_for(Selection("g1.revo2.bundle.v2"), tmp_path)
+
+
+def test_legacy_requires_explicit_existing_directory(tmp_path):
+    with pytest.raises(ValueError, match="explicit --model-path"):
+        launcher.construction_for(Selection("g1.revo2.bundle.v1"), None)
+    backbone = tmp_path / "backbone"
+    backbone.mkdir()
+    assert launcher.construction_for(Selection("g1.revo2.bundle.v1"), backbone) == (
+        "legacy_external", backbone.resolve())
+
+
 def test_group_writable_experiments_is_accepted(tmp_path):
     root = tmp_path / "root"
     (root / "experiments").mkdir(parents=True)

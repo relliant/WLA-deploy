@@ -1,8 +1,8 @@
 """Local-only tests for the Revo2 live path: raw_state41 and revo2.command.v3.
 
-No host, no bundle weights, no installed md_wla package and no socket: the fake
-ZMQ module records what the sender would publish, and every packet is checked
-against the pinned receiver contract source in ``assets/``.
+No host, bundle weights or socket: the fake ZMQ module records what the sender
+would publish, and packets use the pinned receiver contract in ``assets/``.
+The stopped-service integration test additionally requires the md_wla runtime.
 """
 import ast
 import importlib.util
@@ -38,7 +38,7 @@ body_control = load("md_wla_body_control")
 stream_runtime = load("md_wla_stream_runtime")
 launcher = load("revo2_physical_agent_launcher")
 
-from revo2_control.sonic_agent_state import DualHandAgentState  # noqa: E402
+from revo2_control.sonic_agent_state import DualHandAgentState, MotorMeasurement  # noqa: E402
 from revo2_control.sonic_contract import validate_command  # noqa: E402
 
 SESSION = "0123456789abcdef0123456789abcdef"
@@ -611,6 +611,140 @@ def test_hand_command_session_is_not_a_sensor_identity():
     assert observations.accepted_hand_sessions(binding("b" * 32), "a" * 32) == frozenset({"b" * 32, "a" * 32, "none"})
     assert observations.accepted_hand_sessions(binding("b" * 32), "") == frozenset({"b" * 32, "none"})
 
+
+
+def test_startup_hand_discovery_does_not_require_measurements_ready(monkeypatch):
+    import sys
+    start = load("md_wla_thor_start")
+
+    class Packet:
+        session_id = "relay"
+        agent_boot_id = "boot"
+        agent_monotonic_ns = 100
+
+    packet = Packet()
+    hand = types.SimpleNamespace(measured_agent_monotonic_ns=99,
+                                 measurement_valid=False, fault="not-ready")
+    monkeypatch.setitem(sys.modules, "revo2_control.sonic_contract", types.SimpleNamespace(
+        TopologyFeedbackPacket=Packet, validate_feedback=lambda raw: raw,
+        feedback_hand=lambda packet, side: hand))
+    assert start.checked_hands(packet) == {
+        "hand_session_id": "relay", "hand_agent_boot_id": "boot"}
+    with pytest.raises(start.BridgeError, match="must be a topology packet"):
+        start.checked_hands(object())
+    hand.measured_agent_monotonic_ns = packet.agent_monotonic_ns - start.MAX_AGE_NS
+    with pytest.raises(start.BridgeError, match="stale at its source"):
+        start.checked_hands(packet)
+
+
+def test_feedback_poll_accepts_new_session_and_boot(monkeypatch):
+    observations = load("md_wla_observations")
+
+    class Packet:
+        def __init__(self, session, boot):
+            self.session_id, self.agent_boot_id = session, boot
+
+    class Cache:
+        def __init__(self, session, boot):
+            self.session_id, self.agent_boot_id = session, boot
+
+        def accept(self, packet, *, received_ns):
+            return True
+
+    import sys
+    modules = {
+        "gear_sonic.camera.sensor_server": types.SimpleNamespace(ImageMessageSchema=object),
+        "md_wla.deploy.brainco.live": types.SimpleNamespace(raw_state_from_feedback=None),
+        "md_wla.deploy.brainco.transport": types.SimpleNamespace(FeedbackCache=Cache),
+        "revo2_control.sonic_contract": types.SimpleNamespace(
+            TopologyFeedbackPacket=Packet, validate_feedback=lambda raw: raw,
+            feedback_hand=lambda packet, side: types.SimpleNamespace(measured_agent_monotonic_ns=1)),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    sensors = observations.R3SensorMixin()
+    sensors.binding = {"robot_boot_id": "robot", "hand_agent_boot_id": "old-boot"}
+    sensors.accepted_hand_sessions = frozenset({"none"})
+    sensors.clock_map = types.SimpleNamespace(require=lambda *args: None)
+    sensors._time = lambda stamp, *args: stamp
+    sensors.hands = []
+    sensors.feedback_cache = None
+    silent = types.SimpleNamespace(poll=lambda: None, last_received_ns=1)
+    sensors.subscribers = {"body": silent, "camera": silent}
+    previous_cache = None
+    for packet in (Packet("relay-a", "old-boot"), Packet("relay-b", "old-boot"),
+                   Packet("relay-b", "new-boot")):
+        sensors.subscribers["feedback"] = types.SimpleNamespace(
+            poll=lambda: packet, last_received_ns=1)
+        sensors.poll()
+        assert sensors.feedback_cache is not previous_cache
+        assert sensors.feedback_cache.session_id == packet.session_id
+        assert sensors.feedback_cache.agent_boot_id == packet.agent_boot_id
+        previous_cache = sensors.feedback_cache
+    assert len(sensors.hands) == 3
+    sensors.subscribers["feedback"] = types.SimpleNamespace(
+        poll=lambda: object(), last_received_ns=1)
+    with pytest.raises(observations.BridgeError, match="must be a topology packet"):
+        sensors.poll()
+
+
+def test_stopped_service_feedback_uses_real_runtime_cache(monkeypatch):
+    transport = pytest.importorskip("md_wla.deploy.brainco.transport")
+    from md_wla.deploy.brainco.hand_mapping import hand_state_from_feedback
+    from revo2_control.sonic_contract import validate_feedback
+
+    observations = load("md_wla_observations")
+    monkeypatch.setitem(sys.modules, "gear_sonic.camera.sensor_server",
+                        types.SimpleNamespace(ImageMessageSchema=object))
+    monkeypatch.setitem(sys.modules, "md_wla.deploy.brainco.live",
+                        types.SimpleNamespace(raw_state_from_feedback=None))
+
+    def wire(session, boot, seq, stamp):
+        hands = {}
+        for side, value in (("left", 0.2), ("right", 0.7)):
+            hands[side] = dict(
+                state="stopped", last_received_seq=0, last_applied_seq=0,
+                last_applied_control_frame_index=0, received_agent_monotonic_ns=stamp-2,
+                applied_agent_monotonic_ns=stamp-2, requested=[0.9]*6, applied=[0.8]*6,
+                clipped_mask=[False]*6, position_raw=[int(value*1000)]*6,
+                position_norm=[value]*6, speed_raw=[0]*6, current_raw=[0]*6,
+                motor_state=[0]*6, measured_agent_monotonic_ns=stamp-1,
+                valid=False, fault="", reject_reason="command_lease_expired")
+        return dict(schema="revo2.feedback.v3", session_id=session, agent_boot_id=boot,
+                    feedback_seq=seq, agent_monotonic_ns=stamp, accepted_mode="stop",
+                    last_mode_seq=0, lease_valid=False, lease_remaining_ms=0,
+                    mode_reject_reason="command_lease_expired", global_fault="",
+                    actuated_sides=["left", "right"], hands=hands)
+
+    sensors = observations.R3SensorMixin()
+    sensors.binding = {"robot_boot_id": "robot", "hand_agent_boot_id": "initial"}
+    sensors.clock_map = types.SimpleNamespace(require=lambda *args: None)
+    sensors._time = lambda stamp, *args: stamp
+    sensors.hands = []
+    sensors.feedback_cache = None
+    silent = types.SimpleNamespace(poll=lambda: None, last_received_ns=1)
+    sensors.subscribers = {"body": silent, "camera": silent}
+    for index, (session, boot) in enumerate((("relay-a", "boot-a"),
+                                            ("relay-b", "boot-a"),
+                                            ("relay-b", "boot-b"))):
+        raw = wire(session, boot, 0, 1_000_000_000 + index*20_000_000)
+        received = raw["agent_monotonic_ns"] + 1
+        sensors.subscribers["feedback"] = types.SimpleNamespace(
+            poll=lambda: raw, last_received_ns=received)
+        sensors.poll()
+        assert isinstance(sensors.feedback_cache, transport.FeedbackCache)
+        assert sensors.feedback_cache.read(received) == validate_feedback(raw)
+        assert len(sensors.hands) == index+1
+        assert sensors.hands[-1][2] == (raw["agent_monotonic_ns"]-1,)*2
+        mapping = types.SimpleNamespace(map_feedback=lambda side, values: np.asarray(values))
+        left, right = hand_state_from_feedback(sensors.hands[-1][1], mapping)
+        np.testing.assert_allclose(left, [0.2]*6)
+        np.testing.assert_allclose(right, [0.7]*6)
+        # A duplicate cannot append another measurement or renew the cache.
+        sensors.subscribers["feedback"].last_received_ns += 1
+        sensors.poll()
+        assert len(sensors.hands) == index+1
+        assert sensors.feedback_cache.received_ns == received
 
 
 def test_staleness_names_only_the_wires_that_delivered():

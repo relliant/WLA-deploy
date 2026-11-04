@@ -35,6 +35,16 @@ def revo2_contract():
     return CONTRACT_BY_SCHEMA["g1.revo2.bundle.v1"]
 
 
+def test_revo2_v2_preserves_wire_contract_and_requires_embedded_config():
+    legacy = revo2_contract()
+    standalone = CONTRACT_BY_SCHEMA["g1.revo2.bundle.v2"]
+    assert standalone.name == legacy.name == "revo2"
+    assert standalone.request_schema == legacy.request_schema == "g1.revo2.request.v1"
+    assert standalone.response_schema == legacy.response_schema == "g1.revo2.response.v1"
+    assert standalone.codec == legacy.codec
+    assert selection.REVO2_V2_REQUIRED_FILES == {"backbone/config.json"}
+
+
 def revo2_descriptor(**overrides):
     payload = {
         "schema": "md_wla.revo2.normalization.v1",
@@ -229,37 +239,107 @@ def revo2_selection_assets(*, source_dirty):
     return manifest, assets
 
 
-def test_dirty_source_requires_approval_bound_to_the_exact_asset_identity(monkeypatch):
-    from md_wla_revo2_compat import SOURCE_APPROVAL_ENVIRONMENT, revo2_source_identity
-    manifest, assets = revo2_selection_assets(source_dirty=True)
-    monkeypatch.delenv(SOURCE_APPROVAL_ENVIRONMENT, raising=False)
-    with pytest.raises(ValueError, match="Dirty training source"):
-        selection._validate_semantics(manifest, assets, revo2_contract())
-    assert selection.dirty_source_approved(assets) is False
-
-    identity = revo2_source_identity(assets)
-    monkeypatch.setenv(SOURCE_APPROVAL_ENVIRONMENT, identity)
-    selection._validate_semantics(manifest, assets, revo2_contract())
-    assert selection.dirty_source_approved(assets) is True
-
-    # Any other token - including a truncated or non-hex one - revokes the approval.
-    for rejected in ("0" * 64, identity[:63], "not-a-hash"):
-        monkeypatch.setenv(SOURCE_APPROVAL_ENVIRONMENT, rejected)
-        with pytest.raises(ValueError, match="Dirty training source"):
-            selection._validate_semantics(manifest, assets, revo2_contract())
-
-    # The approval covers these assets only: editing one revoked nothing but the
-    # identity, so the edited checkpoint must be rejected again.
-    monkeypatch.setenv(SOURCE_APPROVAL_ENVIRONMENT, identity)
-    edited = copy.deepcopy(assets)
-    edited["normalization"]["body_mean"][0] += 0.5
-    with pytest.raises(ValueError, match="Dirty training source"):
-        selection._validate_semantics(manifest, edited, revo2_contract())
-
-
-def test_clean_source_needs_no_approval_and_never_reports_one(monkeypatch):
-    from md_wla_revo2_compat import SOURCE_APPROVAL_ENVIRONMENT, revo2_source_identity
+@pytest.mark.parametrize("train_action,train_backbone", [(True, True), (True, False),
+                                                          (False, True), (False, False)])
+def test_revo2_training_switches_are_not_fixed(train_action, train_backbone):
     manifest, assets = revo2_selection_assets(source_dirty=False)
-    monkeypatch.setenv(SOURCE_APPROVAL_ENVIRONMENT, revo2_source_identity(assets))
+    assets["resolved_config"].update(train_action=train_action, train_backbone=train_backbone)
     selection._validate_semantics(manifest, assets, revo2_contract())
-    assert selection.dirty_source_approved(assets) is False
+    assert assets["resolved_config"]["train_action"] is train_action
+    assert assets["resolved_config"]["train_backbone"] is train_backbone
+
+
+def test_revo2_extra_configuration_is_preserved_without_whitelist():
+    manifest, assets = revo2_selection_assets(source_dirty=False)
+    assets["resolved_config"].update(forward_semantics={"version": "test"}, extra_training_metadata=123)
+    original = copy.deepcopy(assets)
+    selection._validate_semantics(manifest, assets, revo2_contract())
+    assert assets == original
+
+
+def test_revo2_extra_configuration_does_not_bypass_required_values():
+    manifest, assets = revo2_selection_assets(source_dirty=False)
+    assets["resolved_config"].update(forward_semantics="test", action_width=1)
+    with pytest.raises(ValueError, match="Unsupported revo2 configuration: action_width"):
+        selection._validate_semantics(manifest, assets, revo2_contract())
+
+
+def test_revo2_dirty_source_needs_no_environment_approval(monkeypatch):
+    manifest, assets = revo2_selection_assets(source_dirty=True)
+    monkeypatch.delenv(selection.DIRTY_SOURCE_ENVIRONMENT, raising=False)
+    selection._validate_semantics(manifest, assets, revo2_contract())
+    assert assets["revisions"]["source_dirty"] is True
+
+
+def test_brainco_dirty_source_policy_is_unchanged():
+    manifest, assets = revo2_selection_assets(source_dirty=True)
+    contract = revo2_contract()
+    brainco = selection.Contract(
+        name="brainco", bundle_schema=contract.bundle_schema, codec=contract.codec,
+        expected_config=contract.expected_config, extra_config_keys=contract.extra_config_keys,
+        architecture_environment=contract.architecture_environment,
+        codec_expectation=contract.codec_expectation, state_field=contract.state_field,
+        state_width=contract.state_width, observation_module=contract.observation_module,
+        hand_mapping_module=contract.hand_mapping_module, request_schema=contract.request_schema,
+        response_schema=contract.response_schema, receipt_expectations=contract.receipt_expectations,
+        validate_normalization=contract.validate_normalization)
+    with pytest.raises(ValueError, match="Dirty training source"):
+        selection._validate_semantics(manifest, assets, brainco)
+
+
+def test_v2_manifest_binds_backbone_config_provenance_to_asset(tmp_path, monkeypatch):
+    root = tmp_path / "bundle"
+    root.mkdir()
+    required = selection.REQUIRED_FILES | selection.REVO2_V2_REQUIRED_FILES
+    files = {}
+    for name in required:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = b'{"model_type":"qwen3_5"}' if name == "backbone/config.json" else (
+            b"{}" if name.endswith((".json", ".yaml")) else b"x")
+        path.write_bytes(payload)
+        files[name] = {"bytes": len(payload),
+                       "sha256": selection.hashlib.sha256(payload).hexdigest()}
+    config_record = files["backbone/config.json"]
+    manifest = {
+        "schema": "g1.revo2.bundle.v2", "adapter_dirty": False,
+        "adapter_source": "a" * 40, "training_source": "b" * 40,
+        "backbone_revision": "c" * 40,
+        "architecture_environment": selection.REVO2_ARCHITECTURE_ENVIRONMENT,
+        "sampler": selection.SAMPLER, "files": files,
+        "backbone_config_provenance": {
+            "source": "/source/config.json", "repo_id": "Qwen/Qwen3.5-4B",
+            "revision": "c" * 40, "blob_id": "d" * 40,
+            "sha256": config_record["sha256"], "bytes": config_record["bytes"]}}
+    (root / "bundle.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(selection, "_validate_semantics", lambda *args: None)
+    selected = selection.ModelSelection.from_bundle(root)
+    assert selected.manifest["backbone_config_provenance"]["sha256"] == config_record["sha256"]
+
+    manifest["backbone_config_provenance"]["bytes"] += 1
+    (root / "bundle.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="provenance differs"):
+        selection.ModelSelection.from_bundle(root)
+
+
+def test_revo2_dirty_exporter_is_accepted_and_marker_remains_visible(tmp_path, monkeypatch):
+    root = tmp_path / "bundle"
+    root.mkdir()
+    files = {}
+    for name in selection.REQUIRED_FILES:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = b"{}" if name.endswith((".json", ".yaml")) else b"x"
+        path.write_bytes(payload)
+        files[name] = {"bytes": len(payload),
+                       "sha256": selection.hashlib.sha256(payload).hexdigest()}
+    manifest = {
+        "schema": "g1.revo2.bundle.v1", "adapter_dirty": True,
+        "adapter_source": "a" * 40, "training_source": "b" * 40,
+        "backbone_revision": "c" * 40,
+        "architecture_environment": selection.REVO2_ARCHITECTURE_ENVIRONMENT,
+        "sampler": selection.SAMPLER, "files": files}
+    (root / "bundle.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(selection, "_validate_semantics", lambda *args: None)
+    selected = selection.ModelSelection.from_bundle(root)
+    assert selected.manifest["adapter_dirty"] is True

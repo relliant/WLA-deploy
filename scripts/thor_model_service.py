@@ -18,7 +18,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wla_model_selection import load_selection
 from launch_thor_model_service import (
-    AUTHORIZATION, HOST, PORT, SCHEMA, architecture_environment,
+    AUTHORIZATION, HOST, PORT, SCHEMA, construction_for, architecture_environment,
     check_port_available, open_directory, process_identity, publish, read_regular,
     torch_num_threads,
 )
@@ -75,7 +75,7 @@ def require_runtime(record):
         raise ValueError('Use the selected interpreter with -I -B through the launcher')
 
 
-def validate_launch(root, output, bundle, model_path, lock_fd):
+def validate_launch(root, output, bundle, construction_mode, model_path, lock_fd):
     if not output.is_absolute() or output.parent != root / 'experiments/service':
         raise ValueError('Run output must be directly under ROOT/experiments/service')
     # No-follow reads also reject symlink ancestors.
@@ -86,7 +86,10 @@ def validate_launch(root, output, bundle, model_path, lock_fd):
             or record.get('host') != HOST or type(record.get('port')) is not int
             or record['port'] != PORT or record.get('authorization') != AUTHORIZATION
             or any(record['authorization'].get(k) is not v for k, v in AUTHORIZATION.items())
-            or record.get('bundle') != str(bundle) or record.get('model_path') != str(model_path)
+            or record.get('bundle') != str(bundle)
+            or record.get('construction_mode') != construction_mode
+            or (record.get('model_path') if model_path is not None else 'model_path' in record)
+               != (str(model_path) if model_path is not None else False)
             or record.get('process') != process_identity(os.getpid())):
         raise ValueError('Launch record does not match this owned process or selection')
     info = os.fstat(lock_fd)
@@ -119,8 +122,8 @@ def install_signals(stop):
 def run(root, bundle, model_path, output, lock_fd, *, runtime_loader=None):
     root, output = Path(root).absolute(), Path(output).absolute()
     selection = load_selection(bundle)
-    model_path = Path(model_path).resolve(strict=True)
-    state = validate_launch(root, output, selection.bundle_path, model_path, lock_fd)
+    construction_mode, model_path = construction_for(selection, model_path)
+    state = validate_launch(root, output, selection.bundle_path, construction_mode, model_path, lock_fd)
     # Only the launcher-to-owner exec needs inheritance. Runtime/compiler
     # children must never extend this service's lifetime lock accidentally.
     os.set_inheritable(lock_fd, False)
@@ -161,7 +164,10 @@ def run(root, bundle, model_path, output, lock_fd, *, runtime_loader=None):
         if stop.is_set():
             update(state='stopped', stop_requested=True)
             return 0
-        loaded = loader(selection.bundle_path, model_path=model_path, device='cuda')
+        load_arguments = {'device': 'cuda'}
+        if model_path is not None:
+            load_arguments['model_path'] = model_path
+        loaded = loader(selection.bundle_path, **load_arguments)
         # Match both loaded contract identity and the unchanged on-disk manifest
         # against the immutable selected manifest; identity is not inferred from
         # the requested directory name or from an old receipt.
@@ -238,8 +244,10 @@ class Tee:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('root', 'bundle', 'model-path', 'output'):
+    for name in ('root', 'bundle', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--model-path', type=Path,
+                        help='Explicit external backbone for legacy bundles only')
     parser.add_argument('--lock-fd', type=int, required=True)
     parser.add_argument('--no-robot', action='store_true', required=True)
     args = parser.parse_args(argv)

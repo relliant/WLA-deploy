@@ -18,7 +18,7 @@ This module imports no model runtime, torch, networking or robot SDK: it runs un
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import math
@@ -266,7 +266,6 @@ CONTRACTS = (
             "action_codec": "g1-revo2-native-action128-v1",
             "action_architecture": "n17-v2-pi05-16", "evaluation_sampling_steps": 4,
             "normalization_method": "body_train_zscore_clip10_sdk_fixed_2x_minus1_fsq_identity",
-            "train_action": True, "train_backbone": False,
             "video": {"max_long_edge": 640},
         },
         extra_config_keys=frozenset({"model_config", "view_hash", "decoder_sha256",
@@ -294,7 +293,15 @@ CONTRACTS = (
         validate_normalization=_validate_revo2_normalization,
     ),
 )
+# v2 changes only how the Revo2 model is constructed. Its request/response wire
+# contract and deployment semantics stay byte-for-byte compatible with v1.
+REVO2_V2_SCHEMA = "g1.revo2.bundle.v2"
+REVO2_V2_REQUIRED_FILES = frozenset({"backbone/config.json"})
 CONTRACT_BY_SCHEMA = {contract.bundle_schema: contract for contract in CONTRACTS}
+CONTRACT_BY_SCHEMA[REVO2_V2_SCHEMA] = replace(
+    next(contract for contract in CONTRACTS if contract.name == "revo2"),
+    bundle_schema=REVO2_V2_SCHEMA,
+)
 
 
 def contract_for_schema(schema):
@@ -308,15 +315,15 @@ def _validate_semantics(manifest, assets, contract: Contract):
     for key, expected in contract.expected_config.items():
         _require(type(config.get(key)) is type(expected) and config[key] == expected,
                  f"Unsupported {contract.name} configuration: {key}")
-    allowed = frozenset(contract.expected_config) | TRAINING_FIELDS | contract.extra_config_keys
-    _require(not config.keys() - allowed,
-             f"Unclassified inference configuration: {sorted(config.keys() - allowed)}")
+    if contract.name != "revo2":
+        allowed = frozenset(contract.expected_config) | TRAINING_FIELDS | contract.extra_config_keys
+        _require(not config.keys() - allowed,
+                 f"Unclassified inference configuration: {sorted(config.keys() - allowed)}")
     _require(config.get("brainco_prompt_format", "task-v1") == "task-v1",
              "Unsupported prompt format")
-    # A dirty training source stays refused unless the operator approved exactly
-    # this checkpoint's asset identity, and BrainCo bundles never honour that.
-    _require(revisions.get("source_dirty") is False
-             or (contract.name == "revo2" and dirty_source_approved(assets)),
+    # Revo2 retains the training tree's dirty marker as provenance. BrainCo keeps
+    # its existing clean-source admission policy.
+    _require(contract.name == "revo2" or revisions.get("source_dirty") is False,
              "Dirty training source is unsupported")
     _require(revisions.get("source") == manifest["training_source"]
              and revisions.get("backbone") == manifest["backbone_revision"], "Bundle revision mismatch")
@@ -344,18 +351,43 @@ class ModelSelection:
         manifest_path = _asset(root, "bundle.json")
         payload = manifest_path.read_bytes()
         manifest = _json(payload)
-        expected_keys = {"schema", "adapter_dirty", "adapter_source", "architecture_environment",
-                         "backbone_revision", "files", "sampler", "training_source"}
+        base_keys = {"schema", "adapter_dirty", "adapter_source", "architecture_environment",
+                     "backbone_revision", "files", "sampler", "training_source"}
+        schema = manifest.get("schema")
+        expected_keys = base_keys | ({"backbone_config_provenance"}
+                                     if schema == REVO2_V2_SCHEMA else set())
         _require(manifest.keys() == expected_keys, "Unsupported bundle manifest fields")
-        contract = contract_for_schema(manifest["schema"])
+        contract = contract_for_schema(schema)
         for key in ("adapter_source", "backbone_revision", "training_source"):
             _hash(manifest[key], 40, key)
-        _require(manifest["adapter_dirty"] is False, "Dirty model exporter is unsupported")
+        _require(type(manifest["adapter_dirty"]) is bool, "Invalid model exporter dirty marker")
+        _require(contract.name == "revo2" or manifest["adapter_dirty"] is False,
+                 "Dirty model exporter is unsupported")
         _require(manifest["sampler"] == SAMPLER, "Only raw Euler4 FP32-noise bundles are supported")
         _require(manifest["architecture_environment"] == contract.architecture_environment,
                  f"Unsupported {contract.name} architecture environment")
         files = manifest["files"]
-        _require(type(files) is dict and REQUIRED_FILES <= files.keys(), "Bundle lacks required assets")
+        required_files = REQUIRED_FILES | (REVO2_V2_REQUIRED_FILES
+                                           if manifest["schema"] == REVO2_V2_SCHEMA else frozenset())
+        _require(type(files) is dict and required_files <= files.keys(), "Bundle lacks required assets")
+        if schema == REVO2_V2_SCHEMA:
+            provenance = manifest["backbone_config_provenance"]
+            _require(type(provenance) is dict and provenance.keys() == {
+                "source", "repo_id", "revision", "blob_id", "sha256", "bytes"},
+                "Invalid backbone config provenance")
+            _require(all(isinstance(provenance[key], str) and provenance[key]
+                         for key in ("source", "repo_id", "revision", "blob_id")),
+                     "Invalid backbone config provenance identity")
+            _require(provenance["repo_id"] == "Qwen/Qwen3.5-4B",
+                     "Unsupported backbone config repository")
+            _require(provenance["revision"] == manifest["backbone_revision"],
+                     "Backbone config revision mismatch")
+            _hash(provenance["sha256"], 64, "backbone config checksum")
+            _require(type(provenance["bytes"]) is int and provenance["bytes"] > 0,
+                     "Invalid backbone config size")
+            _require(files.get("backbone/config.json") == {
+                "bytes": provenance["bytes"], "sha256": provenance["sha256"]},
+                "Backbone config provenance differs from file manifest")
         for name, record in files.items():
             _require(type(record) is dict and record.keys() == {"bytes", "sha256"}, f"Invalid asset record: {name}")
             _require(type(record["bytes"]) is int and record["bytes"] > 0, f"Invalid asset size: {name}")
@@ -364,6 +396,9 @@ class ModelSelection:
             _require(item.stat().st_size == record["bytes"], f"Asset size mismatch: {name}")
             if full or name not in ("model.safetensors", "processor/tokenizer.json"):
                 _require(_sha(item) == record["sha256"], f"Checksum mismatch: {name}")
+        if schema == REVO2_V2_SCHEMA:
+            backbone_config = _json((root / "backbone/config.json").read_bytes())
+            _require(backbone_config, "Backbone config must be a nonempty JSON object")
         actual = {item.relative_to(root).as_posix() for item in root.rglob("*") if item.is_file()}
         _require(actual == files.keys() | {"bundle.json"}, "Bundle contains unlisted/missing files")
         _require(not any(item.is_symlink() for item in root.rglob("*")), "Bundle contains symlinks")

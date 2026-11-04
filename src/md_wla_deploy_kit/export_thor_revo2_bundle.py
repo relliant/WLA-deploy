@@ -19,6 +19,7 @@ Example (paths are placeholders):
         --checkpoint /absolute/checkpoints/job76639/step-540 \
         --output /absolute/releases/md_wla-revo2-job76639-step540/bundle \
         --model-config /absolute/source/configs/model/qwen35_4b.yaml \
+        --backbone-config /absolute/qwen35/config.json \
         --adapter-source 37e70143f989ce8a9d46573df2226f935cdf43c0 \
         --allow-dirty-source 5b90d84f5f16f544aae870ded1367194246181f528c9cd87dc784b214869a0e9
 """
@@ -73,6 +74,8 @@ def main(argv=None):
     parser.add_argument('--checkpoint', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--model-config', type=Path, required=True)
+    parser.add_argument('--backbone-config', type=Path, required=True,
+                        help='matching complete HF config.json copied into the v2 bundle')
     parser.add_argument('--adapter-source', required=True,
                         help='full Git SHA of the exporter tree that runs this export')
     parser.add_argument('--adapter-dirty', action='store_true',
@@ -93,8 +96,15 @@ def main(argv=None):
     manifest = export_revo2_bundle(args.checkpoint, args.output,
                                    adapter_source=args.adapter_source,
                                    adapter_dirty=args.adapter_dirty,
-                                   model_config=args.model_config)
+                                   model_config=args.model_config,
+                                   backbone_config=args.backbone_config)
+    if manifest.get('schema') != 'g1.revo2.bundle.v2':
+        raise SystemExit('exporter did not produce g1.revo2.bundle.v2')
+    if 'backbone/config.json' not in manifest.get('files', {}):
+        raise SystemExit('v2 export did not include backbone/config.json')
     print(json.dumps({'output': str(args.output),
+                      'schema': manifest['schema'],
+                      'backbone_config': str(args.backbone_config),
                       'files': len(manifest['files']),
                       'total_bytes': sum(entry['bytes'] for entry in manifest['files'].values()),
                       'training_source': manifest['training_source'],

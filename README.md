@@ -26,18 +26,21 @@
 | G1 部署根 | `/home/unitree/lsy/md_wla_deploy` |
 | H100 / Thor / G1 SSH 别名 | `mondo-aliyun-h100` / `mondo-thor` / `mondo-g1-6514` |
 | Thor / G1 数据面 IPv4 | `192.168.123.222` / `192.168.123.164` |
-| 示例模型 release | `md_wla-revo2-job77636-step500` |
-| 共享 backbone | `releases/md_wla-revo2-job65887-step2200/backbone` |
+| 示例模型 release | `rv2-p42715-all-20e-16g-20261104-r2-standalone` |
 | 示例任务 | `Pick up the white block and place it on the blue plate.` |
 
 示例 release 对应 checkpoint：
-`/data/nas_ray/home/allen.he/md_wla_revo2_runs/wb83-public-20e-8g-7508-20261030-r2/checkpoints/step-500`。
-它已在 Thor 部署，并通过录制输入推理检查；这不代表实机任务验收。
+`/data/nas_ray/home/allen.he/md_wla_revo2_runs/rv2-p42715-all-20e-16g-20261104-r2/checkpoints/step-1392`。
+它已从原发布包迁移为独立 `g1.revo2.bundle.v2`，并通过完整文件校验；Thor 模型运行时与配套工具已升级。
+**尚未完成该独立包的真实模型加载、录制输入推理或实机任务验收**，不能将文件校验当作推理通过。
 **服务端 `--bundle` 与发送端 `MD_WLA_BUNDLE` 必须选择同一个 release。**
 
 ## 切换模型（工作站）
 
-新模型流程：H100 导出 → OSS 中转 → Thor 拉取校验 → 打印启动命令。
+新模型流程：H100 导出或缓存迁移为独立 v2 包 → OSS 中转 → Thor 拉取校验 → 打印启动命令。
+已有 v2 缓存直接复用；已有 v1 缓存自动复制迁移，不改写原包、不重新导出权重。
+`--backbone-config` 仅在新导出或 v1 迁移时需要，必须是 H100 上匹配训练 revision、带来源回执的配置路径；
+它只在生成包时使用，服务启动不再依赖这个外部路径。
 工具不启动、重启或停止模型进程，不配置 systemd。回执位于 Thor
 `experiments/relay-<stamp>/deployment.json`，包含 `service.start` / `service.stop`。
 
@@ -47,18 +50,19 @@
 cd '<工作站部署仓库>' &&
 python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
   --checkpoint '<H100上的checkpoint绝对路径>' \
+  --backbone-config '<H100上匹配训练revision的config.json绝对路径>' \
   --release-name '<release名称>' \
   --h100-host '<H100的SSH别名>' --thor-host '<Thor的SSH别名>' \
   --thor-root '<Thor部署根>'
 ```
 
-具体示例（step-500 已部署，使用 `--verify-only` 复核并打印启动命令）：
+具体示例（step-1392 独立包已部署，使用 `--verify-only` 复核并打印启动命令）：
 
 ```bash
 cd /home/sia_luo/Project/md_wla_brainco &&
 python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
-  --checkpoint /data/nas_ray/home/allen.he/md_wla_revo2_runs/wb83-public-20e-8g-7508-20261030-r2/checkpoints/step-500 \
-  --release-name md_wla-revo2-job77636-step500 \
+  --checkpoint /data/nas_ray/home/allen.he/md_wla_revo2_runs/rv2-p42715-all-20e-16g-20261104-r2/checkpoints/step-1392 \
+  --release-name rv2-p42715-all-20e-16g-20261104-r2-standalone \
   --h100-host mondo-aliyun-h100 --thor-host mondo-thor \
   --thor-root /home/nvidia/lsy/md_wla_depoly/g1_brainco --verify-only
 ```
@@ -72,14 +76,15 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | 只查看计划 | `--dry-run` |
 | 模型已部署 | `--verify-only`；同一 release 名始终对应同一模型 |
 | 已运行的模型做录制推理检查 | `--verify-only --smoke` |
-| release 缺失或损坏文件 | `--repair-release` |
-| 传输中断 | 原命令重跑，利用已有导出与传输进度 |
-| checkpoint 声明 dirty 训练源码 | 核对后按工具提示使用 `--allow-dirty-training-source <资产身份>` |
+| 新发布复用旧缓存 | `--cached-bundle <H100上的bundle绝对路径>`；v1 迁移还需 `--backbone-config`，已发布的旧包须使用新 release 名 |
+| release 缺失或损坏文件 | `--repair-release`，保持原发布身份；迁移发布可用 `--repair-source <H100上的实际v2上传源>` 指定修复源 |
+| 传输中断 | 保留原发布身份续跑；Thor release 已存在时使用 `--verify-only` 或 `--repair-release`，不覆盖已有发布 |
+| checkpoint 声明 dirty 训练源码 | 自动携带并记录来源身份，不因 dirty 标记阻断 |
 | 切回旧模型 | 停止当前发送器和模型进程，按旧 release 的启动命令重新启动 |
 
 完整参数、兼容许可及故障排查见 [模型投递说明](docs/model_relay_to_thor.md)。
 需要 `MD_WLA_ALLOW_*` 的模型应使用对应回执里的完整 `service.start`，不要复制其他模型的许可。
-本页 step-500 示例不需要这些许可。
+不要沿用旧 step-500 发布的许可或验收结论；以当前独立包的回执和实际验证结果为准。
 
 ## 快速开始
 
@@ -116,7 +121,11 @@ ip route get 192.168.123.164
 
 ### 1. Thor：启动模型服务
 
-在专用终端前台运行，日志直接可见。换模型先结束发送器，再停止旧模型进程；不要同时启动两份。
+在专用终端前台运行，日志直接可见。新 `g1.revo2.bundle.v2` release 自带
+`backbone/config.json`，启动时不使用外部 `--model-path`；该参数只用于显式启动 legacy v1。
+启动前必须配套安装支持 v2 的 `md_wla` wheel 和 tools；只同步脚本不足以升级运行时。
+launcher 使用 Python `-I` 启动 owner，不能靠 `PYTHONPATH` 指向另一个安装目录来替代正式安装。
+换模型先结束发送器，再停止旧模型进程；不要同时启动两份。
 模型服务使用 `127.0.0.1:18077`，已有进程占用端口或启动锁时会拒绝启动。
 现场已采用前台模型进程，不需要启用历史 `md_wla-thor.service`。
 
@@ -130,9 +139,8 @@ ip route get 192.168.123.164
 
 ```bash
 cd '<Thor部署根>' &&
-.venv-md_wla-thor/bin/python -B tools/launch_thor_model_service.py \
+.venv-md_wla-thor/bin/python -I -B tools/launch_thor_model_service.py \
   --root "$PWD" --bundle "$PWD/releases/<release名称>/bundle" \
-  --model-path '<Thor上的backbone绝对路径>' \
   --python "$PWD/.venv-md_wla-thor/bin/python"
 ```
 
@@ -140,9 +148,8 @@ cd '<Thor部署根>' &&
 
 ```bash
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco &&
-.venv-md_wla-thor/bin/python -B tools/launch_thor_model_service.py \
-  --root "$PWD" --bundle "$PWD/releases/md_wla-revo2-job77636-step500/bundle" \
-  --model-path "$PWD/releases/md_wla-revo2-job65887-step2200/backbone" \
+.venv-md_wla-thor/bin/python -I -B tools/launch_thor_model_service.py \
+  --root "$PWD" --bundle "$PWD/releases/rv2-p42715-all-20e-16g-20261104-r2-standalone/bundle" \
   --python "$PWD/.venv-md_wla-thor/bin/python"
 ```
 
@@ -158,7 +165,7 @@ cd /home/nvidia/lsy/md_wla_depoly/g1_brainco &&
 
 ```bash
 cd '<Thor部署根>' && mkdir -p experiments/operations &&
-.venv-md_wla-thor/bin/python -B tools/md_wla_thor_ops.py status \
+.venv-md_wla-thor/bin/python -I -B tools/md_wla_thor_ops.py status \
   --root "$PWD" --bundle "$PWD/releases/<release名称>/bundle" \
   --output "$PWD/experiments/operations"
 ```
@@ -167,8 +174,8 @@ cd '<Thor部署根>' && mkdir -p experiments/operations &&
 
 ```bash
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco && mkdir -p experiments/operations &&
-.venv-md_wla-thor/bin/python -B tools/md_wla_thor_ops.py status \
-  --root "$PWD" --bundle "$PWD/releases/md_wla-revo2-job77636-step500/bundle" \
+.venv-md_wla-thor/bin/python -I -B tools/md_wla_thor_ops.py status \
+  --root "$PWD" --bundle "$PWD/releases/rv2-p42715-all-20e-16g-20261104-r2-standalone/bundle" \
   --output "$PWD/experiments/operations"
 ```
 
@@ -181,7 +188,7 @@ cd /home/nvidia/lsy/md_wla_depoly/g1_brainco && mkdir -p experiments/operations 
 
 ```bash
 cd '<Thor部署根>' && mkdir -p experiments/operations &&
-.venv-md_wla-thor/bin/python -B tools/md_wla_thor_ops.py recorded-smoke \
+.venv-md_wla-thor/bin/python -I -B tools/md_wla_thor_ops.py recorded-smoke \
   --root "$PWD" --bundle "$PWD/releases/<release名称>/bundle" \
   --request "$PWD/assets/inputs/<录制输入文件>.json" --output "$PWD/experiments/operations"
 ```
@@ -190,14 +197,20 @@ cd '<Thor部署根>' && mkdir -p experiments/operations &&
 
 ```bash
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco && mkdir -p experiments/operations &&
-.venv-md_wla-thor/bin/python -B tools/md_wla_thor_ops.py recorded-smoke \
-  --root "$PWD" --bundle "$PWD/releases/md_wla-revo2-job77636-step500/bundle" \
+.venv-md_wla-thor/bin/python -I -B tools/md_wla_thor_ops.py recorded-smoke \
+  --root "$PWD" --bundle "$PWD/releases/rv2-p42715-all-20e-16g-20261104-r2-standalone/bundle" \
   --request "$PWD/assets/inputs/recorded-request.json" --output "$PWD/experiments/operations"
 ```
 
 通过后该服务实例的 `recorded_inference_checked=true`，不表示数值对齐或物理控制已经验收。
 
 ### 2. G1：手部健康检查与预检
+
+Thor 直接订阅 G1 常驻手部执行器的 `5561` 实测反馈，不启动第二份手部服务、不直接访问串口。
+命令租约过期后，执行器可处于 `stop/stopped`、`valid=false`，但仍持续发布真实位置和测量时间；
+这些命令状态不等于测量缺失。反馈中的 `session_id` 属于命令来源，不要求与 Thor 命令会话一致。
+此语义需要配套的 `md_wla` 运行时修复，单独同步 tools 不会更新安装包内的测量判断；
+测量缺失、过期或真实故障仍不能用命令目标或零值替代。
 
 先检查已运行的常驻手部执行器。以下命令只订阅反馈，不打开串口、不发送目标，也不启停服务。
 必须得到 `"healthy": true`；失败则先检查本节后的服务日志，不继续启动动作链路，不反复重启服务。
@@ -343,7 +356,7 @@ bash tools/md_wla_thor_live.sh '<任务指令>' 0 \
 
 ```bash
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco &&
-MD_WLA_BUNDLE=releases/md_wla-revo2-job77636-step500/bundle \
+MD_WLA_BUNDLE=releases/rv2-p42715-all-20e-16g-20261104-r2-standalone/bundle \
 bash tools/md_wla_thor_live.sh 'Pick up the white block and place it on the blue plate.' 0 \
   --thor-address 192.168.123.222 --robot-address 192.168.123.164 \
   --viewer
@@ -409,7 +422,7 @@ python3 -B tools/stop_native.py stop --binary "$PWD/assets/native-controller/g1_
 
 ```bash
 cd '<Thor部署根>' && mkdir -p experiments/operations &&
-.venv-md_wla-thor/bin/python -B tools/md_wla_thor_ops.py stop \
+.venv-md_wla-thor/bin/python -I -B tools/md_wla_thor_ops.py stop \
   --root "$PWD" --bundle "$PWD/releases/<release名称>/bundle" --output "$PWD/experiments/operations"
 ```
 
@@ -417,8 +430,8 @@ cd '<Thor部署根>' && mkdir -p experiments/operations &&
 
 ```bash
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco && mkdir -p experiments/operations &&
-.venv-md_wla-thor/bin/python -B tools/md_wla_thor_ops.py stop \
-  --root "$PWD" --bundle "$PWD/releases/md_wla-revo2-job77636-step500/bundle" --output "$PWD/experiments/operations"
+.venv-md_wla-thor/bin/python -I -B tools/md_wla_thor_ops.py stop \
+  --root "$PWD" --bundle "$PWD/releases/rv2-p42715-all-20e-16g-20261104-r2-standalone/bundle" --output "$PWD/experiments/operations"
 ```
 
 ### 可选：Thor 使用真实观测预热，不发动作
@@ -441,7 +454,7 @@ cd '<Thor部署根>' &&
 ```bash
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco &&
 .venv-md_wla-bridge/bin/python -B tools/run_entry.py md_wla_thor_start.py \
-  --bundle "$PWD/releases/md_wla-revo2-job77636-step500/bundle" \
+  --bundle "$PWD/releases/rv2-p42715-all-20e-16g-20261104-r2-standalone/bundle" \
   --instruction 'Pick up the white block and place it on the blue plate.' \
   --duration-s 8 --accept-host-observed-diagnostic \
   --thor-address 192.168.123.222 --robot-address 192.168.123.164
@@ -646,7 +659,7 @@ token 过期回退到默认站立参考，可能主动改变手臂姿态；这�
 ## 契约边界
 
 - 本仓库支持两个训练契约：BrainCo psi/sonic10（`brainco.g1.bundle.v1`）与 Revo2 native
-（`g1.revo2.bundle.v1`）。两者共享 canonical Action128/State64、50/30 步、4 帧历史与同两条机器人线路
+（独立包 `g1.revo2.bundle.v2`，兼容 legacy `g1.revo2.bundle.v1`；v2 不改变请求/响应 wire schema）。两者共享 canonical Action128/State64、50/30 步、4 帧历史与同两条机器人线路
 （身体 = SONIC `pose` token64；手 = `revo2.command.v3` 归一化六通道，200 ms 租约），差别在手部语义
 （关节弧度 + 标定矩阵 vs SDK 归一化 `[0,1]`）、归一化描述符、观测宽度（43 vs 41）与请求/响应 schema。
 选择由 bundle 清单决定，调用方不应假设某一契约。
