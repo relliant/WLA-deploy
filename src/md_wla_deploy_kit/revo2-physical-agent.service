@@ -1,39 +1,20 @@
 [Unit]
-Description=BrainCo Revo2 physical hand agent (dual-hand feedback on :5561)
-# The agent opens the two hand USB-serial adapters; make sure they are up first.
+Description=BrainCo Revo2 unified physical hand executor
 After=multi-user.target
 RequiresMountsFor=/home/unitree/lsy/md_wla_deploy
-# Restart policy belongs to [Unit]; systemd ignores these keys under [Service].
-StartLimitIntervalSec=300
-StartLimitBurst=5
 
 [Service]
 Type=simple
 User=unitree
 Group=unitree
 WorkingDirectory=/home/unitree/lsy/md_wla_deploy
-# The launcher owns the agent's stdin and compiles the agent argv, so the unit
-# only ever names this one file. It lives in the workspace tools/ copy that the
-# repository syncs, and it resolves the hand checkout, venv and run directory
-# inside the same workspace (runtime/hand/).
-# The launcher runs under the hand venv. In policy mode, pin the body run id so
-# the hand agent can start before the body controller and survive its restarts.
+# Same source-neutral entry as the user unit. Install/start only one manager.
+# Requires the unified runtime candidate, not just a tools-only synchronization.
+# The independently managed selector binds localhost:5560; no body dependency.
 ExecStart=/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python -I -B /home/unitree/lsy/md_wla_deploy/tools/revo2_physical_agent_launcher.py
-# WLA policy configuration: the Thor entry owns the hands instead. The controller
-# id must equal the Thor --hand-controller-id of the same run. Editing this line
-# requires `sudo systemctl daemon-reload` and ends the current hand session.
-#ExecStart=/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python -I -B /home/unitree/lsy/md_wla_deploy/tools/revo2_physical_agent_launcher.py --command-source policy --controller-id pico-revo2-policy-r1 --body-control-run-id 20261015000000000000000000000000 --thor-address 192.168.123.222
-
-# The launcher forwards SIGTERM to the agent by closing its stdin (the agent's
-# --owner-stdin owner channel), so the agent stops the hands cleanly.
-# KillMode=mixed: SIGTERM the main (launcher) process, then SIGKILL leftovers.
+# Launcher writes shutdown to its owner channel; never repeatedly reconnect USB.
 KillMode=mixed
 TimeoutStopSec=60
-
-# Fail-closed restart: only restart on a non-zero exit, never spin on a fatal
-# identity/hardware error (the agent exits non-zero for those, and backoff caps it).
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
+Restart=no
+UMask=0077
+# Start explicitly; no automatic boot enablement.

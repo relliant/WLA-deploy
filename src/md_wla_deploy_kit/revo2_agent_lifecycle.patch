@@ -1,0 +1,249 @@
+--- a/src/revo2_control/physical_hand_worker.py
++++ b/src/revo2_control/physical_hand_worker.py
+@@ -37,9 +37,9 @@
+ CONNECT_RETRY_SECONDS = 1.000
+ MEASUREMENT_ATTEMPTS = 3
+ MEASUREMENT_RETRY_SECONDS = 0.010
+-# Connect includes the vendor's 0.5 s open settle plus device-info and strict
+-# register-map selection. Keep it bounded without cutting off a valid handshake.
+-SDK_CONNECT_TIMEOUT_SECONDS = 8.000
++# Connection deadlines belong to the parent process. Cancelling a native SDK
++# read and then awaiting modbus_close can deadlock the vendor transport. The
++# parent retires this serial owner on expiry, before any replacement opens it.
+ SDK_MOVE_TIMEOUT_SECONDS = 0.150
+ SDK_READ_STATE_TIMEOUT_SECONDS = 0.150
+ SDK_STOP_TIMEOUT_SECONDS = 0.200
+@@ -712,13 +712,9 @@
+                 await asyncio.sleep(CONNECT_RETRY_SECONDS)
+         raise AssertionError("unreachable connect retry state")
+ 
+-    # The three retry attempts and their backoff share one aggregate budget.
+-    # A wedged first open therefore cannot consume three separate 3 s windows.
+-    hand = await _bounded_sdk_call(
+-        "connect",
+-        open_with_fast_retries(),
+-        SDK_CONNECT_TIMEOUT_SECONDS,
+-    )
++    # Keep the native handshake intact. Startup/reconnect are supervised by
++    # the parent's process watchdog, including a native call that never returns.
++    hand = await traced_call("connect", open_with_fast_retries())
+     try:
+         info = hand.info
+         if info is None:
+@@ -1456,6 +1452,10 @@
+     control_queue: Any,
+     result_queue: Any,
+ ) -> None:
++    result_queue.put(TransportStatus(
++        *_STARTUP, side=config.side, status_monotonic_ns=time.monotonic_ns(),
++        state="busy", operation="connect",
++    ))
+     try:
+         connected = await connect_verified_hand(config)
+     except BaseException as exc:
+@@ -1472,6 +1472,7 @@
+         return
+ 
+     core = HandWorkerCore(config, connected.hand, connected.identity)
++    result_queue.put(core.transport_status("busy", "startup_setup"))
+     deferred_move: MoveRequest | None = None
+     next_measurement_ns = 0
+     tactile_schedule = _tactile_schedule(config)
+@@ -1605,8 +1606,10 @@
+             attempt += 1
+             candidate: HandWorkerCore | None = None
+             try:
++                result_queue.put(core.transport_status("recovering", "connect", attempt=attempt))
+                 replacement = await connect_verified_hand(config)
+                 candidate = _continued_core(core, replacement)
++                result_queue.put(candidate.transport_status("recovering", "verify_feedback"))
+ 
+                 # A write may have reached the device even though its SDK
+                 # acknowledgement timed out.  Zero-speed all motors on the new
+--- a/src/revo2_control/sonic_physical_agent.py
++++ b/src/revo2_control/sonic_physical_agent.py
+@@ -879,6 +879,10 @@
+     def close(self) -> None: ...
+ 
+ 
++class OwnerShutdownRequested(Exception):
++    """The owning launcher explicitly requested orderly shutdown."""
++
++
+ class StdinOwnerChannel:
+     """Non-blocking lifetime lease tied to the launcher's SSH stdin pipe."""
+ 
+@@ -892,6 +896,7 @@
+         if self.fd < 0:
+             raise PhysicalAgentError("owner stdin file descriptor is invalid")
+         self.eof = False
++        self.pending = b""
+ 
+     def alive(self) -> bool:
+         if self.eof:
+@@ -915,6 +920,12 @@
+         if payload == b"":
+             self.eof = True
+             return False
++        self.pending += payload
++        while b"\n" in self.pending:
++            line, self.pending = self.pending.split(b"\n", 1)
++            if line == b"shutdown":
++                raise OwnerShutdownRequested()
++        self.pending = self.pending[-64:]
+         return True
+ 
+ 
+@@ -1123,6 +1134,7 @@
+         self.transport_state = {
+             side: "ready" for side in config.actuated_sides
+         }
++        self.transport_operation = {side: "connect" for side in config.actuated_sides}
+         self.transport_progress_ns = {
+             side: self.started_ns for side in config.actuated_sides
+         }
+@@ -1504,6 +1516,7 @@
+             self._abort("worker_transport_side_mismatch", now_ns)
+         if event.status_monotonic_ns > now_ns:
+             self._abort("worker_transport_timestamp_in_future", now_ns)
++        self.transport_operation[source_side] = event.operation
+         detail = event.operation
+         if event.detail:
+             detail += f":{event.detail}"
+@@ -1657,6 +1670,7 @@
+             # cancel or body disarm.
+             self.last_cancel_generation = self.state.cancel_generation
+         self.transport_state[side] = "recovering"
++        self.transport_operation[side] = "connect"
+         self.transport_progress_ns[side] = now_ns
+         self.recovery_epoch_ns[side] = now_ns
+         self.recovery_ready_pending[side] = True
+@@ -1751,6 +1765,12 @@
+                 "busy": WORKER_BUSY_NO_PROGRESS_TIMEOUT_NS,
+                 "recovering": WORKER_RECOVERING_NO_PROGRESS_TIMEOUT_NS,
+             }.get(state)
++            # A new serial handshake uses the same bounded READY allowance as
++            # startup. The ordinary 5 s recovery watchdog can kill modbus_open
++            # alone (measured 5.07 s), causing an endless replacement loop.
++            if (state in ("busy", "recovering")
++                    and self.transport_operation[side] in ("connect", "startup_setup")):
++                timeout_ns = self.config.ready_timeout_ms * 1_000_000
+             if timeout_ns is None:
+                 continue
+             progress_ns = self.transport_progress_ns[side]
+@@ -2119,6 +2139,8 @@
+                         self._disable_tactile("tactile_persistence_died")
+             try:
+                 owner_alive = self.owner_alive()
++            except OwnerShutdownRequested:
++                raise
+             except BaseException:
+                 owner_alive = True
+             if owner_alive is False:
+@@ -2171,10 +2193,16 @@
+                 if self._hands_startup_complete() and self.tactile_runtime_available:
+                     self._disable_tactile("tactile_persistence_ready_timeout")
+                 if not self._startup_complete():
+-                    self._abort("startup_ready_timeout", now)
++                    pending = ",".join(
++                        f"{side}:{self.transport_operation[side]}"
++                        for side in self.config.actuated_sides if not self.worker_ready[side]
++                    )
++                    self._abort(f"startup_ready_timeout:{pending or 'feedback'}", now)
+             self._emit_ready_if_complete()
+             self._dispatch_moves(now)
+             self._send_feedback_if_due(now)
++        except OwnerShutdownRequested:
++            raise
+         except PhysicalAgentFatal as exc:
+             if self.fatal_reason:
+                 raise
+@@ -2193,6 +2221,8 @@
+                 self.step()
+                 steps += 1
+                 self.sleep(self.config.loop_interval_ms / 1000.0)
++        except OwnerShutdownRequested:
++            reason = "owner_requested_shutdown"
+         except KeyboardInterrupt:
+             exit_code = 130
+             reason = "operator_interrupt"
+--- /dev/null
++++ b/tests/test_md_wla_lifecycle.py
+@@ -0,0 +1,77 @@
++"""Hardware-free regression for connection watchdogs and owner shutdown."""
++import asyncio
++import os
++import pytest
++from . import test_physical_hand_worker as worker_tests
++from . import test_sonic_physical_agent as parent_tests
++import revo2_control.hand as hand
++import revo2_control.physical_hand_worker as worker
++import revo2_control.sonic_physical_agent as parent
++
++
++def test_connect_does_not_cancel_native_handshake(monkeypatch):
++    h = worker_tests._ConnectFakeHand()
++    async def connect(cls, **kwargs):
++        await asyncio.sleep(0.025)
++        return h
++    # Old implementation used this timeout to cancel the native read before
++    # closing it; shrinking it makes the regression deterministic and fast.
++    monkeypatch.setattr(worker, 'SDK_CONNECT_TIMEOUT_SECONDS', 0.001, raising=False)
++    monkeypatch.setattr(hand.Revo2Hand, 'connect', classmethod(connect))
++    assert asyncio.run(worker.connect_verified_hand(worker_tests._config())).hand is h
++    assert h.close_calls == 0
++
++
++def test_connection_watchdog_does_not_kill_at_generic_recovery_deadline():
++    factory = parent_tests._WorkerFactory()
++    config = parent_tests._config(ready_timeout_ms=20000)
++    runtime, workers, _, _ = parent_tests._runtime(config=config, worker_factory=factory)
++    old = workers['left']
++    start = parent_tests.NOW + 1
++    old.result_queue.put(parent_tests._transport_status('left','recovering',start,operation='connect'))
++    runtime.step(start)
++    runtime.step(start+8_000_000_001)
++    assert runtime.workers['left'] is old
++    assert old.moves == []
++    runtime.step(start+20_000_000_001)
++    assert runtime.workers['left'] is not old
++    assert old.process.terminate_calls == 1
++
++
++def test_stuck_native_owner_is_not_reopened_before_confirmed_death():
++    factory = parent_tests._WorkerFactory()
++    config = parent_tests._config(ready_timeout_ms=20000)
++    runtime, workers, _, _ = parent_tests._runtime(config=config, worker_factory=factory)
++    class UsbWait(parent_tests._StubbornProcess):
++        def kill(self): self.kill_calls += 1
++    old = workers['left']
++    old.process = UsbWait()
++    start = parent_tests.NOW+1
++    old.result_queue.put(parent_tests._transport_status('left','recovering',start,operation='connect'))
++    runtime.step(start)
++    runtime.step(start+20_000_000_001)
++    assert factory.created == []
++    assert runtime.workers['left'] is old
++    assert old.process.kill_calls == 1
++
++
++def test_orderly_owner_shutdown_stops_children_without_fault():
++    r,w=os.pipe()
++    with os.fdopen(r,'rb',buffering=0) as stream:
++        channel=parent.StdinOwnerChannel(stream)
++        runtime, workers, sink, transport=parent_tests._runtime(owner=channel.alive)
++        os.write(w,b'shut'); assert channel.alive()
++        os.write(w,b'down\n'); os.close(w)
++        assert runtime.run(max_steps=1) == 0
++        assert runtime.closed and runtime.fatal_reason == ''
++        assert all(x.controls[-1].reason == 'owner_requested_shutdown' for x in workers.values())
++
++
++def test_unexpected_eof_stays_fatal():
++    r,w=os.pipe()
++    with os.fdopen(r,'rb',buffering=0) as stream:
++        channel=parent.StdinOwnerChannel(stream)
++        runtime, _, _, _=parent_tests._runtime(owner=channel.alive)
++        os.close(w)
++        assert runtime.run(max_steps=1) == 1
++        assert runtime.fatal_reason == 'launcher_owner_channel_lost'

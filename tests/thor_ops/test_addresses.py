@@ -71,15 +71,15 @@ def test_robot_body_controller_takes_the_thor_address_and_defaults_to_today():
         robot_start.native_argv(None, out, None, None, "thor.local")
 
 
-def test_hand_agent_follows_the_same_thor_address():
-    launcher = load("revo2_physical_agent_launcher")
-    assert launcher.policy_command_endpoint() == "tcp://192.168.103.188:5560"
-    assert launcher.policy_command_endpoint("10.42.0.2") == "tcp://10.42.0.2:5560"
-    argv = launcher.build_argv("policy", controller_id="cid", body_control_run_id="a" * 32,
-                              command_endpoint=launcher.policy_command_endpoint("10.42.0.2"))
-    assert argv[argv.index("--command-endpoint") + 1] == "tcp://10.42.0.2:5560"
+def test_source_relay_follows_thor_but_executor_stays_local():
+    launcher = load('revo2_physical_agent_launcher')
+    session = load('md_wla_robot_session')
+    argv = launcher.build_argv()
+    assert argv[argv.index('--command-endpoint') + 1] == 'tcp://127.0.0.1:5560'
+    source = session.hand_source_argv('10.42.0.2')
+    assert source[source.index('--input-endpoint') + 1] == 'tcp://10.42.0.2:5560'
     with pytest.raises(ValueError):
-        launcher.policy_command_endpoint("thor.local")
+        session.hand_source_argv('thor.local')
 
 
 def test_thor_reads_the_robot_at_the_configured_address():
@@ -110,6 +110,35 @@ def test_clock_probe_follows_the_same_path_as_the_data():
     for bad in ("10.42.0.2", "unitree@", "unitree@10.42.0.2 extra"):
         with pytest.raises(Exception):
             probe.ssh_command_robot(argparse.Namespace(robot=bad))
+
+
+@pytest.mark.parametrize('metadata', [None, {}, {'ego_view': None}, {'ego_view': 'bad'}])
+def test_camera_without_metadata_names_the_wire_instead_of_blames_clock(metadata):
+    thor_start = load('md_wla_thor_start')
+    raw = {'timestamps': {'ego_view': 1793676535.6}, 'images': {'ego_view': b'jpeg'}}
+    if metadata is not None:
+        raw['frame_metadata'] = metadata
+    with pytest.raises(thor_start.BridgeError, match='camera on tcp://10.42.0.2:5555.*frame_metadata'):
+        thor_start.camera_identity(raw, 'tcp://10.42.0.2:5555')
+
+
+@pytest.mark.parametrize('boot', [None, 'unknown', 'BE8DC550-55C3-4EC6-A96A-B10B36391E48'])
+def test_camera_identity_still_rejects_missing_or_noncanonical_boot(boot):
+    thor_start = load('md_wla_thor_start')
+    raw = {'frame_metadata': {'ego_view': {'host_boot_id': boot, 'stream_id': 'camera'}}}
+    with pytest.raises(thor_start.BridgeError, match='frame_metadata.ego_view.host_boot_id'):
+        thor_start.camera_identity(raw, 'tcp://10.42.0.2:5555')
+
+
+def test_camera_identity_preserves_real_source_and_requires_stream():
+    thor_start = load('md_wla_thor_start')
+    boot = 'be8dc550-55c3-4ec6-a96a-b10b36391e48'
+    raw = {'frame_metadata': {'ego_view': {'host_boot_id': boot, 'stream_id': 'camera'}}}
+    assert thor_start.camera_identity(raw, 'tcp://10.42.0.2:5555') == {
+        'robot_boot_id': boot, 'camera_stream_id': 'camera'}
+    del raw['frame_metadata']['ego_view']['stream_id']
+    with pytest.raises(thor_start.BridgeError, match='frame_metadata.ego_view.stream_id'):
+        thor_start.camera_identity(raw, 'tcp://10.42.0.2:5555')
 
 
 def test_the_entry_registers_and_resolves_its_address_flags(monkeypatch):

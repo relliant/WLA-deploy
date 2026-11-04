@@ -1,5 +1,15 @@
 # G1 正式部署存档
 
+> **2026-11-03 手部迁移边界：本目录不是统一手部执行器的新恢复包。**
+> 以下入口副本、源码 bundle 与恢复说明对应存档时的旧手部链路，
+> 不与当前仓库 `scripts/` 自动同步。旧 controller ID、来源模式和身体联锁仍可能存在。
+> 本次没有重写 bundle、恢复载荷或历史收据，也没有部署实机。
+> 当前统一执行器入口及离线候选生成方式见
+> [手部迁移说明](../../docs/md_wla_revo2_hand_control.md)。
+> 不能只把新 launcher 复制进此包：它会拒绝旧 runtime；必须配套生成并验证新的
+> runtime 恢复载荷、机器人/Thor 工具和两侧 `sonic_contract.py`，再发布新的恢复包。
+> 下文的“正式/当前”均指此存档版本，不表示统一手部改造已进入该载荷。
+
 本目录是工作站上的迁移存档，不是运行日志目录。启动操作见 [OPERATION.md](OPERATION.md)，
 控制语义与能力边界见 [控制器说明](../../docs/md_wla_native_v4_controller.md)。
 
@@ -24,7 +34,7 @@
 | `source/frozen-standing/` | 原 r17d 二进制、源码覆盖包、物理站立验收及冻结证据 |
 | `evidence/` | `native-v4/`（验收记录、构建回执、迭代史）与 `thor-status.json`（Thor 模型身份） |
 | `snapshots/` | 改造前的可回退快照；索引见 [SNAPSHOTS.md](SNAPSHOTS.md) |
-| `restore.py` | 结构检查 + 恢复到新目录；不比对摘要 |
+| `restore.py` | 旧载荷的只读历史检查入口；当前恢复会在任何写入前 fail closed |
 | `install-native-v4.sh` | 在机器人上安装新构建：校验 RUNPATH/库/build-info/引擎后原子替换，并保留可回滚备份 |
 
 **当前发布版本：`md_wla-g1-controller-native-v4`（release `native-v4`）**，
@@ -53,19 +63,69 @@
 
 ## 核对及恢复
 
-在工作站或目标机先做结构检查（不比对摘要）：
+`restore.py` 所引用的 hand bundle/runtime 是旧架构基线。当前入口在创建目录、解包、克隆或执行
+任何载荷前 fail closed；不得再用它恢复可运行目录。旧 bundle、runtime 压缩包、tools 回执与历史
+证据保留原字节，只用于重建基线和追溯，不能重新标记为统一执行器发布物。
+
+统一恢复包必须由 `src/md_wla_deploy_kit/unified_recovery.py` 构建并校验：它从旧 bundle 重建固定
+源码基线，再生成完整统一 runtime，配套当前 robot/Thor tools、两侧协议文件、明确选择的模型、
+控制器、site 与依赖来源。恢复后的源码必须位于 launcher 预期的
+`runtime/hand/revo2-sonic-integration`；只替换旧 venv 中一个 contract 文件会形成混合环境，禁止使用。
+
+构建到一个不存在的新目录；`--assets`、`--site` 和 `--robot-runtime` 都是操作者明确选择的
+本地输入，不能称为当前板端快照：
 
 ```bash
-python3 -B restore.py --destination /home/unitree/lsy/md_wla_deploy \
-  --site /path/to/target-site.json --check-engines
+python3 src/md_wla_deploy_kit/unified_recovery.py build \
+  --output /absolute/new/package-dir \
+  --assets /absolute/local/assets-dir \
+  --site /absolute/local/site.json \
+  --robot-runtime /absolute/local/robot-runtime.tar.gz
+python3 src/md_wla_deploy_kit/unified_recovery.py verify \
+  --package /absolute/new/package-dir
+python3 src/md_wla_deploy_kit/unified_recovery.py restore \
+  --package /absolute/new/package-dir \
+  --destination /absolute/new/root \
+  --camera-python /absolute/python3.8
 ```
 
-目标目录必须不存在。恢复会复制正式资产、克隆手部源码、从归档重建手部/相机 venv，
-修复解释器及脚本路径。它不安装或启动 systemd 服务，不运行身体控制器或手部代理。
-`--check-engines` 只加载/重建 TensorRT 缓存，不改 ONNX 或本存档。
+`build` 默认读取本目录冻结的 `components/revo2-source.bundle`，目标为 `aarch64` / `cpython-310`；
+需要覆盖时显式使用 `--baseline-bundle`、`--machine`、`--python-abi`。`restore` 可用
+`--expected-machine` / `--expected-abi` 加严平台检查，且 destination 必须不存在。成功标记分别是
+`UNIFIED_RECOVERY_BUILT`、`UNIFIED_RECOVERY_VERIFIED` 和恢复 JSON；拒绝统一打印
+`UNIFIED_RECOVERY_REFUSED`。
 
-要求目标匹配 **ARM64、Ubuntu 20.04 / JetPack 5 系列、CUDA 11.4、TensorRT 8.5.2.2** 及系统共享库。
-相机环境要求与归档一致的 CPython 3.8 补丁版本；手部使用包内 CPython 3.10.20。
+新工具验证 manifest、哈希、执行器版本、robot/Thor contract 一致性及目标平台/ABI。manifest 只能证明
+包内字节与清单一致，**不能证明来源真实性**；build、verify 和 restore 只应处理操作者已经通过可信本地
+渠道取得并核对的包，不能把校验成功当作接纳不受信输入的依据。使用前还必须在包外认证 package/manifest
+来源，并信任 build 时显式选择的本地输入。restore 为 ABI 检查与 venv provisioning 会执行包内
+`runtime/python3.10` 以及操作者提供的 camera Python；verify 通过不表示这些可执行文件可信。restore
+绝不调用手部 executor main、SDK 或设备入口；它也不安装或启动 systemd，
+不做设备测试。Thor contract 只是带哈希的交付物，verify/restore 明确报告
+`thor_environment=pending-environment-installation`；外部 Python、模型和 viewer 环境不在包内，不能宣称
+已经恢复出完整 Thor 运行环境。ARM 目标上的实际 restore 尚未执行；当前结构恢复结论只来自合成离线测试。
+
+2026-11-04 的首个工作站候选 `deploy/recovery/revo2-unified-20261104/` 已被后续验证修复取代；
+该目录为保留的 **v1 历史产物，不得恢复或发布**。它约 570 MB，manifest 记录 605 个文件。
+v1 的 `manifest.json` SHA-256 为
+`c8136d44e06f41ccff7244aaf8a174291c8fde817f51958536b0d490ee958e32`；仅用于辨认并拒绝该旧产物。
+
+验证修复后的当前离线候选为 `deploy/recovery/revo2-unified-20261104-v2/`（约 570 MB，manifest
+记录 605 个文件）。该 payload **不是独立自包含的恢复归档**：`unified_recovery.py` 不在包内，必须使用
+当前仓库的 `src/md_wla_deploy_kit/unified_recovery.py` 对 v2 payload 执行 verify/restore；不能把 payload
+单独复制后视为带恢复工具的发布物。其 `manifest.json` SHA-256 为
+`db60ac969fa7c3595254737a1d251d336191ebd3632b04dcf2bacaa29c083687`，配套协议 SHA-256 为
+`48ba1d1f5a3389964689616e5e0e608fd45ccd8dfbe2af2c46904ed2d421c83d`。离线 `verify` 通过，当前
+robot/Thor `build_sources()` 均为 `MATCH`。`tests/deploy_kit/` 结果为 187 passed、1 skipped，覆盖
+合成成功恢复、合法 camera 外部解释器链接、staging 到最终路径重定位、晚发现悬空链接的清理/拒绝，
+以及 ABI/平台/既有目标/篡改/来源检查。ABI 探测会创建临时 staging 并在失败时清理；保证的是失败时
+不发布最终 destination，不能表述为完全没有临时写入。
+构建时明确选择了本存档的 `assets/`、
+`deploy/site.json` 与 `components/robot-runtime.tar.gz`；这些是本地归档输入，不是经认证的当前板端状态。
+该结果未在 ARM 目标真实恢复，未安装、未启动、未连接硬件或网络、未做服务或物理验收；Thor 环境仍待安装。
+
+目标仍须匹配 **ARM64、Ubuntu 20.04 / JetPack 5 系列、CUDA 11.4、TensorRT 8.5.2.2** 及系统共享库。
+相机环境要求与归档一致的 CPython 3.8 补丁版本；手部依赖环境使用包内 CPython 3.10.20。
 不把 venv 或 TRT 文件视作跨系统/跨架构通用资产。
 
 恢复后相机可在独立终端手动启动（将序列号换为目标 `deploy/site.json` 的值）：

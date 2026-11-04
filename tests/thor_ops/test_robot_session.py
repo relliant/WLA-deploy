@@ -95,8 +95,8 @@ def test_an_active_systemd_unit_keeps_the_single_owner_rule(monkeypatch):
     monkeypatch.setattr(session, "unit_is_active", lambda *a, **k: True)
     with pytest.raises(ValueError, match="one owner at a time"):
         session.check_session_preconditions(hand_mode="agent", expect_controller=True)
-    # Hands stay external in none mode: the unit is then not our business.
-    session.check_session_preconditions(hand_mode="none", expect_controller=True)
+    # Body-only mode needs neither a hand interpreter nor a unit.
+    session.check_session_preconditions(hand_mode='disabled', expect_controller=True)
 
 
 def test_unit_is_active_reads_systemd_status_only(monkeypatch):
@@ -132,16 +132,14 @@ def test_user_service_also_prevents_a_second_serial_owner(system_unavailable):
                      ('systemctl', '--user', 'is-active', session.HAND_UNIT)]
 
 
-def test_agent_argv_pins_run_id_and_address():
-    argv = session.hand_agent_argv("cid", "a" * 32, "192.168.123.222")
-    assert argv[:2] == [str(session.HAND_PYTHON), "-I"]
-    assert "--command-source" in argv and argv[argv.index("--command-source") + 1] == "policy"
-    assert argv[argv.index("--body-control-run-id") + 1] == "a" * 32
-    assert argv[argv.index("--thor-address") + 1] == "192.168.123.222"
+def test_agent_argv_is_neutral_and_source_address_belongs_to_relay():
+    argv = session.hand_agent_argv()
+    assert argv == [str(session.HAND_PYTHON), '-I', '-B', str(session.HAND_LAUNCHER)]
+    source = session.hand_source_argv('192.168.123.222')
+    assert source[source.index('--source') + 1] == 'policy'
+    assert source[source.index('--input-endpoint') + 1] == 'tcp://192.168.123.222:5560'
     with pytest.raises(ValueError):
-        session.hand_agent_argv("", "a" * 32, "192.168.123.222")
-    with pytest.raises(ValueError):
-        session.hand_agent_argv("cid", "a" * 32, "thor.local")
+        session.hand_source_argv('thor.local')
 
 
 def test_frames_probe_runs_under_the_hand_venv_and_parses_json(monkeypatch, tmp_path):
@@ -224,6 +222,45 @@ class FakeAgent:
         return "stopped_by_sigterm"
 
 
+def test_group_check_includes_usb_wait_and_ignores_zombies_and_other_sessions(tmp_path):
+    agent = session.HandAgent([], tmp_path / 'unused.log')
+    agent.process = types.SimpleNamespace(pid=123)
+    for pid, state, group, sid in ((124, 'Z', 123, 123), (125, 'S', 123, 999)):
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / 'stat').write_text(f'{pid} (worker name) {state} 1 {group} {sid} 0')
+    assert not agent._group_running(tmp_path)
+    (tmp_path / '126').mkdir()
+    (tmp_path / '126' / 'stat').write_text('126 (usb worker) D 1 123 123 0')
+    assert agent._group_running(tmp_path)
+
+
+@pytest.mark.skipif(not hasattr(os, 'fork'), reason='requires Linux process groups')
+def test_exited_launcher_does_not_leave_its_serial_worker(tmp_path):
+    marker = tmp_path / 'child.pid'
+    program = '''
+import os, time, signal
+pid = os.fork()
+if pid == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    while True: time.sleep(1)
+else:
+    with open(%r, 'w') as f: f.write(str(pid))
+    os._exit(0)
+''' % str(marker)
+    agent = session.HandAgent([sys.executable, '-c', program], tmp_path / 'log').start()
+    try:
+        agent.process.wait(timeout=5)
+        assert agent._group_running()
+        assert agent.stop(timeout_s=0) == 'killed_after_timeout'
+        assert not agent._group_running()
+    finally:
+        try:
+            os.killpg(agent.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        agent._close()
+
+
 def test_startup_retries_only_the_observed_register_timeout(monkeypatch, tmp_path):
     created = []
     def factory(argv, path):
@@ -300,6 +337,103 @@ def test_hooks_stop_the_agent_when_it_never_becomes_ready(monkeypatch, tmp_path)
     assert created[0].stopped == 3.0
 
 
+def test_reuse_hooks_probe_executor_and_own_only_source_relay(monkeypatch, tmp_path):
+    created = []
+
+    def factory(argv, log_path):
+        agent = FakeAgent(list(argv), log_path)
+        created.append(agent)
+        return agent
+
+    monkeypatch.setattr(session, 'HandAgent', factory)
+    monkeypatch.setattr(session, 'hand_service_health', lambda timeout: (True, 'fresh feedback'))
+    hooks = session.SourceSessionHooks(
+        argv=['executor'], source_argv=['source'], reuse=True,
+        ready_timeout_s=2.0, stop_timeout_s=3.0)
+    report = {}
+    hooks.before_controller(report, tmp_path)
+
+    assert [agent.argv for agent in created] == [['source']]
+    assert hooks.agent is None
+    assert report['hand_agent_started'] is False
+    assert report['hand_agent_reused'] is True
+    assert report['serial_ports_opened'] is False
+    assert report['hand_service_healthy'] is True
+    assert report['hand_source_started'] is True
+
+    hooks.after_controller(report, tmp_path)
+    assert created[0].stopped == 3.0
+    assert report['hand_source_stop'] == 'stopped_by_sigterm'
+    assert 'hand_agent_stop' not in report
+
+
+def test_reuse_health_failure_starts_no_relay_or_executor(monkeypatch, tmp_path):
+    created = []
+    monkeypatch.setattr(session, 'HandAgent', lambda *args: created.append(args))
+    monkeypatch.setattr(session, 'hand_service_health',
+                        lambda timeout: (False, 'feedback is stale'))
+    hooks = session.SourceSessionHooks(
+        argv=['executor'], source_argv=['source'], reuse=True,
+        ready_timeout_s=2.0, stop_timeout_s=3.0)
+    report = {}
+
+    with pytest.raises(ValueError, match='not healthy'):
+        hooks.before_controller(report, tmp_path)
+    assert created == []
+    assert hooks.source is None and hooks.agent is None
+    assert report['hand_service_healthy'] is False
+    assert 'hand_source_started' not in report
+
+
+def test_health_failure_cleans_up_a_temporary_executor(monkeypatch, tmp_path):
+    created = []
+
+    def factory(argv, log_path):
+        agent = FakeAgent(list(argv), log_path)
+        created.append(agent)
+        return agent
+
+    monkeypatch.setattr(session, 'HandAgent', factory)
+    monkeypatch.setattr(session, 'hand_service_health', lambda timeout: (False, 'stale'))
+    hooks = session.SourceSessionHooks(
+        argv=['executor'], source_argv=['source'], reuse=False,
+        ready_timeout_s=2.0, stop_timeout_s=5.0)
+    report = {}
+
+    with pytest.raises(ValueError, match='not healthy'):
+        hooks.before_controller(report, tmp_path)
+    assert len(created) == 1 and created[0].argv == ['executor']
+    assert created[0].stopped == 5.0
+    assert report['hand_agent_stop'] == 'stopped_by_sigterm'
+    assert report['hand_agent_returncode'] == 0
+    assert hooks.source is None
+
+
+def test_relay_readiness_failure_is_cleaned_without_stopping_reused_executor(monkeypatch, tmp_path):
+    created = []
+
+    def factory(argv, log_path):
+        agent = FakeAgent(list(argv), log_path)
+        agent.ready = False
+        created.append(agent)
+        return agent
+
+    monkeypatch.setattr(session, 'HandAgent', factory)
+    monkeypatch.setattr(session, 'hand_service_health', lambda timeout: (True, 'healthy'))
+    hooks = session.SourceSessionHooks(
+        argv=['executor'], source_argv=['source'], reuse=True,
+        ready_timeout_s=2.0, stop_timeout_s=4.0)
+    report = {}
+
+    with pytest.raises(ValueError, match='source relay not ready'):
+        hooks.before_controller(report, tmp_path)
+    assert len(created) == 1 and created[0].argv == ['source']
+    assert created[0].stopped == 4.0
+    assert hooks.source is None and hooks.agent is None
+    assert report['hand_source_stop'] == 'stopped_by_sigterm'
+    assert 'hand_agent_stop' not in report
+
+
 def test_forwarded_argv_only_names_the_controller_entry_flags():
     args = types.SimpleNamespace(body_control_run_id="a" * 32, thor_address="192.168.123.222",
                                  initial_observation_wait_s=0, session=None)
@@ -323,7 +457,10 @@ def test_dry_run_prints_both_argv_sets_and_starts_nothing(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert code == 0
     assert "camera check: ok" in out
-    assert "would start hand agent:" in out and "--body-control-run-id " + "a" * 32 in out
+    assert 'would reuse and probe persistent unified hand service' in out
+    assert 'would start hand source:' in out
+    assert '--input-endpoint tcp://192.168.123.222:5560' in out
+    assert '--body-control-run-id ' + 'a' * 32 in out
     assert "would run controller entry:" in out
     assert len(started) == 1 and started[0][0] == 'controller'
     assert '--dry-run' in started[0][1]
@@ -367,13 +504,14 @@ def test_session_passes_hooks_to_the_controller_entry(monkeypatch):
     code = session.main(["--permit-controller-start", "--body-control-run-id", "a" * 32,
                          "--hand-mode", "none"])
     assert code == 0
-    assert isinstance(seen["hooks"] if seen["hooks"] is None else seen["hooks"], object)
-    assert seen["hooks"] is None            # none mode leaves the hands external
+    assert isinstance(seen["hooks"], session.SourceSessionHooks)
+    assert seen["hooks"].reuse is True       # none is the deprecated reuse alias
     assert "--permit-controller-start" in seen["argv"]
 
     code = session.main(["--permit-controller-start", "--body-control-run-id", "a" * 32])
     assert code == 0
-    assert isinstance(seen["hooks"], session.SessionHooks)
+    assert isinstance(seen["hooks"], session.SourceSessionHooks)
+    assert seen["hooks"].reuse is True
 
 
 def test_session_starts_without_the_permit_flag_and_still_forwards_it(monkeypatch):

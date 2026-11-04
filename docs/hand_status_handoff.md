@@ -1,5 +1,13 @@
 # G1 双手状态与服务使用说明
 
+> **历史协议交接，非当前操作手册。** 本文保留 2026-10/早期 11 月的 USB 身份、旧 systemd、
+> `controller_id`、`--command-source`、body run-id/heartbeat 与 arm/hold 原文用于追溯。
+> 当前操作见 [Revo2 手部命令链](md_wla_revo2_hand_control.md) 和
+> [README 快速开始](../README.md#快速开始)：physical executor 固定
+> `tcp://127.0.0.1:5560`，独立 `md_wla_hand_source.py` 每次只选 policy（Thor:5560）或 glove（AGX），
+> session 默认 reuse 并以新 feedback capabilities + 新鲜测量做 health；显式 hand permit 后新行单发，
+> 无 arm/body interlock，200 ms 超时 cancel + SDK stop。切源不关闭 USB。本文以下命令不得直接复用。
+
 > **说明（2026-10-14）：** 本文引用的 `experiments/…` 证据快照已随本地工作区的一次性目录一并删除，相关链接已改为纯文本路径。需要复核时按正文记录的身份重新取得，不要把它们当作仍然存在的文件。
 
 ## 已确认的状态

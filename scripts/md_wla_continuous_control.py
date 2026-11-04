@@ -25,10 +25,6 @@ from md_wla_revo2_live import Revo2HandCommandSender
 from md_wla_stream_runtime import InferencePump, ShadowSource, history_not_ready_types
 from md_wla_viewer_telemetry import body_target_fields, canonical_body_row
 
-# Auto-start retries arm/enable on this cadence instead of every control tick
-# (the loop runs at ~2 ms). Long enough to stay readable, short enough that a
-# token gap that just closed is picked up almost immediately.
-AUTO_HAND_RETRY_NS = 200_000_000
 # Protocol-v4 body payload: a fixed 1280-byte JSON header holds the lease
 # metadata, so the token always starts at the same offset behind the topic.
 VIEWER_PACKET_TOPIC = b'wla_pose'
@@ -38,6 +34,7 @@ VIEWER_TOKEN_OFFSET = len(VIEWER_PACKET_TOPIC) + VIEWER_HEADER_BYTES
 
 
 def hand_body_ready(source, now):
+    """Compatibility BODY-readiness diagnostic; not a hand authorization gate."""
     status = getattr(source.sensors, 'body_status', None)
     if not status:
         return False
@@ -256,8 +253,8 @@ def viewer_counters(pump, sink, hands):
 def publish_viewer_sample(viewer, source, hands, row, now, counters=None, *, pump=None):
     """Push one coherent sample into the read-only store.
 
-    Never raises: a viewer problem must not disturb token publication or the
-    hand interlock. Values that are absent stay absent rather than becoming zero.
+    Never raises: a viewer problem must not disturb body or hand publication.
+    Values that are absent stay absent rather than becoming zero.
     """
     if viewer is None:
         return
@@ -371,9 +368,6 @@ def run(args, *, selection, refresh_clock):
     next_viewer_ns = 0
     latest_viewer_row = None
     last_health = 0
-    next_auto_hand_ns = 0
-    auto_hand_waiting = False
-    auto_hand_block = None
     boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
     clock = None
     site_path, binding_path = args.site, args.observation_binding
@@ -429,7 +423,6 @@ def run(args, *, selection, refresh_clock):
         sink = ZmqBodySink(args.body_bind, permit_actuation=True)
         if args.permit_hand_actuation:
             hands = Revo2HandCommandSender(args.hand_command_endpoint,
-                                           controller_id=args.hand_controller_id,
                                            session_id=session, permit_actuation=True,
                                            permit_measured_hold=getattr(
                                                args, 'enable_at_measured_hold', False)).start()
@@ -447,11 +440,10 @@ def run(args, *, selection, refresh_clock):
             command = console.poll()
             if command == 'stop':
                 report['explicit_stop'] = True
-                # This wire has no stop field: a "stop packet" would be decoded
-                # as an ordinary motion token. Publication stops here; the robot
-                # keeps standing until the operator presses o/O on the robot
-                # terminal or uses the hardware e-stop.
-                print('Thor STOP: publication stops here; it does NOT stop the robot.', flush=True)
+                if hands is not None and hands.is_alive():
+                    hands.request_mode('stop')
+                # The body wire has no stop field; hand stop above is independent.
+                print('Thor STOP: body publication stops; an explicit hand stop was sent.', flush=True)
                 pump.stop('explicit_operator_stop')
                 break
             if command == 'done':
@@ -522,98 +514,16 @@ def run(args, *, selection, refresh_clock):
                 report['stream_announced'] = True
                 print('BODY_STREAM_PUBLISHING ' + sink.endpoint, flush=True)
             if hands:
-                body_ready = hand_body_ready(source, now)
-                paused = pause_hands.update(source, hands, now, command)
-                if row is not None:
-                    # The row keeps its own validity; the sender stops renewing it
-                    # after ROW_TARGET_VALID_NS and holds the last target instead.
-                    hands.offer_row(row)
-                pause_hands.resume(hands, body_ready, now)
-                if not body_ready:
-                    # The body heartbeat is the hand interlock. Without it the
-                    # agent refuses arm, so nothing is renewed and its own 200 ms
-                    # lease disarms. No target is invented here.
-                    pass
-                else:
-                    if getattr(args, 'enable_at_measured_hold', False):
-                        # Keep this fresh continuously. Gating it on "no row has
-                        # ever arrived" meant a session that once had a plan could
-                        # never enable from measured positions afterwards.
-                        measured = measured_hand_targets(source)
-                        if measured is not None:
-                            hands.set_measured_hold_target(measured)
-                    hands.tick()
+                # Hand permission is explicit at sender construction. Body status,
+                # pause telemetry and agent accepted_mode remain diagnostics only.
                 if command == 'disarm':
                     revoke_hands(hands)
                 elif command in ('arm', 'enable', 'hold'):
-                    if paused and command == 'enable':
-                        print('hand enable refused: robot is paused; [ resumes.', flush=True)
-                    elif body_ready:
-                        accepted, detail = request_hand_mode(hands, source, command)
-                        print('hand ' + command + ': ' + detail, flush=True)
-                    else:
-                        print('hand request refused: the body heartbeat is not enabled.', flush=True)
-                elif (command is None and getattr(args, 'auto_hand_sequence', False)
-                      and not body_ready and now >= next_auto_hand_ns):
-                    # Auto-start waits on the body heartbeat. Say it once: a
-                    # silent skip looked identical to a broken hand path.
-                    status = getattr(source.sensors, 'body_status', None)
-                    state = status[0].get('state') if status else None
-                    reason = 'no body_status yet' if not status else 'state=' + str(state)
-                    next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
-                    if auto_hand_block != reason:
-                        auto_hand_block = reason
-                        print('hand auto: waiting for body heartbeat enabled (' + reason
-                              + '); hands stay disarmed', flush=True)
-                elif (command is None and body_ready
-                      and not paused
-                      and not pause_hands.auto_enable_blocked
-                      and getattr(args, 'auto_hand_sequence', False)
-                      and now >= next_auto_hand_ns):
-                    # Same two-step interlock the body-control console used, now
-                    # driven by the agent's own acknowledged mode. There is no
-                    # local-mode gate on the arm step: this process' mode is
-                    # optimistic and can run ahead of the agent, because a 200 ms
-                    # command-lease expiry disarms the agent without telling us.
-                    # Gating arm on the local mode therefore deadlocked the
-                    # sequence (mode='enable' with reported='disarm' matched
-                    # neither branch, so the hands stayed down for the rest of
-                    # the run); the arm is re-sent on the retry cadence instead.
-                    reported, fault = hand_agent_reported(source)
-                    if fault:
-                        next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
-                        if auto_hand_block != ('fault', fault):
-                            auto_hand_block = ('fault', fault)
-                            print('hand auto: agent reports fault ' + repr(fault)
-                                  + '; hands stay disarmed', flush=True)
-                    if not fault:
-                        if reported == 'disarm':
-                            hands.request_mode('arm')
-                            next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
-                            print('hand arm: automatic (agent accepted_mode=disarm)', flush=True)
-                        elif hands.mode == 'arm' and reported == 'arm':
-                            # An enable needs a live target. request_mode raises when
-                            # there is none, which used to abort the transmitter
-                            # during an ordinary token gap, so check first and let
-                            # the next tick retry instead.
-                            if hands.can_enable(now):
-                                hands.request_mode('enable')
-                                next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
-                                auto_hand_waiting = False
-                                print('hand enable: automatic (agent accepted_mode=arm, '
-                                      'target_source=' + str(hands.target_source) + ')',
-                                      flush=True)
-                            else:
-                                # Enable needs a live target. Before the operator
-                                # presses [ there is no plan row at all, so say so
-                                # once instead of going quiet after the arm line.
-                                if not auto_hand_waiting:
-                                    auto_hand_waiting = True
-                                    print('hand enable: waiting for a current plan row '
-                                          '(press [ on the robot terminal); retrying '
-                                          'every ' + str(AUTO_HAND_RETRY_NS // 1_000_000)
-                                          + ' ms', flush=True)
-                                next_auto_hand_ns = now + AUTO_HAND_RETRY_NS
+                    accepted, detail = request_hand_mode(hands, source, command)
+                    print('hand ' + command + ': ' + detail, flush=True)
+                elif row is not None:
+                    hands.offer_row(row)
+                hands.tick()
             if pump.future is None:
                 try:
                     prepare = source.frozen_prepare(now)
@@ -670,7 +580,8 @@ def run(args, *, selection, refresh_clock):
                 action()
             except Exception as error:
                 report.setdefault('cleanup_errors', []).append(str(error))
-        cleanup(lambda: revoke_hands(hands))
+        if hands is not None and hands.is_alive():
+            cleanup(lambda: hands.request_mode('stop'))
         if pump:
             cleanup(lambda: pump.stop('normal_end' if report['publisher_completed'] else 'publisher_unavailable'))
             report.update(timing=pump.timing(), plan_coverage=pump.coverage(),

@@ -83,8 +83,14 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 
 ## 快速开始
 
-顺序：模型服务就绪 → G1 预检与前台会话 → `]` 站立 → Thor 发送 → `[` 交权。
+顺序：模型服务就绪 → G1 手部健康检查与预检 → 前台会话 → `]` 站稳 → 确认双手可安全动作 → Thor 发送 → `[` 身体交权。
 模型服务本身不发送机器人动作；发送器命令会建立动作发布链路。
+**发送脚本默认同时许可身体和手部动作。新鲜模型目标到达后，手部可能在按 `[` 之前动作；
+`]` / `[` 不是手部动作开关，`p` 也不暂停手部。启动发送器前必须确认双手及周围环境安全。**
+
+现场已安装并通过健康检查的是系统级 `revo2-physical-agent.service`；日常复用，不启动用户级第二份服务。
+本页命令以配套统一 runtime 和 tools 为前提；仓库修改不等于板端已同步，升级后应核对部署回执与代码身份，
+不能把本地文档更新当作板端功能或动作验收。
 
 动作前核对两端数据面地址、网卡和路由，管理 SSH 可达不等于控制网络可用。
 现场网络状态以接口与路由检查结果为准。
@@ -191,9 +197,26 @@ cd /home/nvidia/lsy/md_wla_depoly/g1_brainco && mkdir -p experiments/operations 
 
 通过后该服务实例的 `recorded_inference_checked=true`，不表示数值对齐或物理控制已经验收。
 
-### 2. G1：预检
+### 2. G1：手部健康检查与预检
+
+先检查已运行的常驻手部执行器。以下命令只订阅反馈，不打开串口、不发送目标，也不启停服务。
+必须得到 `"healthy": true`；失败则先检查本节后的服务日志，不继续启动动作链路，不反复重启服务。
 
 通用模板：
+
+```bash
+cd '<G1部署根>' &&
+runtime/hand/venv/bin/python -I -B tools/md_wla_hand_health.py --timeout-s 30
+```
+
+具体示例：
+
+```bash
+cd /home/unitree/lsy/md_wla_deploy &&
+runtime/hand/venv/bin/python -I -B tools/md_wla_hand_health.py --timeout-s 30
+```
+
+然后检查相机与控制器参数。通用模板：
 
 ```bash
 cd '<G1部署根>' &&
@@ -209,8 +232,9 @@ python3 -B tools/md_wla_robot_session.py --enable-hands \
   --thor-address 192.168.123.222 --dry-run
 ```
 
-预检读取相机流，并验证手部代理与控制器的启动参数，不启动控制器或手部代理。
-出现 `Verified dry-run argv:` 表示 native 参数校验通过。
+`--dry-run` 读取相机帧及身份信息、打印拟用的手部复用/选源命令，并验证 native 控制器参数；
+不启动控制器、手部执行器或 policy source，也不打开串口。它**不会验证常驻手部反馈健康**，
+不能代替前面的健康检查。出现 `Verified dry-run argv:` 只表示 native 参数校验通过。
 
 ### 2.1 G1：启动前台会话
 
@@ -220,58 +244,87 @@ python3 -B tools/md_wla_robot_session.py --enable-hands \
 
 ```bash
 cd '<G1部署根>' &&
-python3 -B tools/md_wla_robot_session.py --enable-hands --thor-address '<Thor数据面IPv4>'
-```
-
-具体示例：
-
-```bash
-cd /home/unitree/lsy/md_wla_deploy &&
-python3 -B tools/md_wla_robot_session.py --enable-hands --thor-address 192.168.123.222
-```
-
-入口先检查相机帧，再启动并等待手部代理 ready，最后进入身体控制器。
-**按 `]` 才开始进入默认站姿；按键前的等待不是站立保持。** 确认站稳后启动下一步发送器。
-会话退出时清理自己的控制器与手部子进程，不是后台常驻服务。
-
-### 2.2 G1：复用常驻手部代理
-
-反复退出、重启身体控制器时，可以让手部代理持续运行，避免每次重新打开双手串口。
-用户级服务模板是 `src/md_wla_deploy_kit/revo2-physical-agent.user.service`，安装为
-`~/.config/systemd/user/revo2-physical-agent.service`；部署根、Thor 地址、controller id 和
-固定 body run id 必须与会话一致。当前 G1 已安装该模板，系统级同名服务保持停用。
-只运行其中一个代理；`serial-keeper` 仅占用串口，不能代替代理，也不能同时启动。
-首次切换前先结束原来的 `--hand-mode agent` 会话，等其手部子进程退出，才能启动常驻服务。
-
-常驻方式启动命令（替代 2.1；已有服务时 `start` 不会重启它）。通用模板：
-
-```bash
-systemctl --user start revo2-physical-agent.service &&
-cd '<G1部署根>' &&
-python3 -B tools/md_wla_robot_session.py --enable-hands --hand-mode none \
+python3 -B tools/md_wla_robot_session.py --enable-hands --hand-mode reuse \
   --thor-address '<Thor数据面IPv4>'
 ```
 
 具体示例：
 
 ```bash
-systemctl --user start revo2-physical-agent.service &&
 cd /home/unitree/lsy/md_wla_deploy &&
-python3 -B tools/md_wla_robot_session.py --enable-hands --hand-mode none \
+python3 -B tools/md_wla_robot_session.py --enable-hands --hand-mode reuse \
   --thor-address 192.168.123.222
 ```
 
-`--hand-mode none` 只是不管理手部进程，仍可通过 `--enable-hands` 使用外部代理。
-该模式不等待代理 ready；首次启动后需在 `journalctl --user -u revo2-physical-agent.service`
-确认本次启动出现 `revo2.physical_agent_ready.v3` 且无后续故障，再启动 Thor 发送器。
-退出身体控制器后代理继续发布反馈，身体心跳中断则解除手部使能；恢复后仍须经过
-`arm` / `enable`。若重启了身体控制器，重新启动 Thor 动作发送器以重新绑定观测身份。
-用户级服务由 `systemctl --user stop revo2-physical-agent.service` 单独停止；没有配置开机自启。
-只想暂停当前动作仍使用 `p`，无需退出身体控制器。
+入口先检查相机帧和常驻手部执行器的反馈健康，再启动本次 policy source relay，最后进入身体控制器。
+`reuse` 不创建或重启手部执行器；健康检查不通过就拒绝继续。
+**按 `]` 才开始进入默认站姿；按键前的等待不是站立保持。** 确认站稳且双手可安全动作后，才启动第 3 步发送器。
+会话退出时清理本次身体控制器与 policy source；常驻手部执行器继续运行，保持串口打开。
+下一节是服务维护与独立选源说明，不是另一份需要重复启动的身体会话。
+
+### 2.2 G1：通用手部执行器与独立来源
+
+手部执行器固定只连接本机 `tcp://127.0.0.1:5560`，不再选择 `policy` / `glove`，也不读取身体心跳。来源由独立的 `tools/md_wla_hand_source.py` 选择；同一时刻只能运行一个 source。策略来源连接 Thor 数据面地址，手套来源连接 AGX 地址。切换来源时停止旧 source、启动新 source；**不要停止执行器或关闭 USB 来切源**。source 停止和新 source session 都会先清除旧命令状态，不续发 heartbeat，也不重放旧目标。
+
+反复退出、重启身体控制器时，默认 `--hand-mode reuse` 复用常驻执行器，避免每次重新打开双手串口。
+2026-11-03 的无动作对照中，保持底层串口打开时连续三次读取均成功，完全关闭后再打开
+则再次无应答。因此当前 G1 建议使用本节方式；这是避免触发重连故障的运行方式，
+并不表示 USB/驱动问题已修复。临时厂商驱动没有通过重连验证，已随重启恢复为 `cdc_acm`。
+**当前现场使用系统级服务，不使用 `systemctl --user`。** 仓库保留系统级和用户级两个模板，
+但它们只是不同安装方式，不是两份应同时启动的服务；均使用无模式入口和 `Restart=no`。
+日常运行执行第 2 节健康检查和第 2.1 节会话即可，无需执行服务 start/restart。
+执行器 launcher 已移除 `--command-source`、`--body-control-run-id` 与 `--thor-address`。
+`serial-keeper` 仅占用串口，不能代替执行器，也不能与执行器同时启动。
+
+仅在维护时确认系统服务已停止、没有用户级或临时执行器占用设备、机器人和双手处于安全状态后，
+才在 G1 单次启动已安装的系统服务：
+
+```bash
+sudo systemctl start revo2-physical-agent.service
+```
+
+随后重新执行第 2 节健康检查；不要把 `start` 成功当成设备就绪，也不要启动第二份用户级服务。
+从临时 `--hand-mode agent` 切回常驻方式时，必须先结束临时会话并确认其执行器已退出。
+
+`reuse` 是默认模式：会话先用 `tools/md_wla_hand_health.py` 检查运行中的执行器具备新
+feedback `capabilities`，并收到连续、递增且每手小于 100 ms 的新鲜实测，再启动本次 policy source。
+`none` 仅为 deprecated 的 `reuse` 别名；`agent` 为维护场景创建临时执行器子进程；`disabled`
+才是完全不运行手部来源的纯身体模式。首次启动后仍应查看日志，确认本次启动出现
+`revo2.physical_agent_ready.v3`、双手 `hands_ready=true`，且无后续电机/串口故障。
+第 2.1 节会话已自动管理 policy source，**正常流程不要再手动运行下面的命令**。
+仅在没有会话或其他 source 运行的独立维护场景中，手动启动 policy source 的形式为：
+
+```bash
+cd '<G1部署根>' &&
+runtime/hand/venv/bin/python -I -B tools/md_wla_hand_source.py \
+  --source policy --input-endpoint 'tcp://<Thor数据面IPv4>:5560'
+```
+
+手套来源只把 `--source` 改为 `glove`、输入端点改为 `tcp://<AGX数据面IPv4>:5560`；不要同时运行两者。
+当前系统级服务的状态与日志使用：
+
+```bash
+systemctl status revo2-physical-agent.service --no-pager
+sudo journalctl -u revo2-physical-agent.service -b -n 30 -f
+```
+
+按 `Ctrl+C` 仅退出日志查看，不会停止执行器。不要用用户级 manager 的状态或日志判断这份系统服务。
+只看到 `active` 或历史 ready 日志仍不能代替第 2 节的新鲜双手反馈健康检查。
+退出身体会话时，其 policy source 子进程停止并清除命令缓存；常驻执行器继续发布反馈且保持 USB
+打开。执行器不再通过身体心跳联锁，恢复动作只取决于新的 source session、显式
+`--permit-hand-actuation` 与该 session 的有效命令。若重启身体控制器，仍应重新启动 Thor 动作发送器以重新绑定观测身份。
+系统级执行器仅在维护确需关闭时由 `sudo systemctl stop revo2-physical-agent.service` 单独停止；
+不要用停服务代替日常暂停或切源。模板不配置自动启用，实际启用状态以现场 systemd 配置为准。
+`Restart=no` 表示故障后不会自动反复关闭、重开串口。
+若已出现身份读取无应答，应停止动作来源、使机器人安全并确认执行器停止，再由现场操作人员
+在原插口重新插拔两只适配器恢复通信，之后单次启动并检查健康；不要反复 start/restart。
+`p` 只用于身体侧暂停，不会暂停手部目标发布。
 
 ### 3. Thor：启动动作发送器与只读 viewer
 
 另开 Thor 终端。入口自行激活 bridge 环境；下面显式选择模型，避免使用脚本中的旧默认 release。
+**以下脚本会自动添加 `--permit-body-actuation` 和 `--permit-hand-actuation`。
+启动前确认身体已站稳、双手可安全动作；手部收到新鲜计划即可动作，不等待 G1 的 `[`。**
 2026-11-01 更新后请刷新已打开的 viewer 页面：曲线改为增量读取，每次最多 128 行，
 避免全量历史序列化占用动作发送线程的运行时间。`p` 的来源切换现在只混合手臂目标，
 腿和腰保留每个周期的策略输出；修复后实机暂停效果仍待验证。
@@ -283,7 +336,7 @@ cd '<Thor部署根>' &&
 MD_WLA_BUNDLE='releases/<release名称>/bundle' \
 bash tools/md_wla_thor_live.sh '<任务指令>' 0 \
   --thor-address '<Thor数据面IPv4>' --robot-address '<G1数据面IPv4>' \
-  --auto-hand-sequence --viewer
+  --viewer
 ```
 
 具体示例：
@@ -293,15 +346,18 @@ cd /home/nvidia/lsy/md_wla_depoly/g1_brainco &&
 MD_WLA_BUNDLE=releases/md_wla-revo2-job77636-step500/bundle \
 bash tools/md_wla_thor_live.sh 'Pick up the white block and place it on the blue plate.' 0 \
   --thor-address 192.168.123.222 --robot-address 192.168.123.164 \
-  --auto-hand-sequence --viewer
+  --viewer
 ```
 
 - `0` 表示持续发送，不是零动作；正数为发送器运行秒数。
 - 出现 `BODY_STREAM_PUBLISHING` 后，在 **G1 终端按 `[`** 交权，并核对 `source=thor_token`。
   发布提示本身不证明机器人已经执行。
-- `--auto-hand-sequence` 只自动推进手部 `arm` → `enable`，不代替身体的 `]` 或 `[`。
-  不加时在 Thor 终端手动输入 `arm`、`enable`；`hold` / `disarm` 会阻止自动推进，
-  需要后续显式 `arm` / `enable` 才恢复。
+- 手部发送只要求显式 `--permit-hand-actuation`；不再要求身体 permit、身体 `]` / `[`、身体心跳或先 `arm`。
+  新计划行到达时单发一次 `enable` 目标，不以 heartbeat 重发。`hold` / `arm` / `disarm` / `stop`
+  都作为取消命令处理，不代表续租保持。200 ms 是 physical executor 在本机收到并出队一条有效命令后
+  启动 cancel 的本地租约；不是跨主机端到端年龄，也不保证 200 ms 内硬件已经停止。超时后执行器发起
+  cancel，并等待有界的 SDK move/stop 调用；不保证物理位置保持，不发送零目标，也不关闭串口。
+  队列与网络年龄没有同步时钟保证，不能用 sender 的 `sender_monotonic_ns` 证明端到端时效。
 - 两端 `--thor-address` 必须一致。Thor 绑定身体 token 5556、手部命令 5560；
   G1 提供相机 5555、身体观测 5557、手部反馈 5561。
 - 观测租约 `--observation-lease-ms` 默认 500 ms，细节见 [双机说明](docs/md_wla_thor_robot_startup.md)。
@@ -314,15 +370,19 @@ viewer 地址为 `http://<浏览器可达的Thor地址>:19077/`，现场管理�
 
 | 终端 / 按键 | 行为 |
 | --- | --- |
-| G1：`p` / `P` | 保持按键时的实测手臂姿态，腿和腰继续本地站立闭环；Thor 让已使能手部保持现有目标 |
-| G1：`[` | 等收到按键后的新 token，再平滑恢复模型动作 |
-| G1：`o` / `O` | 软件停止动作，不是暂停 |
-| G1：`Ctrl+C` | 退出会话并清理子进程 |
-| Thor 发送器：`STOP` | 仅停止发布；机器人仍需本地处理停止 |
+| G1：`p` / `P` | 身体侧保持手臂姿态；**不暂停手部**，手部仍可能执行新的模型目标 |
+| G1：`[` | 等收到按键后的新 token，再平滑恢复身体模型动作；不是手部开关 |
+| G1：`o` / `O` | 身体软件停止，不是暂停；不通过身体心跳联锁停止手部 |
+| G1：`Ctrl+C` | 退出身体会话并清理本次 policy source；常驻手部执行器不退出 |
+| Thor 发送器：`STOP` | 停止身体发布，并尽力发送手部 `stop`；不发送身体停止指令，身体仍需 G1 本地停止或硬件急停 |
 
-手指保持依赖新版 Thor 发送端与正常通信。完整重启 G1 会话后需重新启动 Thor 发送端，
-否则旧发送端可能报 `dual-hand measured feedback identity changed`；临时暂停用 `p` 保留会话。
-手部启动若遇到指定的串口身份寄存器读取超时，入口最多尝试 3 次，其他故障仍拒绝启动。
+**不要把身体按键、停止模型服务或停止发包当作双手已经停止的证明。** 手部停止命令仍依赖通信与 SDK，
+超时只保证发起取消，不保证物理停止或位置保持；遇到危险使用现场安全流程和硬件急停。
+上述行为要求配套部署版本；本地仓库更新不会自动同步两端 tools。
+完整重启 G1 会话后需重新启动 Thor 发送端以重新绑定观测身份，否则可能报
+`dual-hand measured feedback identity changed`。仅暂停身体可用 `p` 保留会话，但双手不随之暂停。
+默认 `reuse` 只检查常驻执行器健康，失败不重启服务。最多 3 次的指定串口身份读取超时重试
+仅属于维护用 `--hand-mode agent` 临时执行器路径，不是日常启动流程。
 
 从 G1 另一个终端请求软件停止时，`--binary` **必须是绝对路径**。
 
@@ -473,7 +533,12 @@ python3 src/md_wla_deploy_kit/sync_deployment.py --host robot \
 ```
 
 若必须经过跳板机，加 `--jump <跳板SSH别名>`。`--check` 退出码 1 表示有差异；
-实际同步后以 `tools/source-receipt.json` 核对代码身份。viewer 静态文件、运行时和大载荷另行部署。
+实际同步后以 `tools/source-receipt.json` 核对代码身份。robot tools 同步包含 selector、health probe
+以及两份**惰性** system/user unit 模板，但模板只落到 `tools/`，不会安装、daemon-reload、enable
+或 start。viewer 静态文件、运行时和大载荷另行部署。新 feedback `capabilities` 是严格 v3 协议扩展，
+与旧 strict validator **双向不兼容**，必须同时更新 G1 runtime 和 Thor 环境使用的
+`sonic_contract.py`；只同步 tools 不足以启用通用执行器。`scripts/publish_hand_feedback_5561.py`
+只是旧观测 producer，不能替代统一执行器或 health probe，也不得伪造 `direct_enable=true`。
 
 ## 验证
 
@@ -523,7 +588,20 @@ assets/native-controller/g1_deploy_onnx_ref --local-policy-engine-check \
   assets/sonic-v1_1/model_decoder.onnx assets/sonic-v1_1/model_encoder.onnx
 ```
 
-相机与启动参数检查使用前面的 G1 `--dry-run`。数据集真值回放和数据集观测推理见
+相机与启动参数检查使用前面的 G1 `--dry-run`。通用手部候选的离线生成与核对（不连接实机、
+不安装、不启动）使用：
+
+```bash
+cd '<工作站部署仓库>' &&
+python3 -B src/md_wla_deploy_kit/revo2_unified_executor.py \
+  --source-root '<干净的895d45a Revo2源码根>' --output-root '/tmp/revo2-unified-candidate'
+python3 -B scripts/revo2_physical_agent_launcher.py --print-argv
+python3 -B scripts/md_wla_hand_source.py --help
+python3 -B scripts/md_wla_hand_health.py --help
+```
+
+生成器核对 G1 基线哈希，并按 lifecycle、controller-ID removal、unified patch 顺序生成未提交候选；
+输出回执明确标注 candidate only。数据集真值回放和数据集观测推理见
 [数据集动作回放](docs/md_wla_dataset_replay.md)，默认不发动作。
 
 ## 目录、归档与回退
@@ -576,10 +654,11 @@ token 过期回退到默认站立参考，可能主动改变手臂姿态；这�
 恒等手部映射（SDK 归一化六通道，无标定矩阵），观测由 `scripts/md_wla_revo2_live.py` 装配成
 `raw_state41`，动作侧由同一入口把计划行作为 `revo2.command.v3` 目标发布给手部代理。
 两个契约都不允许把一种手部语义套用到另一种上。
-- Revo2 的手部动作只在**显式** `--permit-hand-actuation`、并且按序完成 `arm` → `enable`
-之后才发送；该顺序可由操作者输入，或显式选择 `--auto-hand-sequence` 自动推进。
-发送端持有 200 ms 租约心跳，停止或失联时手部代理会自行回到 disarm。
-`--hand-controller-id` 必须等于手部代理启动日志里的 `controller_id`，两侧不一致时命令会被拒绝。
+- Revo2 手部发送只要求**显式** `--permit-hand-actuation` 和当前有效计划行；不再要求身体许可、
+身体控制租约或 `arm → enable` 前置。每个新目标行单发一次，不做 heartbeat 续发。
+200 ms 是执行器从本机收到/出队有效命令起算的 cancel 租约，不是端到端包年龄或硬件停止期限；
+到期后发起 cancel 并等待有界 SDK move/stop 调用。这不是物理保持或已停止保证，不发送零目标且不关闭串口。
+`revo2.command.v3` 不携带 `controller_id`；命令身份使用 `session_id` 与单调 `seq`。
 - 模型服务没有热切换接口：换 bundle 必须先 `stop` 再启动；
 - `status` 只证明"加载与接口就绪"。物理控制、双手动作、时钟与任务效果都需要现场验收，
 不能由一次加载或一次录制推理代替。

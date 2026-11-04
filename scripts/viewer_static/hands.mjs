@@ -40,14 +40,14 @@ export class HandOverlay {
       }
       const parentNode = this.bodyNodes[attachmentIndex];
       for (const stream of HAND_STREAMS) {
-        // The world is Z-up like the URDF, so the hand model needs no extra
-        // rotation: it inherits the wrist node's frame directly.
+        // World and URDF are both Z-up. Wrist motion comes from the parent;
+        // the side-specific flange-to-hand mount is a fixed local rotation.
         const renderable = await buildModel(
           { bodies: hand.bodies, joints: hand.joints, meshes: hand.meshes },
           { color: stream.color, opacity: stream.opacity });
-        // Apply the declared mount transform. The flange faces +X along the
-        // forearm while the hand measures its fingers along +Z, so an identity
-        // mount would leave every hand inside the forearm and turned 90 degrees.
+        // Align hand +Z with flange +X, then orient each palm inward using
+        // the declared left/right mount. The parent already carries the flange
+        // offset and wrist rotation; neither should be applied a second time.
         const mount = hand.mount ?? {};
         const mountPos = mount.pos ?? [0, 0, 0];
         const mountQuat = mount.quat_wxyz ?? [1, 0, 0, 0];

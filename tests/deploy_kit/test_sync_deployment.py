@@ -4,6 +4,7 @@ Nothing here contacts a host: the embedded remote program is executed in-process
 against throwaway directories under tmp_path, so every refusal path is covered
 without SSH.
 """
+import ast
 import base64
 import hashlib
 import importlib.util
@@ -54,12 +55,81 @@ def test_file_sets_are_legacy_free_and_present():
     assert set(sync.ROBOT_FILES) & set(sync.THOR_FILES) == set(sync.SHARED_FILES)
 
 
+def test_robot_sync_ships_neutral_units_as_inert_assets(tmp_path):
+    files, receipt = sync.build_sources('robot')
+    for name in ('md_wla_hand_source.py', 'md_wla_hand_health.py',
+                 *sync.SERVICE_TEMPLATES):
+        assert name in files
+    for name in sync.SERVICE_TEMPLATES:
+        text = base64.b64decode(files[name]['data']).decode()
+        command = next(line for line in text.splitlines() if line.startswith('ExecStart='))
+        assert command.endswith('/tools/revo2_physical_agent_launcher.py')
+        assert '--command-source' not in text and '--body-control' not in text
+        assert 'Restart=no' in text
+        assert '[Install]' not in text
+    code, report, error = run_remote(tmp_path, files, receipt=receipt)
+    assert code == 0, error
+    assert set(path.name for path in tmp_path.iterdir()) == {'tools'}
+    for name in sync.SERVICE_TEMPLATES:
+        assert (tmp_path / 'tools' / name).is_file()
+        assert report['files'][name]['state'] == 'written'
+
+
+def local_script_imports(path):
+    """Return repository-local Python modules imported by one shipped script."""
+    tree = ast.parse(path.read_text())
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.partition('.')[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            imported.add(node.module.partition('.')[0])
+    return {name + '.py' for name in imported
+            if (sync.LOCAL_DIR / (name + '.py')).is_file()}
+
+
+def test_thor_sync_closes_local_python_imports():
+    """Every local import reachable from a current Thor entry ships with it."""
+    shipped = set(sync.THOR_FILES)
+    pending = [name for name in sync.THOR_FILES if name.endswith('.py')]
+    visited = set()
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        dependencies = local_script_imports(sync.LOCAL_DIR / name)
+        assert dependencies <= shipped, f'{name} missing local dependencies: {sorted(dependencies - shipped)}'
+        pending.extend(dependencies - visited)
+
+
+def test_thor_sync_ships_every_run_entry_target():
+    tree = ast.parse((sync.LOCAL_DIR / 'run_entry.py').read_text())
+    allowed = next(node.value for node in ast.walk(tree)
+                   if isinstance(node, ast.Assign)
+                   for target in node.targets
+                   if isinstance(target, ast.Name) and target.id == 'allowed')
+    entries = {element.value for element in allowed.elts}
+    assert entries <= set(sync.THOR_FILES)
+    assert 'gr00t_official_client.py' in entries
+
+
+def test_thor_receipt_hashes_dirty_untracked_gr00t_entry_bytes():
+    files, receipt = sync.build_sources('thor')
+    name = 'gr00t_official_client.py'
+    raw = (sync.LOCAL_DIR / name).read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    assert base64.b64decode(files[name]['data']) == raw
+    assert files[name]['sha256'] == digest
+    assert receipt['files'][name] == digest
+
+
 def test_thor_live_wrapper_keeps_the_explicit_consent_flags():
     """The short entry may not lose the safety-relevant parts of the long one."""
     assert "md_wla_thor_live.sh" in sync.THOR_FILES
     text = (sync.LOCAL_DIR / "md_wla_thor_live.sh").read_text()
     for fixed in ("--accept-host-observed-diagnostic", "--permit-body-actuation",
-                  "--permit-hand-actuation", "--hand-controller-id pico-revo2-policy-r1",
+                  "--permit-hand-actuation",
                   "releases/md_wla-revo2-job76639-step540/bundle",
                   # The current checkpoint was trained from a dirty tree; its
                   # per-checkpoint approval belongs with the other consents.

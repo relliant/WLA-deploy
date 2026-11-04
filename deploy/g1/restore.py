@@ -1,103 +1,77 @@
-"""Restore this archive to a NEW compatible G1 directory; never start devices/services.
+#!/usr/bin/env python3
+"""Historical G1 archive inspection only; legacy restore is permanently refused.
 
-This chain deliberately does not compare digests: the deployment decision is that
-runtime and restore perform structural checks only. What remains verified is that
-every expected payload is present, is a regular file or directory, does not
-escape the archive, and that the platform matches. That is not proof of
-byte-identity; keep the archive itself under your own control.
+This directory remains immutable evidence for the old hand-agent recovery chain.
+It must not be used to restore a runtime because doing so would silently
+reintroduce the retired executor.  Use unified_recovery.py to build, verify, and
+restore a new unified-executor package.  --inspect-history performs only local,
+read-only structural inspection of this archive.
 """
+from __future__ import annotations
+
 import argparse
-import json
-import platform
-import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'tools'))
-import portable_deployment as portable
-
-# Payloads this archive must contain for a deployment to be possible at all.
-REQUIRED = (
-    'assets/native-controller/g1_deploy_onnx_ref',
-    'assets/native-controller/manifest.json',
-    'assets/sonic/model_encoder.onnx',
-    'assets/sonic/model_decoder.onnx',
-    'assets/sonic/observation_config.yaml',
-    'tools/md_wla_robot_session.py',
-    'tools/md_wla_controller.py',
-    'deploy/site.json',
-    'components/robot-runtime.tar.gz',
-    'components/revo2-source.bundle',
+REQUIRED_FILES = (
+    "assets/native-controller/g1_deploy_onnx_ref",
+    "assets/native-controller/manifest.json",
+    "assets/sonic/model_encoder.onnx",
+    "assets/sonic/model_decoder.onnx",
+    "assets/sonic/observation_config.yaml",
+    "tools/md_wla_robot_session.py",
+    "tools/md_wla_controller.py",
+    "deploy/site.json",
+    "components/robot-runtime.tar.gz",
+    "components/revo2-source.bundle",
+)
+REQUIRED_DIRECTORIES = ("assets", "tools", "deploy", "components")
+REFUSAL = (
+    "legacy restore is disabled before any destination write: this archive "
+    "contains the retired hand executor; use "
+    "src/md_wla_deploy_kit/unified_recovery.py"
 )
 
 
-def check_archive(root=ROOT):
-    """Structural check of the archive; no digest comparison."""
-    missing = []
-    for name in REQUIRED:
+def inspect_history(root: Path = ROOT) -> int:
+    """Read-only structural inventory; no extraction, clone, or digest claim."""
+    root = root.resolve(strict=True)
+    invalid = []
+    for name, kind in ((*[(name, "file") for name in REQUIRED_FILES],
+                        *[(name, "directory") for name in REQUIRED_DIRECTORIES])):
         path = root / name
         try:
-            path.resolve().relative_to(root.resolve())
-        except ValueError:
-            raise ValueError('archive entry escapes the archive: ' + name)
-        if path.is_symlink() or not path.exists():
-            missing.append(name)
-    if missing:
-        raise ValueError('incomplete archive; missing: ' + ', '.join(sorted(missing)))
-    binary = root / 'assets/native-controller/g1_deploy_onnx_ref'
-    if not binary.is_file():
-        raise ValueError('controller payload is not a regular file')
-    return len(REQUIRED)
+            path.resolve(strict=True).relative_to(root)
+        except (FileNotFoundError, RuntimeError, ValueError):
+            invalid.append(name)
+            continue
+        expected = path.is_file() if kind == "file" else path.is_dir()
+        if path.is_symlink() or not expected:
+            invalid.append(name)
+    if invalid:
+        raise ValueError("incomplete/invalid historical archive: " + ", ".join(sorted(invalid)))
+    return len(REQUIRED_FILES) + len(REQUIRED_DIRECTORIES)
 
 
-def main():
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--destination', type=Path, required=True)
-    parser.add_argument('--site', type=Path, help='target robot site.json; default copies the archived robot settings')
-    parser.add_argument('--camera-python', type=Path, default=Path('/usr/bin/python3'))
-    parser.add_argument('--check-engines', action='store_true', help='load/rebuild TRT caches without DDS or device control')
-    args = parser.parse_args()
-    checked = check_archive(ROOT)
-    print('ARCHIVE_CHECKED structural_entries=' + str(checked) + ' digests=not_compared')
-    if platform.machine() != 'aarch64':
-        parser.error('restore requires a compatible aarch64 G1; the structural check works on any host')
-    target = args.destination.resolve()
-    if target.exists():
-        parser.error('destination must not exist; existing deployments are never overwritten')
-    target.mkdir(parents=True)
-    for name in ('assets', 'tools', 'deploy'):
-        shutil.copytree(ROOT / name, target / name)
-    if args.site:
-        json.loads(args.site.read_text())
-        shutil.copy2(args.site, target / 'deploy/site.json')
-    runtime = ROOT / 'components/robot-runtime.tar.gz'
-    python_root = target / 'runtime/python'
-    portable.extract_files(runtime, 'home/unitree/runtimes/cpython-3.10.20-linux-aarch64-gnu', str(python_root))
-    hand = target / 'runtime/hand'
-    hand.mkdir()
-    checkout = hand / 'revo2-sonic-integration'
-    subprocess.run(['git', 'clone', '--quiet', str(ROOT / 'components/revo2-source.bundle'), str(checkout)], check=True)
-    head = subprocess.check_output(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], text=True).strip()
-    if head != '895d45a7f8945dc398b280cdee9ce4040f3bd8ff':
-        raise ValueError('restored hand source identity mismatch')
-    portable.restore_runtime(runtime, 'home/unitree/lsy/md_wla_deploy/runtime/hand/venv',
-                             str(hand / 'venv'), str(python_root / 'bin/python3.10'), 'cpython-310')
-    portable.restore_runtime(runtime, 'home/unitree/venvs/sonic-camera-native38-20261008',
-                             str(target / 'runtime/camera/venv'), str(args.camera_python), 'cpython-38')
-    if args.check_engines:
-        binary = target / 'assets/native-controller/g1_deploy_onnx_ref'
-        models = target / 'assets/sonic'
-        subprocess.run([str(binary), '--local-policy-engine-check', str(models / 'model_decoder.onnx'),
-                        str(models / 'model_encoder.onnx')], check=True)
-        manifest_path = target / 'assets/native-controller/manifest.json'
-        manifest = json.loads(manifest_path.read_text())
-        manifest['engine_cache_checked_on_target'] = True
-        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
-    print('RESTORED ' + str(target) + '; edit deploy/site.json before hardware use. No service/controller/hand agent started.')
+    parser.add_argument("--inspect-history", action="store_true",
+                        help="read-only structural inspection of historical payloads")
+    # Retain the old spelling solely to produce the deliberate refusal rather
+    # than an ambiguous unknown-option error. It is never resolved or created.
+    parser.add_argument("--destination", type=Path, help=argparse.SUPPRESS)
+    args, unknown = parser.parse_known_args(argv)
+    if args.inspect_history:
+        if args.destination is not None or unknown:
+            parser.error("--inspect-history accepts no restore options")
+        try:
+            count = inspect_history()
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(f"HISTORICAL_ARCHIVE_INSPECTED structural_entries={count} digests=not_compared restore=disabled")
+        return 0
+    parser.error(REFUSAL)
 
 
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    raise SystemExit(main())

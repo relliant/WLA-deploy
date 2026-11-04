@@ -70,18 +70,19 @@ python3 -B tools/md_wla_dataset_replay.py live \
 
 默认值与现在的常跑链路一致，不用再加长参数：
 
-- 两个动作许可（身体、双手）**默认开启**，和 `md_wla_thor_live.sh` 把 permit 写死的行为一致；
-  要临时收掉用 `--no-permit-body-actuation` / `--no-permit-hand-actuation`。
-- 双手**自动** `arm → enable`（同 `--auto-hand-sequence`）；手动输入 `arm`/`enable`/`hold`/`disarm`
-  仍然优先；要完全手动加 `--no-auto-hand-sequence`。
+- 身体与手部 permit 分开；手部发送只要求显式 `--permit-hand-actuation`，不依赖身体 permit、
+  身体 heartbeat 或 `arm → enable`。要收掉许可用对应的 `--no-permit-*-actuation`。
+- policy source 对每个新回放行单发一次，不 heartbeat 重发。200 ms 内无新有效手部命令时执行器
+  cancel + SDK stop；不保证物理保持，不发零目标，不关闭串口。
 - `--site` / `--observation-binding` / `--clock-map` / `--clock-evidence` 默认取
   `<run-dir>/` 下对应文件。
 - 身体与手部端口默认取 `deploy/site.json` 里的 `thor_address`（现场是
   `192.168.123.222`），不再写死编译期地址；需要时用 `--body-bind` /
-  `--hand-command-endpoint` 覆盖。手部 controller id 默认 `pico-revo2-policy-r1`。
+  `--hand-command-endpoint` 覆盖。
 
-操作顺序：机器人终端 `]` 站立 → Thor 启动本命令 → 机器人 `[` 交权 → 手部自动使能。
-停止：Thor 输入 `STOP` **只停发布**；机器人本地 `o`/`O` 或硬件急停才是停止。
+操作顺序：先确认 G1 通用执行器 health 与唯一 policy source → 机器人终端 `]` 站立 → Thor 启动本命令 →
+按需在机器人 `[` 交付**身体**。手部不以 `[` 或 arm 为前置。停止发布后手部最长 200 ms 触发
+cancel + SDK stop，但这不是物理停止证明；机器人本地 `o`/`O` 或硬件急停仍用于整机停止。
 
 ## 1. 支持的两条动作来源
 
@@ -161,9 +162,9 @@ Quick start 第 1 步的两个命令会连接本机模型服务（`prediction` �
    `--no-permit-body-actuation` / `--no-permit-hand-actuation`。
 2. 站点、观测绑定与测量时钟：`--run-dir` 一并给出这四个路径，也可逐个显式覆盖；
    时钟不覆盖本次窗口即拒绝。
-3. 身体心跳 `enabled`（操作者已在机器人终端按 `]`）。运行中一旦心跳缺失、变为
-   disabled、报 fault 或 estop，就**停止发布**并 disarm 双手，计数写进
-   `report.json` 的 `heartbeat_gaps`；控制器自己回到本地静止参考。
+3. 身体回放仍按身体控制器自己的现场门和交权语义执行；手部 permit 与发送不再读取身体心跳，
+   也不因身体 heartbeat gap 自动续发或 disarm。每个新手部行单发，200 ms 超时由通用执行器
+   cancel + SDK stop。身体故障仍必须按身体控制器与现场急停流程处理。
 
 **decoder 身份不是门控。** 传入 `--decoder-evidence` / `--sonic-payload` 时工具会核对
 采集侧、bundle 与机器人载荷是否同一个 decoder，结果写进 `report.json` 的 `decoder`
@@ -185,7 +186,6 @@ python3 -B tools/md_wla_dataset_replay.py live \
 | --- | --- |
 | `--permit-body-actuation` / `--no-permit-body-actuation` | 开启 |
 | `--permit-hand-actuation` / `--no-permit-hand-actuation` | 开启 |
-| `--auto-hand-sequence` / `--no-auto-hand-sequence` | 自动 arm→enable 开启 |
 | `--run-dir` | 无；它给出下面四个路径 |
 | `--site` | `<run-dir>/site.json` |
 | `--observation-binding` | `<run-dir>/observation_binding.json` |
@@ -193,16 +193,12 @@ python3 -B tools/md_wla_dataset_replay.py live \
 | `--clock-evidence` | `<run-dir>/clock/evidence.json` |
 | `--body-bind` | `<deploy/site.json 的 thor_address>:5556` |
 | `--hand-command-endpoint` | 同一地址的 5560 |
-| `--hand-controller-id` | `pico-revo2-policy-r1` |
 
-自动序列与连续控制链路一致：身体心跳 `enabled` 之后自动 `arm`，代理确认 `arm` 后再
-`enable`；`enable` 必须有当前计划行，没有就等下一拍并只打印一次原因。两点踩过的坑也照搬：
-首次 `arm` 可能因心跳未稳被拒，因此"本地 mode 已是 arm 而代理仍报 disarm"会重发 `arm`；
-代理报 fault 时保持 disarm。操作者手动输入的 `arm`/`enable`/`hold`/`disarm` **优先**，
-自动推进只在没有输入时生效，`--no-auto-hand-sequence` 则完全不自动。
+当前路径只在显式 hand permit 下把新选中行单发给唯一 policy source；没有 tick heartbeat，
+也不因身体心跳改变而重发。source/session 停止清缓存，200 ms 无新有效命令触发 cancel + SDK stop。
+显式 `stop` 停止手部发布并清除 source 状态；`hold` 只沿用当前实现的保持语义，二者都不是硬件急停。
 
-身体交权仍是机器人本地 `[`。`offer_row()` 在 enable 模式会立即发包，所以它和
-`tick()` **同时**受心跳门控制；心跳丢失即 disarm，不保留旧目标。
+身体交权仍是机器人本地 `[`，但只影响身体 token。它不再门控手部 `offer_row()`。
 
 ### decoder 证据格式
 

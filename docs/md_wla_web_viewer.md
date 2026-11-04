@@ -70,7 +70,7 @@ the generator.
 ```bash
 python3 scripts/md_wla_thor_start.py \
   ... \
-  --permit-body-actuation --permit-hand-actuation --auto-hand-sequence \
+  --permit-body-actuation --permit-hand-actuation \
   --viewer
 ```
 
@@ -306,6 +306,28 @@ So the rendered finger shape is a six-channel impression. It is not a measured
 joint angle and not a calibrated mechanical coupling inverse. If the fingers fold
 the wrong way on the real robot, tick **flip finger direction** on the page: it
 inverts the preview only and changes no commanded value.
+
+### Hand mounting orientation
+
+The fixed Revo2 mount follows `robot_data_quality_web`: left
+`Rx(-90°) * Ry(+90°)`, right `Rx(+90°) * Ry(+90°)`. In `wxyz` order these are
+`[0.5, -0.5, 0.5, -0.5]` and `[0.5, 0.5, 0.5, 0.5]`. Hand +Z follows the
+flange +X (forearm); palm +X points inward (left -Y / right +Y); the thumb side
+(left -Y / right +Y) points along flange +Z. A shared `Ry(+90°)` aligns the
+fingers but leaves the palms rotated incorrectly.
+
+Hands remain children of the `*_rubber_hand` flange nodes with zero local mount
+translation: those nodes already contain the flange offset and wrist motion.
+Do not add another flange translation or reverse wrist/channel values. The
+**flip finger direction** option changes finger articulation, not this mount.
+
+After changing the generator, run
+`python3 src/md_wla_deploy_kit/prepare_viewer_assets.py` to refresh the ignored
+local assets. A remote viewer also needs the regenerated `assets/viewer/`
+and updated static files copied using the deployment procedure below, followed
+by a browser reload. Editing the generator alone does not update a running
+page's loaded hand geometry. This display-only correction needs no controller
+rebuild or changes to robot commands.
 
 ## HTTP surface
 

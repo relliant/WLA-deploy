@@ -6,16 +6,16 @@ is robot DDS receipt; camera time is robot frame retrieval. They are explicitly
 host-observed diagnostic times, not certified sensor acquisition timestamps.
 """
 from __future__ import annotations
+
 import hashlib
-import json
 from pathlib import Path
 import time
 
+from md_wla_live_control import session_identity
+from md_wla_plan_bridge import BridgeError
+from md_wla_viewer_telemetry import accepted_body_targets
 import numpy as np
 
-from md_wla_plan_bridge import BridgeError, read_json
-from md_wla_live_control import session_identity
-from md_wla_viewer_telemetry import accepted_body_targets
 
 BODY_SCHEMA='md_wla.body_observation.v1'
 BINDING_SCHEMA='md_wla.observation_binding.v1'
@@ -144,6 +144,14 @@ def body_snapshot(raw, binding, joint_names):
     return seq,stamp,q
 
 
+def body_state44(raw):
+    """Additive GR00T fields from the native body packet; State41 stays unchanged."""
+    return {
+        'body': np.asarray(raw['body_q'], dtype=np.float32),
+        'projected_gravity': np.asarray(raw['projected_gravity'], dtype=np.float32),
+    }
+
+
 def camera_snapshot(raw,binding,key):
     metadata=raw.get('frame_metadata',{}).get(key,{})
     if (metadata.get('host_boot_id')!=binding['robot_boot_id']
@@ -169,6 +177,8 @@ class R3SensorMixin:
         if self.body and stamp<=self.body[-1][0]:
             raise BridgeError('body measurement clock did not advance')
         self.body.append((stamp,q))
+        if 'projected_gravity' in raw:
+            self.latest_body_state44 = body_state44(raw)
         self.body_index=seq
         paused = raw.get('operator_paused', False)
         if type(paused) is not bool:
@@ -203,6 +213,7 @@ class R3SensorMixin:
         if self.feedback_cache is None or self.feedback_cache.read(received_ns) is None:
             return
         image=decode_image(raw)
+        self.latest_gr00t_image = image.images[self.config['camera_key']]
         state=build_state(body[1],self.config['body_joint_names'],hand[1],self.mapping)
         self.history.append(image.images[self.config['camera_key']],state,anchor)
         self.last_camera_ns=anchor
@@ -265,9 +276,13 @@ class R3SensorMixin:
 
     def poll(self):
         from gear_sonic.camera.sensor_server import ImageMessageSchema
-        from revo2_control.sonic_contract import validate_feedback,TopologyFeedbackPacket,feedback_hand
         from md_wla.deploy.brainco.live import raw_state_from_feedback
         from md_wla.deploy.brainco.transport import FeedbackCache
+        from revo2_control.sonic_contract import (
+            TopologyFeedbackPacket,
+            feedback_hand,
+            validate_feedback,
+        )
         self.clock_map.require(time.monotonic_ns(),self.binding['robot_boot_id'])
         if not hasattr(self, 'body_status'):
             self.body_status=None

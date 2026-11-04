@@ -1,6 +1,43 @@
 # Revo2 手部命令链（模型 → 双手）
 
-> 当前正式启动、停止与双手使能规则见 [正式控制器说明](md_wla_controller.md)。以下保留旧版本链路及历史记录。
+> **当前协议迁移（2026-11-03）：** 当前权威入口以本节为准；下方“历史链路”保留旧协议原文，不能复制为启动命令。本次只完成仓库候选与离线验证，未连接、部署或实机验收。
+>
+> - 通用 physical executor 固定订阅 `tcp://127.0.0.1:5560`；launcher 不接受 `--command-source`、`--body-control-run-id` 或 `--thor-address`，也不读取身体心跳。
+> - 独立 `tools/md_wla_hand_source.py` 每次只选一个上游：policy 连接 `tcp://<Thor数据面IPv4>:5560`，glove 连接 `tcp://<AGX数据面IPv4>:5560`。切源只停旧 source、起新 source，不关闭 USB；source/session 停止会清缓存，不 heartbeat 重发旧目标。
+> - session 默认 `--hand-mode reuse`；`none` 是 deprecated 别名，`agent` 创建临时 executor child，`disabled` 为纯身体。reuse 通过 `tools/md_wla_hand_health.py` 要求严格的新 feedback `capabilities` 和连续新鲜实测。该 capabilities 是 strict v3 扩展，与旧 strict validator 双向不兼容，必须配套更新 G1 runtime 与 Thor `sonic_contract.py`。
+> - 显式 `--permit-hand-actuation` 后，每个新计划行单发一次；不要求 body permit、身体心跳、DDS write 或 `arm → enable`。200 ms 从 physical 在本机收到并出队有效命令后起算，到期启动 cancel 并等待有界 SDK move/stop 调用；它不是跨主机端到端年龄，也不保证 200 ms 内硬件已停止或保持。不发送零目标，不关闭串口；无同步时钟时不能用 `sender_monotonic_ns` 证明队列/网络年龄。
+> - `scripts/publish_hand_feedback_5561.py` 只是旧观测 producer，不能替代统一执行器或 health probe，且不得为其伪造 `direct_enable=true`。
+> - system/user unit 使用同一无参数入口、均 `Restart=no`，只能启动一个。tools 同步只提供 selector、health 与惰性 unit 模板，不安装或启动服务。
+> - 新 feedback 字段是严格协议扩展，部署必须同时更新 G1 runtime 与 Thor 环境的 `sonic_contract.py`；仅同步 tools 不足。
+
+当前常驻执行器 + policy 会话：
+
+```bash
+systemctl --user start revo2-physical-agent.service
+cd /home/unitree/lsy/md_wla_deploy
+python3 -B tools/md_wla_robot_session.py --enable-hands --hand-mode reuse \
+  --thor-address '<Thor数据面IPv4>'
+```
+
+独立诊断 source（正常 session 会自行管理 policy source）：
+
+```bash
+runtime/hand/venv/bin/python -I -B tools/md_wla_hand_source.py \
+  --source policy --input-endpoint 'tcp://<Thor数据面IPv4>:5560'
+```
+
+离线生成候选：
+
+```bash
+python3 -B src/md_wla_deploy_kit/revo2_unified_executor.py \
+  --source-root '<干净的895d45a源码根>' --output-root /tmp/revo2-unified-candidate
+```
+
+生成器核对 G1 基线哈希并依次应用 lifecycle、controller-ID removal 与 unified patch；输出为未提交、未安装、未启动候选。
+
+## 历史链路（以下原文已废弃，仅供事件追溯）
+
+> 当时的正式启动、停止与双手使能规则见 [正式控制器说明](md_wla_controller.md)。以下保留旧版本链路及历史记录。
 
 > 2026-10-19：r13 与手部 `895d45a7…` 修复版本已部署，重启后的双手/身体联合未使能检查通过。
 > 身体 token 交权已现场验收（2026-10-21），见 [正式控制器说明](md_wla_native_v4_controller.md)；双手实际动作仍未验证。
@@ -33,7 +70,6 @@
 | `schema` | `revo2.command.v3` |
 | `source` | `policy`（代理侧 `--expected-command-source` 必须一致） |
 | `session_id` | 本次 Thor 入口的 32 位十六进制会话；新会话会让代理先回到 disarm |
-| `controller_id` | 必须等于代理启动日志里的 `--controller-id`，否则代理拒绝整条命令 |
 | `seq` | 单调递增；代理拒绝回退或重复 |
 | `control_frame_index` | 计划内行号（0..29），`hands.*.source_frame_index` 与它一致 |
 | `lease_ms` | 固定 200 |
@@ -72,7 +108,12 @@ python tools/md_wla_robot_session.py --thor-address 192.168.103.188
    ss -ltn | grep 5555        # 期望 0.0.0.0:5555
    ```
 
-   起来后十几秒内若报 `RuntimeError: Frame didn't arrive within 1000` 并退出，是 RealSense 的 USB 链路问题，重插相机后再起。另一种失败是"在监听但没有 `frame_metadata`"（身份绑不上，Thor 侧会报 `boot ID must be a canonical UUID from /proc`），重启服务即可。
+   起来后十几秒内若报 `RuntimeError: Frame didn't arrive within 1000` 并退出，需要排查 RealSense 帧流和 USB 链路。
+   若 Thor 报相机缺少 `frame_metadata.ego_view`（旧入口报 `boot ID must be a canonical UUID from /proc`），
+   先核对 `--robot-address` 实际指向的主机：在 Thor 通过该地址读取的 `/proc/sys/kernel/random/boot_id`
+   应与当前 G1 终端读取的值相同。2026-11-03 曾观察到 `192.168.123.164` 先后对应两个系统实例，
+   其中另一个相机流没有身份字段，而实际 G1 本机相机字段完整。此时应先排查换线或重复 IP，
+   不能靠重启正确 G1 的相机修复错误目标。确认主机一致后，再检查该主机的发布入口及元数据。
 
 2. **机器人·身体控制器**（前台 TTY；起来后不要按任何键，除了下面的 `]`/`[`/`o`——`Enter` 会 fault 本次 WLA 会话）。建议放进 `tmux`，这样承载它的会话被断开也不会把它带走：
 
@@ -114,7 +155,7 @@ python tools/md_wla_robot_session.py --thor-address 192.168.103.188
    cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
    source .venv-md_wla-bridge/bin/activate
    python tools/run_entry.py md_wla_thor_start.py      --instruction '<本次任务指令>' --duration-s 10 --accept-host-observed-diagnostic      --bundle releases/md_wla-revo2-job65887-step2200/bundle
-   python tools/run_entry.py md_wla_thor_start.py      --instruction '<本次任务指令>' --duration-s 110 --accept-host-observed-diagnostic      --bundle releases/md_wla-revo2-job65887-step2200/bundle      --permit-body-actuation --permit-hand-actuation      --hand-controller-id pico-revo2-policy-r1
+   python tools/run_entry.py md_wla_thor_start.py      --instruction '<本次任务指令>' --duration-s 110 --accept-host-observed-diagnostic      --bundle releases/md_wla-revo2-job65887-step2200/bundle      --permit-body-actuation --permit-hand-actuation
    ```
 
    入口的手部模式（`arm`/`enable`/`hold`/`stop`）从它的 stdin 读入。远端驱动时把 stdin 接到命名管道即可：
@@ -134,7 +175,7 @@ python tools/md_wla_robot_session.py --thor-address 192.168.103.188
    socket、`o` 是粘滞软件停止、`Ctrl+C` 结束整次运行。`Enter` 与 `p/n/r/q/e/i` 会 fault 本次 WLA 会话。
 
 `--permit-hand-actuation` 必须与 `--permit-body-actuation` 同时给出：双手动作依赖同一条计划行、
-同一个会话，也依赖身体控制心跳。`--hand-controller-id` 只在手部许可下有效。
+同一个会话，也依赖身体控制心跳。
 
 ### 3.1 run id 握手（现场最容易踩的一条）
 
@@ -158,7 +199,7 @@ WLA 这条链的机器人侧依赖都在同一个工作空间里，可以整目�
 | `tools/` | 仓库代码副本（含 `revo2_physical_agent_launcher.py`、`md_wla_robot_start.py`） |
 | `assets/` | 不可变载荷：身体控制器二进制、decoder、相机发布脚本 |
 | `service/` | 可变运行状态与预置 unit（`revo2-physical-agent.service.policy`） |
-| `runtime/hand/revo2-sonic-integration/` | 手部代理的固定 checkout（HEAD 与启动器 `EXPECTED_COMMIT` 一致） |
+| `runtime/hand/revo2-sonic-integration/` | 手部代理源码 checkout；部署按逐文件 SHA-256 收据核对，不再要求固定 Git HEAD 或 clean 状态 |
 | `runtime/hand/venv/` | 手部 venv（离线安装：`bc_stark_sdk`/`msgpack`/`pyzmq`/`revo2_control`） |
 | `runtime/hand/runs/` | 每次启动的运行目录与触觉 WAL |
 | `experiments/` | 可弃运行证据（可随时整目录删除） |
@@ -189,8 +230,8 @@ AGX 上的手套遥操是**另一套独立副本**（`/home/unitree/revo2-sonic-
 
 - 代理侧：`accepted_mode`（是否接受 `arm`/`enable`）、`mode_reject_reason`、
   `hands.*.valid/state/fault`、`last_applied_seq`、`position_norm`（测量值，用于观测）。
-- Thor 侧：`report.json` 的 `hand_controller_id`、`hand_sent_by_mode`、`hand_commands_sent`、
-  `hand_dropped_packets`、`hand_sent_by_mode`；`hand_commands_sent` 只表示已发布，不表示物理执行。
+- Thor 侧：`report.json` 的 `hand_sent_by_mode`、`hand_commands_sent`、
+  `hand_dropped_packets`；`hand_commands_sent` 只表示已发布，不表示物理执行。
 - 两侧命令数值应一一对应：`control_frame_index` 对应计划行号，目标值等于该行的手部归一化数值。
   任何“命令已发但手上没动”的情况先查 `last_applied_seq` 与代理日志，不要靠增加发送速率解决。
 

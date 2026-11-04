@@ -1,62 +1,61 @@
 # G1 正式部署：SONIC 原生 protocol v4 + Revo2
 
+> **旧存档操作说明，不适用于当前统一手部执行器。** 本存档的入口和 runtime
+> 尚未重新发布为统一版本；本文只给出迁移完成后的当前入口形态，不授权直接运行存档载荷。
+> 不要将存档 tools 与新版 runtime 混用。新入口、常驻 reuse 和独立选源见
+> [当前手部说明](../../docs/md_wla_revo2_hand_control.md)，恢复包迁移边界见
+> [存档说明](README.md)。原二进制、源码 bundle 与历史证据保持原样。
+
 正式入口是 `md_wla_robot_session.py`，控制器位于 `assets/native-controller/`，本地参考模型位于
 `assets/sonic/`。控制器使用 SONIC 自己的 `--input-type zmq` 与 protocol v4 token 输入，
 不再有 `sonic_thor` 这类自造输入类型。权威说明见
 [控制器说明](../../docs/md_wla_native_v4_controller.md)。
 
-## 启动身体和双手
+## 当前统一手部链路
 
-机器人终端（前台交互式终端，Python 3.8 即可）：
+本存档尚未重新发布为统一 runtime，因此不要从本目录直接执行下列流程。完成新版恢复并验证后，
+机器人侧使用保留的同名入口和常驻服务：
 
 ```bash
+systemctl --user start revo2-physical-agent.service
 cd /home/unitree/lsy/md_wla_deploy
-python3 -B tools/md_wla_robot_session.py --enable-hands
+python3 -B tools/md_wla_robot_session.py --enable-hands --hand-mode reuse \
+  --thor-address '<Thor数据面IPv4>'
 ```
 
-入口检查相机帧、控制器资产结构与独占状态，启动手部代理提供实测反馈，再进入身体控制器。
-按 `]` 让控制器 ramp 到默认站姿并进入 CONTROL；确认机器人站稳。
+默认 `reuse` 先用 `md_wla_hand_health.py` 检查常驻执行器 capabilities 与连续新鲜实测，再启动
+唯一 policy source。`none` 是 deprecated 的 `reuse` 别名；`agent` 创建临时执行器 child；
+`disabled` 才是纯身体。system/user service 与临时 agent 共享独占锁，只能存在一个执行器。
+切换 policy/glove source 时只停止旧 source、启动新 source，不停止执行器或关闭 USB。
 
-Thor 终端：
+Thor 仍使用现有同名 launcher：
 
 ```bash
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
 bash tools/md_wla_thor_live.sh '<本次任务指令>'
 ```
 
-默认持续运行（`--duration-s 0`）。等 Thor 打印 `BODY_STREAM_PUBLISHING`，在机器人终端按一次
-`[`，把 decoder 的 token 来源切换成 Thor 的 v4 token。过早按键不会排队，拒绝后需重新按。
-
-手部：身体心跳 `enabled` 之后，在 **Thor 终端**逐行输入 `arm`，确认已被代理接受，再输入
-`enable`。或者加 `--auto-hand-sequence` 由入口按代理确认的模式自动推进。
-
-要在没有 Thor 动作的情况下测双手，Thor 侧追加 `--enable-at-measured-hold`：`enable` 的目标取
-代理反馈里的当前实测归一化位置，不产生动作。
+按 `]` 让身体 ramp 到默认站姿；确认站稳后，按需用 `[` 把**身体** token 来源交给 Thor。
+这两个按键和身体 heartbeat 都不授权手部。显式 `--permit-hand-actuation` 后，新鲜手部计划行
+直接单发给 policy source，不需要 `arm → enable` 或自动序列。执行器反馈只用于 health 与诊断。
 
 ## 运行及停止语义
 
 | 条件 | 身体 | 双手 |
 | --- | --- | --- |
-| 尚未按 `[` | 本地静止参考闭环（encoder + decoder） | 可 arm/enable（心跳 enabled 后） |
-| 有当前 Thor token | 用 token 驱动 decoder | 跟随同一计划行目标 |
-| token 超过 `--token-max-age-ms`（默认 500 ms） | 3 秒混合回本地静止参考 | 保持最后一个已发布目标 |
-| Thor 定时时长结束、`done`、Ctrl+C | 回本地，身体进程继续 | 保持或 disarm（见下） |
-| Thor 控制台 `STOP` | **不停**，仅停止发布 | 租约到期后 disarm |
-| 机器人 `o/O` | 粘滞软件停止 | disarm |
-| 机器人 Ctrl+C | 停止并退出控制器与本会话手部代理 | 关闭代理 |
+| 尚未按 `[` | 本地静止参考闭环（encoder + decoder） | 可接收显式 permit 下的新鲜目标 |
+| 有当前 Thor token | 用 token 驱动 decoder | 每个新计划行单发一次 |
+| token 超过 `--token-max-age-ms`（默认 500 ms） | 3 秒混合回本地静止参考 | 不续发旧目标；200 ms 无新有效命令后 cancel + SDK stop |
+| Thor 定时时长结束、`done`、Ctrl+C | 回本地，身体进程继续 | source 停止并清缓存 |
+| 显式手部 `hold` / `stop` | 不改变身体控制语义 | 按当前发送端保持/停止语义处理 |
+| 机器人 `o/O` | 粘滞软件停止 | 不能把它当作手部硬件急停证明 |
+| 机器人 Ctrl+C | 停止并退出身体会话及本次 source | 常驻执行器继续持有 USB 并发布反馈 |
 
 **没有总时长限制，没有 60 秒验证窗口，没有断流停机。** 缺 token 只意味着身体继续用本地
-静止参考闭环站立。
-
-`--token-max-age-ms` 是"一个 token 还能用多久"，不是会话寿命；它不限制运行时间。
-
-## 手部动作的前提
-
-手部代理要求身体心跳为 `enabled`，而控制器只在**有一次成功 DDS 写入且写入时间在 150 ms 内**
-时发 `enabled`。这次写入可以来自 Thor token，也可以来自本地站立闭环——所以站立完成后就能
-测双手，不需要先跑 Thor 动作。
-
-`enabled` 只证明"写入成功且新鲜"，不证明关节到位，也不是执行器确认。
+静止参考闭环站立。`--token-max-age-ms` 是一个身体 token 的有效期，不是会话寿命。
+手部 200 ms 从本机执行器收到并出队有效命令后起算；到期启动 cancel 并等待有界 SDK stop，
+不保证硬件已在 200 ms 内停止或保持，不发送零目标，也不关闭串口。整机停止仍依赖机器人本地
+停止流程与硬件急停。
 
 ## 无动作检查
 

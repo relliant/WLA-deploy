@@ -1,5 +1,9 @@
 # 本地 experiments 清理记录（2026-10-14，共三轮）
 
+> **迁移提示：** 本文是追加式历史日志，保留其中旧 `--command-source`、body run id、heartbeat、
+> `--hand-mode none` 和 unit 原文。当前手部架构与操作入口见
+> [Revo2 手部命令链](md_wla_revo2_hand_control.md)；不要把下方历史命令用于当前部署。
+
 > 这份记录原在 `experiments/cleanup-20261014-r1/`。因为本地工作区决定不再保留 `experiments/`，
 > 记录已移到这里并由 git 跟踪，以免随一次性目录一起丢失。原文未改写。
 

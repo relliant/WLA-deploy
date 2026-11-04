@@ -446,6 +446,33 @@ def test_hands_mount_on_the_rubber_hand_flange_and_point_along_the_forearm():
         assert rotated[0] == pytest.approx(1.0, abs=1e-9)
         assert rotated[1] == pytest.approx(0.0, abs=1e-9)
         assert rotated[2] == pytest.approx(0.0, abs=1e-9)
+        assert_hand_mount_basis(hand, side)
+
+
+def assert_hand_mount_basis(hand, side):
+    """Longitudinal alignment alone leaves the palm's roll unconstrained."""
+    import math
+
+    assert hand['attachment'] == f'{side}_rubber_hand'
+    assert hand['mount']['pos'] == [0.0, 0.0, 0.0]
+    w, x, y, z = hand['mount']['quat_wxyz']
+    assert math.hypot(w, x, y, z) == pytest.approx(1.0)
+    sign = -1 if side == 'left' else 1
+    palm = [1 - 2 * (y*y + z*z), 2 * (x*y + w*z), 2 * (x*z - w*y)]
+    thumb = [sign * 2 * (x*y - w*z), sign * (1 - 2 * (x*x + z*z)),
+             sign * 2 * (y*z + w*x)]
+    fingers = [2 * (x*z + w*y), 2 * (y*z - w*x), 1 - 2 * (x*x + y*y)]
+    assert palm == pytest.approx([0, sign, 0], abs=1e-9)
+    assert thumb == pytest.approx([0, 0, 1], abs=1e-9)
+    assert fingers == pytest.approx([1, 0, 0], abs=1e-9)
+
+
+@pytest.mark.skipif(not (ROOT / 'assets/viewer/hands.json').is_file(),
+                    reason='viewer assets have not been generated')
+def test_packaged_hands_have_side_specific_mounts():
+    hands = json.loads((ROOT / 'assets/viewer/hands.json').read_text())
+    for side in ('left', 'right'):
+        assert_hand_mount_basis(hands['hands'][side], side)
 
 
 @requires_sources
@@ -459,6 +486,61 @@ def test_the_urdf_placeholder_hand_is_not_drawn():
         link = next(b for b in body['bodies'] if b['name'] == f'{side}_rubber_hand')
         assert link['visuals'] == []
         assert not any(name.endswith(f'{side}_rubber_hand') for name in body['meshes'])
+
+
+@requires_sources
+def test_hand_mount_world_directions_and_wrist_yaw(tmp_path):
+    """Use real body FK: fingers down, palms inward, and one wrist rotation."""
+    import subprocess
+
+    prepare = load_module()
+    body = prepare.build_tree(G1_URDF, package_roots={}, joint_order=native_order(),
+                              mesh_prefix='body', mesh_sink={},
+                              rgba=(0.5, 0.5, 0.5, 1.0))
+    hands, _ = prepare.build_hands(REVO2)
+    payload = tmp_path / 'models.json'
+    payload.write_text(json.dumps({'body': body, 'hands': hands['hands']}))
+    script = tmp_path / 'mount.mjs'
+    script.write_text("""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { forwardKinematics, quatMultiply, quatRotate } from '%s';
+const {body, hands} = JSON.parse(fs.readFileSync('%s', 'utf8'));
+const near = (a, b, tolerance = 1e-9) =>
+  assert.ok(Math.hypot(...a.map((v, i) => v - b[i])) < tolerance,
+            JSON.stringify({actual: a, expected: b}));
+for (const side of ['left', 'right']) {
+  const hand = hands[side];
+  const sign = side === 'left' ? -1 : 1;
+  const q = body.joints.map(j => j.name === `${side}_elbow_joint` ? Math.PI / 2 : 0);
+  const flangeIndex = body.bodies.findIndex(b => b.name === hand.attachment);
+  const wristIndex = body.bodies.findIndex(b => b.name === `${side}_wrist_yaw_link`);
+  const initial = forwardKinematics(body, q);
+  const mount = hand.mount.quat_wxyz;
+  const rotation = quatMultiply(initial[flangeIndex].quat, mount);
+  near(quatRotate(rotation, [0, 0, 1]), [0, 0, -1], 0.001);
+  near(quatRotate(rotation, [1, 0, 0]), [0, sign, 0], 0.001);
+  near(quatRotate(rotation, [0, sign, 0]), [1, 0, 0], 0.001);
+
+  const yaw = 0.3;
+  q[body.joints.findIndex(j => j.name === `${side}_wrist_yaw_joint`)] = yaw;
+  const moved = forwardKinematics(body, q);
+  const movedRotation = quatMultiply(moved[flangeIndex].quat, mount);
+  const dot = Math.abs(rotation.reduce((s, v, i) => s + v * movedRotation[i], 0));
+  assert.ok(Math.abs(2 * Math.acos(Math.min(1, dot)) - yaw) < 1e-9);
+  const localYaw = [Math.cos(yaw / 2), 0, 0, Math.sin(yaw / 2)];
+  const expectedRotation = quatMultiply(
+    quatMultiply(initial[wristIndex].quat, localYaw), mount);
+  near(movedRotation, expectedRotation);
+  const flangeOffset = [0.0415, side === 'left' ? 0.003 : -0.003, 0];
+  const offset = quatRotate(moved[wristIndex].quat, flangeOffset);
+  near(moved[flangeIndex].pos, moved[wristIndex].pos.map((v, i) => v + offset[i]));
+  near(hand.mount.pos, [0, 0, 0]);
+}
+""" % ((ROOT / 'scripts/viewer_static/kinematics.mjs').as_uri(), payload))
+    result = subprocess.run(['node', str(script)], capture_output=True, text=True,
+                            timeout=120)
+    assert result.returncode == 0, result.stderr
 
 
 def test_the_hand_overlay_applies_the_declared_mount():

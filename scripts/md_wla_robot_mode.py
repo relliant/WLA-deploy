@@ -24,17 +24,16 @@ import sys
 
 DEFAULT_INTERFACE = 'eth1'
 MOTION_SWITCHER_TIMEOUT_S = 5.0
-# The body controller publishes its interlock heartbeat on this port, and only the
-# hand venv's interpreter is guaranteed to have zmq+msgpack on this robot.
+# The body controller publishes BODY diagnostic state on this port. The existing
+# hand venv interpreter is used because it has the required zmq+msgpack packages.
 WORKSPACE = Path('/home/unitree/lsy/md_wla_deploy')
 HAND_PYTHON = WORKSPACE / 'runtime/hand/venv/bin/python'
 BODY_HEARTBEAT_ENDPOINT = 'tcp://127.0.0.1:5557'
 BODY_HEARTBEAT_TOPIC = 'sonic_body_control'
 BODY_HEARTBEAT_TIMEOUT_S = 3.0
 
-# Two-key takeover: the state this prints is what the hand agent reads as
-# "body enabled". disarmed -> (]) armed while standing -> ([) enabled once the
-# streamed tokens are being applied.
+# Read-only BODY diagnostic: disarmed -> (]) armed while standing -> ([) enabled
+# once streamed body tokens are being applied. It does not authorize hand control.
 HEARTBEAT_PROBE = r'''
 import json, time, zmq, msgpack
 context = zmq.Context()
@@ -103,7 +102,7 @@ def check_mode(interface=DEFAULT_INTERFACE):
 
 
 def report_body_heartbeat(*, timeout_s=BODY_HEARTBEAT_TIMEOUT_S, heartbeat=body_heartbeat):
-    """Print the state the hand agent reads as "body enabled"; never fail on it."""
+    """Print read-only BODY controller diagnostic state; never fail on it."""
     value = heartbeat(timeout_s=timeout_s)
     if value is None:
         print('body control heartbeat: none within ' + str(timeout_s) + ' s '

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Minimal Thor live entry: the deployed Revo2 bundle, both actuation permits and
-# the pinned hand controller id are fixed here, so the operator only types the
-# instruction (and optionally a duration).
+# Minimal Thor live entry: the deployed Revo2 bundle and both actuation permits
+# are fixed here, so the operator only types the instruction (and optionally a
+# duration).
 #
 #   bash tools/md_wla_thor_live.sh '<instruction>'
 #   bash tools/md_wla_thor_live.sh '<instruction>' 110
@@ -54,5 +54,4 @@ exec python tools/run_entry.py md_wla_thor_start.py \
   --accept-host-observed-diagnostic \
   --permit-body-actuation \
   --permit-hand-actuation \
-  --hand-controller-id pico-revo2-policy-r1 \
   "$@"

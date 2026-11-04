@@ -4,9 +4,9 @@
 Requires live measured observations, an accepted hand observation mapping and
 an explicit, current Thor->robot clock map. WLA hand outputs are traced and,
 only for the Revo2 contract with explicit --permit-hand-actuation, published as
-revo2.command.v3 targets to the hand agent the operator names. This is not full
-dual-hand live_control: mode interlock (arm/enable/hold/stop) stays with the
-operator, and native hand execution is the agent's own decision. The receiver
+revo2.command.v3 targets to the hand executor. Fresh model targets publish directly;
+explicit hold/stop remain with the operator, and native hand execution is the
+executor's own decision. The receiver
 must be the separately built/qualified wla_pose native candidate, NOT the
 installed legacy pose controller. INIT, command ownership and physical stopping
 are the native controller/operator's responsibility and are not qualified by
@@ -42,14 +42,13 @@ from md_wla_observations import FIXED_BINDING_SCHEMA, BINDING_SCHEMA
 # Thor's own data-path address. Every socket this side binds uses it; only the
 # addresses of the robot wires are taken from the operator.
 FIXED_BODY_BIND = with_port(THOR_ADDRESS, BODY_TOKEN_PORT)
-# Operator interlock: no mode is entered without an explicit typed command, and
-# enable needs the agent's own arm acknowledgement first.
+# Compatibility console commands. Actuation permission belongs to the caller;
+# these modes do not grant authority to publish a fresh model row.
 HAND_OPERATOR_COMMANDS = ('arm', 'enable', 'hold', 'stop')
-ENABLE_PREVIOUS_MODES = ('arm', 'enable', 'hold')
 
 
 class ConsoleCommands:
-    """Nonblocking stdin reader for the operator hand-command interlock."""
+    """Nonblocking stdin reader for explicit operator hand commands."""
     def __init__(self, stream=None, *, accepted=HAND_OPERATOR_COMMANDS):
         self.stream = stream if stream is not None else sys.stdin
         self.accepted = tuple(accepted)
@@ -118,46 +117,10 @@ def observation_ages(source, now_ns):
 
 
 def request_hand_mode(hands, source, mode, *, now_ns=time.monotonic_ns):
-    """Publish one operator-requested mode, refusing a step the agent cannot take."""
+    """Publish a compatibility mode without body or agent-mode authorization."""
     reported, fault = hand_agent_reported(source)
-    if fault:
-        raise BridgeError('hand agent reports a global fault; refusing a hand mode request')
-    if mode == 'enable' and reported not in ENABLE_PREVIOUS_MODES:
-        return False, f'agent accepted_mode={reported}; enable waits for arm'
-    if mode == 'hold' and reported not in ('enable', 'hold'):
-        return False, f'agent accepted_mode={reported}; hold waits for enable'
     hands.request_mode(mode, now_ns=now_ns)
-    detail = f'published {mode} (agent accepted_mode={reported})'
-    if mode == 'arm' and reported != 'arm':
-        # The agent only accepts arm once the body controller's own heartbeat says
-        # enabled; saying so here is what stops an operator waiting on a request the
-        # receiver is rejecting.
-        detail += ('; arm needs the body controller enabled - press ] in its terminal, '
-                   'wait for motion, then arm again')
-    return True, detail
-
-
-def auto_hand_sequence(hands, source, *, row_available, now_ns=time.monotonic_ns):
-    """Advance arm then enable without operator typing.
-
-    An explicit --permit-hand-actuation is the operator's consent; from there the
-    two-step interlock is mechanical and is driven by measured state instead of
-    typed commands: the agent accepts arm only once the body controller reports
-    enabled, and enable only after the agent acknowledges arm. hold/stop stay
-    operator commands, and a faulted agent refuses the sequence entirely.
-    """
-    reported, fault = hand_agent_reported(source)
-    if fault:
-        raise BridgeError('hand agent reports a global fault; refusing the automatic hand sequence')
-    if not row_available:
-        return None
-    if hands.mode is None and reported == 'disarm':
-        hands.request_mode('arm', now_ns=now_ns)
-        return 'arm'
-    if hands.mode == 'arm' and reported == 'arm':
-        hands.request_mode('enable', now_ns=now_ns)
-        return 'enable'
-    return None
+    return True, f'published {mode} (agent accepted_mode={reported}, fault={fault})'
 
 
 def validate_transport(args):
@@ -318,22 +281,17 @@ def run(args, *, selection: ModelSelection | None = None):
         report['robot_command_sockets'] = 1
         console = None
         if args.permit_hand_actuation:
-            if not args.hand_controller_id:
-                raise BridgeError('--permit-hand-actuation requires --hand-controller-id from the hand agent start log')
             hands = Revo2HandCommandSender(args.hand_command_endpoint,
-                                           controller_id=args.hand_controller_id,
                                            session_id=session, permit_actuation=True)
             hands.start()
             console = ConsoleCommands()
             report.update(hand_command_endpoint=args.hand_command_endpoint,
-                          hand_controller_id=args.hand_controller_id, hand_command_session=session,
+                          hand_command_session=session,
                           hand_commands_sent=0, hand_mode=None, hand_dropped_packets=0,
-                          hand_sent_by_mode={}, hand_auto_sequence=True, robot_command_sockets=2)
-            print('HAND_COMMAND_PUBLISHING ' + args.hand_command_endpoint + ' revo2.command.v3 source=policy '
-                  'controller_id=' + args.hand_controller_id +
-                  '; arm and enable follow the body controller automatically once it reports enabled'
-                  ' (no typing needed); type hold or stop to override',
-                  flush=True)
+                          hand_sent_by_mode={}, robot_command_sockets=2)
+            print('HAND_COMMAND_PUBLISHING ' + args.hand_command_endpoint +
+                  ' revo2.command.v3 source=policy; each fresh row publishes directly under'
+                  ' --permit-hand-actuation; type hold or stop to stop hands', flush=True)
         report['startup_real_observation_warmup_requests'] = 2
         pump = InferencePump(session, clock, sink, selection=selection, robot_boot_id=args.robot_boot_id,
                              warmup_responses=2)
@@ -400,20 +358,13 @@ def run(args, *, selection: ModelSelection | None = None):
                     if row is not None:
                         hands.offer_row(row)
                     hands.tick()
-                    if pump.started:
-                        # arm -> enable follows the measured state; the explicit
-                        # --permit-hand-actuation already carried the operator's
-                        # consent, so no typing is needed for the mechanical steps.
-                        step = auto_hand_sequence(hands, source, row_available=True)
-                        if step is not None:
-                            print('hand ' + step + ': automatic (agent accepted_mode='
-                                  + str(hand_agent_reported(source)[0]) + ')', flush=True)
                 command = console.poll()
                 if command is not None:
                     if command == 'stop':
                         if hands.is_alive():
-                            print('hand stop requested; publishing disarm and closing the hand command socket',
+                            print('hand stop requested; publishing stop, clearing targets and closing',
                                   flush=True)
+                            hands.request_mode('stop')
                             hands.close()
                             report['hand_stop_requested'] = True
                         else:
@@ -488,8 +439,6 @@ def main(argv=None):
                         help='publish revo2.command.v3 hand targets to the named hand agent')
     parser.add_argument('--hand-command-endpoint', default=COMMAND_ENDPOINT,
                         help='explicit '+COMMAND_ENDPOINT+' style bind the hand agent connects to')
-    parser.add_argument('--hand-controller-id',
-                        help='the hand agent --controller-id from its start log (required with hand actuation)')
     transport = parser.add_mutually_exclusive_group(required=True)
     transport.add_argument('--session', help='legacy strict shared session')
     transport.add_argument('--fixed-endpoint', action='store_true',
@@ -510,10 +459,6 @@ def main(argv=None):
         parser.error('r3 observation binding requires its selected SHA256')
     if not args.permit_body_actuation:
         parser.error('--permit-body-actuation is required; default is no publishing')
-    if args.permit_hand_actuation and not args.hand_controller_id:
-        parser.error('--permit-hand-actuation requires --hand-controller-id')
-    if not args.permit_hand_actuation and args.hand_controller_id:
-        parser.error('--hand-controller-id requires --permit-hand-actuation')
     if not 2 <= args.duration_s <= 115:
         parser.error('duration must be finite and between 2 and 115 seconds')
     try:

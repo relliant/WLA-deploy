@@ -74,7 +74,10 @@ python3 src/md_wla_deploy_kit/sync_deployment.py --host robot \
 `tools/source-receipt.json`（含 git commit 与每文件哈希）。
 
 **它不做什么**：不写 `tools/` 之外任何路径；不传二进制、模型、venv、静态页；
-不删除目标文件；不重启服务。
+不删除目标文件；不安装、daemon-reload、enable、启动或重启服务。robot 清单虽包含
+`md_wla_hand_source.py`、`md_wla_hand_health.py` 与两份惰性 unit 模板，模板也只作为 tools 资产落盘。
+新 feedback `capabilities` 还要求同时更新 G1 runtime 和 Thor 环境的 `sonic_contract.py`；tools-only
+同步不会完成协议迁移。
 
 **拒绝策略**：目标内容与本地不同则 `refused`，除非显式 `--replace`。这是防误覆盖的
 唯一一道门，**不要习惯性加 `--replace`**——先取回主机那版做 diff，确认本地是超集
@@ -107,7 +110,8 @@ python3 src/md_wla_deploy_kit/sync_deployment.py --host robot \
 
 投递方式：
 
-- **新机器或迁移** → `restore.py`（结构检查 + 复制资产 + 重建 venv，不启动任何进程）
+- **新机器或迁移** → 使用 `src/md_wla_deploy_kit/unified_recovery.py` 生成、验证并恢复单独的统一恢复包；精确 CLI 以工具实现后的 `--help` 为准，不沿用旧参数
+- **旧 `deploy/g1/restore.py`** → hand payload 属于旧架构，当前在任何写入前 fail closed；仅保留历史只读检查与基线材料
 - **已有机器换控制器** → `install-native-v4.sh <构建目录>`（见 §6）
 
 **正式发布名**：`md_wla-g1-controller-native-v4`，profile `native_v4`，机器人路径固定为
@@ -218,8 +222,10 @@ cd /home/unitree/lsy/md_wla_deploy
 python3 -B tools/md_wla_robot_session.py --enable-hands --thor-address <thor>
 ```
 
-`md_wla_robot_session.py` 做四件事，顺序固定：查相机帧 → 起手部代理（子进程）→
-交给 `md_wla_robot_start.py` 跑前台控制器 → 会话结束时关掉手部代理。
+`md_wla_robot_session.py` 默认 `--hand-mode reuse`：查相机帧 → 用 `md_wla_hand_health.py`
+确认常驻通用执行器具备新 feedback capabilities 且实测持续新鲜 → 启动本次 policy source child →
+前台运行身体控制器。会话结束时停止 source 并清缓存，不关闭执行器 USB。
+`agent` 才创建临时 executor child；`none` 是 deprecated 的 reuse 别名；`disabled` 是纯身体。
 它不申请 sudo、不改 systemd、不改控制器二进制。
 
 资产路径由 `md_wla_controller.configure()` 注入，指向
@@ -245,8 +251,8 @@ bash tools/md_wla_thor_live.sh '<任务指令>' 0 \
   --thor-address <thor> --robot-address <robot>
 ```
 
-`md_wla_thor_live.sh` 把 bundle、两个 `--permit-*`、手部 controller id **写死在文件里**，
-因为这些是操作者的授权声明，不该由便利参数隐含。指令之后的参数原样转发给
+`md_wla_thor_live.sh` 把 bundle 和两个 `--permit-*` **写死在文件里**；两个 permit
+是操作者的授权声明，不该由便利参数隐含。指令之后的参数原样转发给
 `md_wla_thor_start.py`。
 
 `run_entry.py` 只是把 `tools/` 加进导入路径后转交同名脚本，方便从部署根直接跑。
@@ -263,10 +269,11 @@ bash tools/md_wla_thor_live.sh '<任务指令>' 0 \
 | 2 | 机器人 | 按 `]` | 此时才 ramp 到默认站姿并进 CONTROL；按键前不是站立保持 |
 | 3 | Thor | `md_wla_thor_live.sh` | 需要 `--permit-body-actuation`（脚本已含）；日志出现 `BODY_STREAM_PUBLISHING` |
 | 4 | 机器人 | 按 `[` | 交权：decoder 的 token 来源切到 Thor v4；状态行出现 `source=thor_token` |
-| 5 | Thor | `arm` → `enable` | 需要 `--permit-hand-actuation`（脚本已含）；可加 `--auto-hand-sequence` 自动推进 |
+| 5 | Thor/G1 source | 新手部计划行单发 | 只需要显式 `--permit-hand-actuation`；不需要 arm 或身体交权 |
 
-完成第 2 步站稳后、尚未做第 4 步时，身体由**本地静止参考闭环**控制；按 `[` 之后才消费 token。
-`[` 必须由操作者在机器人终端手动按，`--auto-hand-sequence` 仅自动推进手部 arm/enable。
+完成第 2 步站稳后、尚未做第 4 步时，身体由**本地静止参考闭环**控制；按 `[` 之后才消费身体 token。
+`[` 必须由操作者在机器人终端手动按，但它不再是手部发送前置。手部 200 ms 无新有效命令时
+cancel + SDK stop；不保证物理保持，不发送零目标，不关闭串口。
 没有新 token 时自动回到本地参考，**不停机、无总时长限制**。
 
 `--token-max-age-ms`（默认 500）是「一个 token 还能用多久」，不是会话寿命。
@@ -277,12 +284,66 @@ bash tools/md_wla_thor_live.sh '<任务指令>' 0 \
 
 ---
 
+### 7.3 通用手部离线恢复包
+
+从冻结 bundle 重建固定源码基线，再生成完整统一 runtime 与 robot/Thor 配套文件。所有输入和输出
+都必须是本地绝对路径，output 必须不存在；不连接 G1：
+
+```bash
+python3 src/md_wla_deploy_kit/unified_recovery.py build \
+  --output /absolute/new/package-dir \
+  --assets /absolute/local/assets-dir \
+  --site /absolute/local/site.json \
+  --robot-runtime /absolute/local/robot-runtime.tar.gz
+python3 src/md_wla_deploy_kit/unified_recovery.py verify \
+  --package /absolute/new/package-dir
+python3 src/md_wla_deploy_kit/unified_recovery.py restore \
+  --package /absolute/new/package-dir \
+  --destination /absolute/new/root \
+  --camera-python /absolute/python3.8
+```
+
+`build` 默认使用 `deploy/g1/components/revo2-source.bundle`、`aarch64`、`cpython-310`；可显式覆盖
+`--baseline-bundle`、`--machine`、`--python-abi`。`restore` 可用 `--expected-machine` /
+`--expected-abi` 加严校验。成功分别打印 `UNIFIED_RECOVERY_BUILT`、
+`UNIFIED_RECOVERY_VERIFIED` 与恢复 JSON；任何拒绝打印 `UNIFIED_RECOVERY_REFUSED`。
+
+恢复后的完整源码树位于 `runtime/hand/revo2-sonic-integration`，不带 `.git`；不能只把 launcher
+或一个 `sonic_contract.py` 塞进旧 venv。manifest/回执记录实际工具字节及 dirty/untracked 来源，
+选定的 assets/site/runtime 只是显式本地输入，不能称为当前板端快照。manifest 证明清单内完整性，
+**不证明包的来源真实性**；build/verify/restore 只接受操作者已通过可信本地渠道取得并核对的包，
+使用前还必须在包外认证 package/manifest 来源并信任显式本地输入。Thor contract 是带哈希交付物，
+结果明确标为 `pending-environment-installation`；外部 Python、模型和 viewer 环境不在包内。restore
+会为 ABI 检查与 venv provisioning 执行包内 `runtime/python3.10` 和操作者提供的 camera Python；
+verify 通过不表示这些可执行文件可信。restore 绝不调用 executor main、SDK 或设备入口。该工具不安装/启动服务，不做设备或网络测试，因此不声称物理通过。
+ARM 目标上的真实 restore 尚未执行，当前只用合成离线恢复测试覆盖目录结构与拒绝条件。
+
+2026-11-04 的首个候选 `deploy/recovery/revo2-unified-20261104/` 已被后续验证修复取代；该目录是
+保留的 **v1 历史产物，不得恢复或发布**（约 570 MB，605 个 manifest 文件记录）。
+v1 的 `manifest.json` SHA-256 是
+`c8136d44e06f41ccff7244aaf8a174291c8fde817f51958536b0d490ee958e32`，只用于识别并拒绝旧产物。
+
+验证修复后的当前离线候选是 `deploy/recovery/revo2-unified-20261104-v2/`（约 570 MB，605 个
+manifest 文件记录）。它不是独立自包含归档：`unified_recovery.py` 不在 payload 内，verify/restore 必须
+组合使用**当前仓库侧** `src/md_wla_deploy_kit/unified_recovery.py` 与该 v2 payload；单独复制 payload
+不能得到恢复工具。其 `manifest.json` SHA-256 是
+`db60ac969fa7c3595254737a1d251d336191ebd3632b04dcf2bacaa29c083687`，协议 SHA-256 是
+`48ba1d1f5a3389964689616e5e0e608fd45ccd8dfbe2af2c46904ed2d421c83d`。离线 verify 通过，当前
+robot/Thor `build_sources()` 均为 `MATCH`。`tests/deploy_kit/` 结果为 187 passed、1 skipped，包含
+合成成功恢复、合法 camera 外部解释器链接、staging 到最终路径重定位、晚发现悬空链接清理/拒绝，
+以及 ABI/平台/既有目标/篡改/来源检查。ABI 探测使用临时 staging，失败会清理且不会发布最终
+destination；这不等于执行过程完全没有临时写入。
+
+v2 的 build 输入明确选自 `deploy/g1/assets/`、`deploy/g1/deploy/site.json` 和
+`deploy/g1/components/robot-runtime.tar.gz`；它们是归档/本地输入，不是经认证的当前板端状态。
+候选没有在 ARM 目标实际恢复，未安装、未启动、未连接硬件或网络、未做服务或物理验收；Thor 环境待安装。
+
 ## 9. 每层怎么验证
 
 | 层 | 命令 | 证明什么 | 不证明什么 |
 | --- | --- | --- | --- |
 | L1 | `sync_deployment.py --check` | 主机代码与本仓库逐字节一致 | 运行中的进程已重载新代码 |
-| L2 | `restore.py --check-engines` / `install-native-v4.sh` 的内建检查 | 资产结构完整、库可解析、引擎可加载 | 物理动作正确 |
+| L2 | `unified_recovery.py` 的离线 verify / restore 校验或 `install-native-v4.sh` 的内建检查 | manifest、哈希、协议/平台契约或控制器资产检查通过 | 物理动作正确、服务已安装或启动 |
 | L3 | `uv pip freeze` 与清单比对 | 依赖版本符合冻结值 | 运行时无 CUDA 错误 |
 | L4 | `md_wla_thor_ops.py status` | bundle 已加载、接口就绪 | 推理正确、任务有效 |
 | L4 | `md_wla_thor_ops.py recorded-smoke` | 录制输入能得到响应 | 数值一致性、物理控制 |
@@ -367,7 +428,8 @@ bash tools/md_wla_thor_live.sh '<任务指令>' 0 \
 | `src/md_wla_deploy_kit/prepare_viewer_assets.py` | URDF → viewer JSON + gzip STL |
 | `src/md_wla_deploy_kit/prepare_viewer_replay.py` | 控制器 CSV 日志 → 回放时间线 |
 | `deploy/g1/install-native-v4.sh` | 控制器原子安装与回滚备份 |
-| `deploy/g1/restore.py` | 迁移恢复（结构检查 + 重建 venv） |
+| `src/md_wla_deploy_kit/unified_recovery.py` | 统一执行器离线包的 build / verify / restore（精确 CLI 以实现为准） |
+| `deploy/g1/restore.py` | 旧载荷历史入口；当前恢复在写入前 fail closed |
 | `deploy/*-runtime.txt` | 四个环境的冻结清单 |
 | `scripts/md_wla_robot_session.py` | 机器人侧唯一入口 |
 | `scripts/md_wla_thor_live.sh` | Thor 侧唯一入口（许可证写在文件里） |

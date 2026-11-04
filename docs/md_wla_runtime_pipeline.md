@@ -58,7 +58,7 @@ token；部署新版目标遥测后可以另外读到机器人产生的关节目
 | 身体线发送 | Thor | **50 Hz** | 当前计划行的 64 维 token | 1552 字节 ZMQ 包（TCP） |
 | decoder | 机器人 | **50 Hz** | token + 10 帧历史（994 维） | 29 维关节残差 |
 | 电机命令 | 机器人 | 50 Hz | 关节残差 | `rt/lowcmd` PD 目标 |
-| 手部线 | Thor → 机器人 | **20 Hz 心跳** | 6+6 通道 | msgpack 命令包 |
+| 手部线 | Thor → G1 source → 本机执行器 | **每个新目标行单发** | 6+6 通道 | msgpack 命令包 |
 
 ---
 
@@ -370,11 +370,11 @@ kd[i]        = kds[i];
 
 | 事件 | 身体 | 手部 |
 | --- | --- | --- |
-| 未按 `[` | 本地 encoder + decoder 闭环站立 | 心跳 `enabled` 后可 arm/enable |
-| token 新鲜（≤500 ms） | 用 token 驱动 decoder | 跟随同一计划行 |
-| token 超龄 | **3 s 混合**回本地静止参考 | 保持最后已发布目标 |
-| Thor 停止发布 | 同「超龄」 | 租约 200 ms 到期后 disarm |
-| 机器人 `o`/`O` | 粘滞软件停止 | disarm |
+| 未按 `[` | 本地 encoder + decoder 闭环站立 | hand permit 独立；不要求身体交权或 arm |
+| token 新鲜（≤500 ms） | 用 token 驱动 decoder | 新计划行由 policy source 单发 |
+| token 超龄 | **3 s 混合**回本地静止参考 | 不由身体状态隐式续发或保持 |
+| Thor 停止发布 | 同「超龄」 | 200 ms 后 cancel + SDK stop |
+| 机器人 `o`/`O` | 粘滞软件停止 | 不替代手部/硬件停止流程 |
 
 「混合」是 `RepeatableSourceBlend`：起点取**最后一次成功写入的 `q_target`**（150 ms 内），
 否则取最新实测 `q`，在 3 s 内插值到静止参考。所以回退是**主动动作**，不是冻结关节。
@@ -386,41 +386,42 @@ encoder 仍在接收真实反馈，所以是**闭环站立**，能抗小幅扰�
 
 ## 11. 阶段 9：手部支路（另一条线）
 
-手部和身体走**两条完全独立的线**，只有一处耦合：计划行同时携带两者。
+手部和身体走**两条独立的线**。模型计划可以同时包含两者，但手部授权和执行不再以身体
+permit、身体心跳、DDS write 或交权状态为前置。G1 上的独立 source selector 每次只接 policy
+或 glove 一个上游，再转发到 physical executor 固定的本机端点。
 
 | 项 | 身体 | 手部 |
 | --- | --- | --- |
-| 端口 | 5556 | 5560 |
+| 端口 | 5556 | 上游 Thor/AGX `:5560` → G1 `tcp://127.0.0.1:5560` |
 | 协议 | ZMQ + protocol v4 裸字节 | msgpack `revo2.command.v3` |
-| 频率 | 50 Hz | 20 Hz 心跳（50 ms） |
-| 租约 | 500 ms（本地判龄） | **200 ms**（代理侧强制） |
+| 频率 | 50 Hz | 每个新目标行单发，无 heartbeat 重发 |
+| 超时 | 500 ms（本地判龄） | **200 ms** 后 cancel + SDK stop |
 | 目标形状 | 64 维 token | 6+6 归一化通道 |
-| 失效行为 | 回本地参考 | 代理自行 disarm |
+| 失效行为 | 回本地参考 | 不保证保持、不发零目标、不关闭串口 |
 
 手部命令包的关键字段：
 
 ```python
-{'schema': 'revo2.command.v3', 'session_id': ..., 'controller_id': ...,
+{'schema': 'revo2.command.v3', 'session_id': ...,
  'seq': ..., 'control_frame_index': ..., 'sender_monotonic_ns': ...,
  'lease_ms': 200, 'mode': 'enable',
  'hands': {'left':  {'target': [6 floats], 'valid': True,  'source_frame_index': ...},
            'right': {'target': [6 floats], 'valid': True,  'source_frame_index': ...}}}
 ```
 
-三道门：
+命令协议不再携带 controller ID；会话切换与防重放只使用 `session_id` 和单调 `seq`。
 
-1. **使能门**：`--enable-hands` 且身体心跳 `enabled` 且 150 ms 内有一次成功 DDS 写入
-   且 token 来源或本地 encoder 在跑。
-2. **模式门**：`arm` 必须在 `enable` 之前，且代理要先回报 `accepted_mode=arm`。
-3. **租约门**：命令包 200 ms 内没续，代理回 disarm。
+当前只有两道独立门：
 
-`target_source` 有三种：
+1. **来源与许可门**：G1 只运行一个 `md_wla_hand_source.py`；policy 发送端必须显式给出
+   `--permit-hand-actuation`。不要求 `--permit-body-actuation`，也没有 `arm` 或身体心跳前置。
+2. **时效门**：每个新计划行只发一次。200 ms 内没有下一条有效命令时执行器取消并调用 SDK stop。
 
-| 值 | 含义 |
-| --- | --- |
-| `plan_row` | 目标来自当前计划行（正常抓取路径） |
-| `hold_last_target` | 计划行超过 300 ms，保持最后目标 |
-| `measured_hold` | `--enable-at-measured-hold`：目标取实测位置，不动作 |
+source session 变化或停止会清除缓存；不会用 `hold_last_target`、`measured_hold` 或 heartbeat 给旧目标续期。
+这里的 200 ms 是 physical executor 从本机收到并出队有效命令后起算的 cancel 租约，不是跨主机
+端到端消息年龄，也不是“200 ms 内硬件已停止”的保证。到期后执行器启动 cancel，并等待有界的
+SDK move/stop 调用。队列和网络没有同步时钟保证，不能从 sender 的 `sender_monotonic_ns` 证明其年龄。
+SDK stop 是软件取消请求，不证明手已物理停止或保持，也不会发送零目标或关闭 USB 串口。
 
 六通道到 11 个手部关节的映射在**代理侧**，用各关节自身的限位等比缩放；
 Thor 只负责把 `[0,1]` 六通道送到。所以手部动作的精确性取决于代理的标定，
@@ -437,8 +438,10 @@ Thor 只负责把 `[0,1]` 六通道送到。所以手部动作的精确性取决
 | 推理往返 | 442 ms（我实测） | 超过 1 s 则计划过期，`late_responses += 1` |
 | 身体发送间隙 | 20 ms | 超过 500 ms 则接收端判龄超时 |
 | token 年龄 | ≤ 500 ms | 回本地参考 |
-| 手部心跳 | 50 ms | 超过 200 ms 代理 disarm |
-| 计划行有效期 | 300 ms（手部用） | 转 `hold_last_target` |
+| 手部新目标 | 新计划行到达时单发 | 200 ms 本地租约到期则启动 cancel + 有界 SDK stop¹ |
+| 手部旧目标 | 不续租、不缓存重放 | 无保持、零目标或串口关闭保证 |
+
+¹ 从 physical 本机收到/出队有效命令起算；不是端到端年龄或 200 ms 内硬件已停止保证。
 
 **推理延迟 442 ms 而计划窗 1 s**：只要推理稳定在 1 s 内，行网格就能连续覆盖。
 一旦超过 1 s，计划在到达时就已过期，`plans late` 会增长，身体开始反复回退——这正是
@@ -504,7 +507,7 @@ viewer 单独显示 raw 数值、plan row、年龄及 active/inactive。当前 b
 ## 15. 一句话记忆
 
 > **模型根据新观测连续推理，每份输出是从观测时间起 1 s、30 Hz 的 latent 计划（64 维 token + 6+6 手部），
-> Thor 按 50 Hz 把它铺到身体线、按 20 Hz 心跳铺到手部线；
+> Thor 按 50 Hz 把它铺到身体线；手部 policy source 对每个新目标行单发到本机通用执行器，不做 heartbeat 重发；
 > 机器人用自己的 decoder 把 token 和 10 帧历史解成 29 个关节残差，
 > 乘上按电机 armature 反推的 action_scale、加回默认站姿，最后以纯 PD 位置控制下发电机。**
 

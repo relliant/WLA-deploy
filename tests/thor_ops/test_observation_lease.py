@@ -10,11 +10,12 @@ default is unchanged and that a relaxed limit never skips a wire.
 No host, socket, model or serial device is touched.
 """
 import importlib.util
+from pathlib import Path
 import sys
 import time
-from pathlib import Path
 
 import pytest
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
@@ -59,6 +60,30 @@ def build(limit_ms, *, camera_ms=10, body_ms=10, hands_ms=10, feedback_ms=10, ho
     stub.feedback_cache = Cache()
     stub.feedback_cache.received_ns = now - feedback_ms * 1_000_000
     return stub, now
+
+
+def test_legacy_body_packet_without_gravity_keeps_state41_path():
+    stub = Stub()
+    stub.binding = {"schema": observations.BINDING_SCHEMA, "session_id": "s",
+                    "controller_boot_id": "boot"}
+    stub.config = {"body_joint_names": [f"j{i}" for i in range(29)]}
+    stub.clock_map = Clock()
+    stub.clock_map.robot_boot_id = "x"
+    stub.clock_map.offset_ns = 0
+    stub.clock_map.uncertainty_ns = 0
+    stub.body = []
+    stub.body_index = -1
+    raw = {"schema": observations.BODY_SCHEMA, "session_id": "s",
+           "controller_boot_id": "boot", "index": 0,
+           "timestamp_semantics": "robot_monotonic_dds_receive",
+           "sensor_capture_time_verified": False,
+           "body_joint_names": stub.config["body_joint_names"],
+           "body_q_unit": "radian", "body_dq_unit": "radian_per_second",
+           "source_monotonic_ns": 1, "published_monotonic_ns": 2,
+           "body_q": [0.0] * 29, "body_dq": [0.0] * 29}
+    stub._body(raw, 3)
+    assert len(stub.body) == 1
+    assert not hasattr(stub, "latest_body_state44")
 
 
 def test_deployment_default_is_500_and_200_restores_the_contract():

@@ -348,11 +348,13 @@ def test_ground_truth_capture_sends_no_robot_command(tmp_path):
     assert report['physical_execution']['status'] == 'not_attempted'
 
 
-def test_hands_are_gated_by_the_live_body_heartbeat():
+def test_hands_are_independent_of_the_live_body_heartbeat():
     class Hands:
         mode = 'enable'
         last_row = {'index': 1}
-        rows, ticks, modes = [], 0, []
+
+        def __init__(self):
+            self.rows, self.ticks, self.modes = [], 0, []
 
         def offer_row(self, row):
             self.rows.append(row)
@@ -373,23 +375,22 @@ def test_hands_are_gated_by_the_live_body_heartbeat():
     row = {'index': 1, 'frame_index': 1, 'left_radians': [0.2] * 6,
            'right_radians': [0.8] * 6}
     hands = Hands()
-    replay.publish_replay_hands(hands, Guard(False), row, None, object(), START_NS)
-    assert hands.rows == [] and hands.ticks == 0
-    assert hands.modes == ['disarm'], 'losing readiness must disarm, not hold'
+    replay.publish_replay_hands(hands, row, None, object())
+    assert hands.rows == [row] and hands.ticks == 1
+    assert hands.modes == []
 
     hands = Hands()
-    replay.publish_replay_hands(hands, Guard(True), row, None, object(), START_NS)
+    replay.publish_replay_hands(hands, row, None, object())
     assert hands.rows == [row] and hands.ticks == 1
 
 
-class AutoHands:
-    """Records the mode requests the automatic arm/enable interlock would send."""
+class RecordingHands:
+    """Record direct targets and explicit operator mode requests."""
 
-    def __init__(self, *, mode=None, can_enable=False):
+    def __init__(self, *, mode=None):
         self.mode = mode
         self.last_row = None
         self.requests = []
-        self.can_enable = lambda now: can_enable
         self.target_source = 'plan_row'
         self.rows = []
         self.ticks = 0
@@ -416,84 +417,42 @@ class AlwaysReadyGuard:
         return True
 
 
-def test_auto_hand_sequence_arms_then_enables_after_a_rejected_arm():
-    """The standard Thor entry auto-arms, so replay must offer the same path."""
+def test_fresh_target_does_not_insert_arm_or_enable_handshake():
     row = {'index': 1, 'frame_index': 1, 'left_radians': [0.2] * 6,
            'right_radians': [0.8] * 6}
-    hands = AutoHands(mode=None)
-    state = {'next_ns': 0, 'block': None}
-    lines = []
-
-    def publish(source, now=START_NS):
-        return replay.publish_replay_hands(
-            hands, AlwaysReadyGuard(), row, None, source, now,
-            print_line=lines.append, auto=state)
-
-    publish(_agent_source('disarm'))
-    assert hands.requests == ['arm']
-
-    # A first arm can be rejected while the heartbeat settles: the agent still
-    # reports disarm, so arm is re-sent rather than matched by nothing.
-    state['next_ns'] = 0
-    publish(_agent_source('disarm'))
-    assert hands.requests == ['arm', 'arm']
-
-    # Enable waits for a live target instead of raising during an ordinary gap.
-    state['next_ns'] = 0
-    publish(_agent_source('arm'))
-    assert hands.requests == ['arm', 'arm']
-    assert state['block'] == 'no_target'
-
-    hands.can_enable = lambda now: True
-    state['next_ns'] = 0
-    publish(_agent_source('arm'))
-    assert hands.requests == ['arm', 'arm', 'enable']
-    assert any('automatic' in line for line in lines)
-
-
-def test_auto_hands_recover_when_the_local_mode_is_ahead_of_the_agent():
-    """A local 'enable' the agent no longer honours must re-arm, not stall.
-
-    The sender's mode is optimistic, so a command-lease expiry leaves mode
-    'enable' while the agent reports 'disarm'. Gating arm on that local mode
-    matched neither branch and the hands stayed down until the operator typed
-    disarm or restarted the run.
-    """
-    hands = AutoHands(mode='enable')
-    state = {'next_ns': 0, 'block': None}
-    lines = []
-
-    replay.advance_auto_hands(hands, _agent_source('disarm'), state, START_NS,
-                              print_line=lines.append)
-
-    assert hands.requests == ['arm'], 'the stale local mode must not block the arm'
-    assert hands.mode == 'arm'
-    assert any('automatic' in line for line in lines)
-
-
-def test_a_typed_command_overrides_the_automatic_hand_sequence():
-    row = {'index': 1, 'frame_index': 1, 'left_radians': [0.2] * 6,
-           'right_radians': [0.8] * 6}
-    hands = AutoHands(mode='enable')
-    state = {'next_ns': 0, 'block': None}
-    replay.publish_replay_hands(hands, AlwaysReadyGuard(), row, 'disarm',
-                                _agent_source('disarm'), START_NS,
-                                print_line=lambda line: None, auto=state)
-    assert hands.requests == ['disarm'], 'the operator command must win'
-    assert hands.mode is None
-
-
-def test_auto_hands_do_nothing_without_the_body_heartbeat():
-    class NotReadyGuard:
-        def body_ready(self, now):
-            return False
-
-    hands = AutoHands(mode=None)
-    state = {'next_ns': 0, 'block': None}
-    replay.publish_replay_hands(hands, NotReadyGuard(), None, None,
-                                _agent_source('disarm'), START_NS,
-                                print_line=lambda line: None, auto=state)
+    hands = RecordingHands(mode=None)
+    replay.publish_replay_hands(hands, row, None, _agent_source('disarm'))
+    assert hands.rows == [row]
     assert hands.requests == []
+
+
+@pytest.mark.parametrize('command', ['disarm', 'stop'])
+def test_explicit_stop_or_disarm_prevents_a_same_tick_target(command):
+    row = {'index': 1, 'frame_index': 1, 'left_radians': [0.2] * 6,
+           'right_radians': [0.8] * 6}
+    hands = RecordingHands(mode='enable')
+    replay.publish_replay_hands(hands, row, command, _agent_source('disarm'))
+    assert hands.requests == [command]
+    assert hands.rows == []
+
+
+def test_explicit_hold_is_preserved_and_feedback_is_diagnostic():
+    hands = RecordingHands(mode='enable')
+    lines = []
+    replay.publish_replay_hands(
+        hands, None, 'hold', _agent_source('disarm', fault='diagnostic'),
+        print_line=lines.append)
+    assert hands.requests == ['hold']
+    assert 'agent accepted_mode=disarm' in lines[0]
+    assert 'fault=diagnostic' in lines[0]
+
+
+def test_no_row_ticks_freshness_without_synthesizing_a_target():
+    hands = RecordingHands(mode=None)
+    replay.publish_replay_hands(hands, None, None, _agent_source('disarm'))
+    assert hands.requests == []
+    assert hands.rows == []
+    assert hands.ticks == 1
 
 
 def test_live_replay_refuses_when_the_body_permission_is_withdrawn(tmp_path):
@@ -511,12 +470,12 @@ def _live_argv(*extra):
 
 
 def test_live_defaults_keep_the_startup_command_short():
-    """Auto arm and the reviewed paths are defaults, not startup noise."""
+    """Reviewed paths and permits remain defaults without an auto-hand mode."""
     args = replay.build_parser().parse_args(_live_argv())
-    assert args.auto_hand_sequence is True
+    assert not hasattr(args, 'auto_hand_sequence')
     assert args.permit_body_actuation is True, 'consent lives in the reviewed entry'
     assert args.permit_hand_actuation is True
-    assert args.hand_controller_id == replay.DEFAULT_HAND_CONTROLLER_ID
+    assert not hasattr(args, 'hand_controller_id')
     assert args.site is None and args.observation_binding is None
     replay.resolve_live_paths(args)
     assert args.site == Path('/run/20261030/site.json')
@@ -530,8 +489,8 @@ def test_live_defaults_keep_the_startup_command_short():
     assert args.body_bind == with_port(address, BODY_TOKEN_PORT)
     assert args.hand_command_endpoint == with_port(address, HAND_COMMAND_PORT)
 
-    manual = replay.build_parser().parse_args(_live_argv('--no-auto-hand-sequence'))
-    assert manual.auto_hand_sequence is False, 'manual control must stay reachable'
+    with pytest.raises(SystemExit):
+        replay.build_parser().parse_args(_live_argv('--auto-hand-sequence'))
     withheld = replay.build_parser().parse_args(
         _live_argv('--no-permit-body-actuation', '--no-permit-hand-actuation'))
     assert withheld.permit_body_actuation is False

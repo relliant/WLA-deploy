@@ -80,10 +80,16 @@ THOR_FILES = (
     'md_wla_revo2_prompt.py',
     'md_wla_canonical_diagnostics.py',
     'wla_model_selection.py',
+    # Optional current live branch selected by md_wla_thor_start.py and explicitly
+    # admitted by run_entry.py. Keep its dirty/untracked bytes in the same receipt.
+    'gr00t_official_client.py',
 )
 ROBOT_FILES = ('md_wla_addresses.py', 'md_wla_site.py', 'md_wla_controller.py', 'md_wla_robot_start.py', 'md_wla_robot_session.py',
                'stop_native.py', 'revo2_physical_agent_launcher.py', 'md_wla_robot_mode.py',
-               'md_wla_local_stand.py', 'md_wla_thor_follow.py')
+               'md_wla_local_stand.py', 'md_wla_thor_follow.py',
+               'md_wla_hand_source.py', 'md_wla_hand_health.py')
+# Templates are copied as inert tools assets, never installed into systemd here.
+SERVICE_TEMPLATES = ('revo2-physical-agent.service', 'revo2-physical-agent.user.service')
 # Deployment assets are data, not code, but they are still exactly one copy per
 # host and are verified the same way.
 ASSETS = {'thor': ('md_wla_brainco_hand_mapping.json',), 'robot': ()}
@@ -179,6 +185,8 @@ def local_files(host):
     names = tuple(THOR_FILES if host == 'thor' else ROBOT_FILES)
     sources = {name: LOCAL_DIR / name for name in names}
     sources.update({name: ASSET_DIR / name for name in ASSETS[host]})
+    if host == 'robot':
+        sources.update({name: Path(__file__).parent / name for name in SERVICE_TEMPLATES})
     missing = sorted(str(p) for p in sources.values() if not p.is_file())
     if missing:
         raise SystemExit('missing local source: ' + ', '.join(missing))

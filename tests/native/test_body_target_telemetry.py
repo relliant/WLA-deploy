@@ -100,9 +100,15 @@ struct LowCmd_ {
   auto& mode_machine() { return machine; }
   auto& crc() { return checksum; }
 };
+struct ImuState {
+  std::array<double, 4> quaternion_{{1.0, 0.0, 0.0, 0.0}};
+  const auto& quaternion() const { return quaternion_; }
+};
 struct LowState {
   std::array<Motor, 29> motors{};
+  ImuState imu{};
   const auto& motor_state() const { return motors; }
+  const auto& imu_state() const { return imu; }
 };
 std::uint32_t Crc32Core(std::uint32_t*, std::size_t) { return 123; }
 namespace sonic { namespace signal_stop {

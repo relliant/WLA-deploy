@@ -20,30 +20,51 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import sys
 import time
 from urllib.parse import urlsplit
 import uuid
-import sys
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import md_wla_body_control as body
-import md_wla_clock_probe as probe
-import md_wla_revo2_live as revo2
-import md_wla_stream_runtime as runtime
 from md_wla_addresses import (
-    BODY_OBSERVATION_PORT, BODY_TOKEN_PORT, CAMERA_PORT, HAND_COMMAND_PORT, HAND_FEEDBACK_PORT,
-    ROBOT_ADDRESS, THOR_ADDRESS, ipv4, parse_ipv4, with_port,
+    BODY_OBSERVATION_PORT,
+    BODY_TOKEN_PORT,
+    CAMERA_PORT,
+    HAND_COMMAND_PORT,
+    HAND_FEEDBACK_PORT,
+    ROBOT_ADDRESS,
+    THOR_ADDRESS,
+    ipv4,
+    parse_ipv4,
+    with_port,
 )
-from md_wla_site import settings
 from md_wla_brainco_confirmed_mapping import ConfirmedIdentityMapping
+import md_wla_clock_probe as probe
 from md_wla_live_control import load_clock
 from md_wla_observations import (
-    DEFAULT_HAND_STATE_HOLD_MS, DEFAULT_OBSERVATION_LEASE_MS, FIXED_BINDING_SCHEMA, MAX_AGE_NS,
-    MAX_HAND_STATE_HOLD_MS, MAX_OBSERVATION_LEASE_MS, body_snapshot, camera_snapshot,
+    DEFAULT_HAND_STATE_HOLD_MS,
+    DEFAULT_OBSERVATION_LEASE_MS,
+    FIXED_BINDING_SCHEMA,
+    MAX_AGE_NS,
+    MAX_HAND_STATE_HOLD_MS,
+    MAX_OBSERVATION_LEASE_MS,
+    body_snapshot,
+    camera_snapshot,
     validate_binding,
 )
+from md_wla_plan_bridge import (
+    MODEL_URL,
+    BridgeError,
+    http_call,
+    read_json,
+    save_json,
+    validate_receipt,
+)
+from md_wla_site import settings
+import md_wla_stream_runtime as runtime
 from wla_model_selection import ModelSelection, load_selection
-from md_wla_plan_bridge import MODEL_URL, BridgeError, http_call, read_json, save_json, validate_receipt
+
 
 ROOT = Path('/home/nvidia/lsy/md_wla_depoly/g1_brainco')
 HAND_MAPPING = Path(__file__).with_name('md_wla_brainco_hand_mapping.json')
@@ -75,8 +96,12 @@ No physical-control, safe-stop, numerical-parity or task-success claim follows.
 
 
 def checked_hands(raw):
-    from revo2_control.sonic_contract import validate_feedback, TopologyFeedbackPacket, feedback_hand
     from md_wla.deploy.brainco.hand_mapping import feedback_measurements_ready
+    from revo2_control.sonic_contract import (
+        TopologyFeedbackPacket,
+        feedback_hand,
+        validate_feedback,
+    )
     packet = validate_feedback(raw)
     if not isinstance(packet, TopologyFeedbackPacket) or not feedback_measurements_ready(packet):
         raise BridgeError('native v3 readiness requires both real measured hands without faults')
@@ -85,6 +110,27 @@ def checked_hands(raw):
         if not 0 <= packet.agent_monotonic_ns-stamp < MAX_AGE_NS:
             raise BridgeError('hand measurement is stale at its source')
     return dict(hand_session_id=packet.session_id, hand_agent_boot_id=packet.agent_boot_id)
+
+
+def camera_identity(raw, endpoint):
+    """Name the camera wire when its identity is missing, before clock probing."""
+    frames = raw.get('frame_metadata')
+    metadata = frames.get('ego_view') if isinstance(frames, dict) else None
+    if not isinstance(metadata, dict):
+        raise BridgeError('camera on ' + endpoint + ' has no frame_metadata.ego_view; '
+                          'verify --robot-address reaches the intended G1 and its '
+                          'camera publisher includes identity metadata')
+    try:
+        robot_boot = probe.boot_id(metadata.get('host_boot_id'))
+    except probe.ProbeError as error:
+        raise BridgeError('camera on ' + endpoint + ' has missing or invalid '
+                          'frame_metadata.ego_view.host_boot_id; verify the G1 '
+                          'address and camera publisher') from error
+    stream_id = metadata.get('stream_id')
+    if not isinstance(stream_id, str) or not stream_id:
+        raise BridgeError('camera on ' + endpoint + ' has missing or invalid '
+                          'frame_metadata.ego_view.stream_id')
+    return dict(robot_boot_id=robot_boot, camera_stream_id=stream_id)
 
 
 def discover_sources(robot_address=ROBOT_ADDRESS, freshness_ns=MAX_AGE_NS):
@@ -105,11 +151,7 @@ def discover_sources(robot_address=ROBOT_ADDRESS, freshness_ns=MAX_AGE_NS):
                 if raw is None:
                     continue
                 if name == 'camera':
-                    metadata = raw.get('frame_metadata', {}).get('ego_view', {})
-                    identity = dict(robot_boot_id=probe.boot_id(metadata.get('host_boot_id')),
-                                    camera_stream_id=metadata.get('stream_id'))
-                    if not isinstance(identity['camera_stream_id'], str) or not identity['camera_stream_id']:
-                        raise BridgeError('camera stream identity is unavailable')
+                    identity = camera_identity(raw, sources_by_name[name][0])
                     camera_snapshot(raw, identity, 'ego_view')
                 elif name == 'body':
                     identity = dict(controller_boot_id=raw.get('controller_boot_id'),
@@ -209,13 +251,6 @@ def check_options(args):
             raise BridgeError('--viewer-port must be between 1 and 65535')
         if not args.viewer_bind:
             raise BridgeError('--viewer-bind must name an address')
-    if args.permit_hand_actuation:
-        if not args.permit_body_actuation:
-            raise BridgeError('hand commands require the body stream of this same entry: add --permit-body-actuation')
-        if not args.hand_controller_id:
-            raise BridgeError('--permit-hand-actuation requires --hand-controller-id from the hand agent start log')
-    elif args.hand_controller_id:
-        raise BridgeError('--hand-controller-id requires --permit-hand-actuation')
 
 
 def resolve_data_addresses(args):
@@ -254,7 +289,8 @@ def run(args, *, selection: ModelSelection | None = None):
         with mapping_path.open('xb') as stream:
             stream.write(calibration_bytes)  # preserve original confirmation bytes
         report['hand_mapping_status'] = mapping.status
-        validate_receipt(http_call('/receipt'), selection)
+        if not getattr(args, 'gr00t_policy_host', None):
+            validate_receipt(http_call('/receipt'), selection)
         freshness_ns = args.observation_lease_ms * 1_000_000
         identities = discover_sources(robot_address, freshness_ns)
         save_json(output/'source_identities.json', identities)
@@ -304,18 +340,14 @@ def run(args, *, selection: ModelSelection | None = None):
                 observation_binding_sha256=hashlib.sha256(binding_path.read_bytes()).hexdigest(),
                 permit_hand_actuation=args.permit_hand_actuation,
                 hand_command_endpoint=args.hand_command_endpoint or with_port(thor_address, HAND_COMMAND_PORT),
-                hand_controller_id=args.hand_controller_id,
-                auto_hand_sequence=args.auto_hand_sequence,
                 enable_at_measured_hold=args.enable_at_measured_hold,
                 viewer=args.viewer,
                 viewer_port=args.viewer_port,
                 viewer_bind=args.viewer_bind,
                 viewer_assets=args.viewer_assets)
             report.update(hand_actuation_permitted=args.permit_hand_actuation,
-                          hand_controller_id=args.hand_controller_id,
                           hand_command_endpoint=args.hand_command_endpoint if args.permit_hand_actuation else None)
-            report.update(auto_hand_sequence=args.auto_hand_sequence,
-                          enable_at_measured_hold=args.enable_at_measured_hold,
+            report.update(enable_at_measured_hold=args.enable_at_measured_hold,
                           viewer=args.viewer, viewer_bind=args.viewer_bind,
                           viewer_port=args.viewer_port)
             renewal_index = 0
@@ -343,8 +375,14 @@ def run(args, *, selection: ModelSelection | None = None):
                 save_json(new_binding_path, new_binding)
                 return new_clock, new_site, new_binding_path
 
-            from md_wla_continuous_control import run as run_continuous
-            code = run_continuous(entry_args, selection=selection, refresh_clock=refresh_clock)
+            if getattr(args, 'gr00t_policy_host', None):
+                from gr00t_official_client import run_existing_session_live
+                code = run_existing_session_live(entry_args, selection=selection,
+                    policy_host=args.gr00t_policy_host, policy_port=args.gr00t_policy_port,
+                    prompt=args.instruction, refresh_clock=refresh_clock)
+            else:
+                from md_wla_continuous_control import run as run_continuous
+                code = run_continuous(entry_args, selection=selection, refresh_clock=refresh_clock)
         else:
             code = runtime.run_capture(entry_args, selection=selection)
         report.update(completed=code == 0, entry_exit_code=code, capture_output=str(entry_args.output))
@@ -375,17 +413,16 @@ def main(argv=None):
                              'camera pairing and ends the run one lease later')
     parser.add_argument('--accept-host-observed-diagnostic', action='store_true')
     parser.add_argument('--permit-body-actuation', action='store_true')
+    parser.add_argument('--gr00t-policy-host',
+                        help='use the official GR00T PolicyClient loop with the existing live session')
+    parser.add_argument('--gr00t-policy-port', type=int, default=5550)
     parser.add_argument('--permit-hand-actuation', action='store_true',
-                        help='also publish Revo2 hand targets; requires --permit-body-actuation')
+                        help='publish fresh Revo2 hand targets during live body actuation; ignored '
+                             'by capture mode and requires --permit-body-actuation')
     parser.add_argument('--hand-command-endpoint',
                         help='explicit tcp://<ipv4>:<port> bind the hand agent connects to '
                              '(default: this run\'s --thor-address with port ' +
                              str(HAND_COMMAND_PORT) + ')')
-    parser.add_argument('--hand-controller-id',
-                        help='the hand agent --controller-id from its start log')
-    parser.add_argument('--auto-hand-sequence', action='store_true',
-                        help='after the body heartbeat is enabled, advance arm then enable '
-                             'from the agent acknowledged mode instead of waiting for typing')
     parser.add_argument('--enable-at-measured-hold', action='store_true',
                         help='allow an enable whose target is the measured hand position, so the '
                              'hands can be tested while the body merely stands. Off by default.')

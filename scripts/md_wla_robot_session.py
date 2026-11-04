@@ -1,28 +1,12 @@
 #!/usr/bin/env python3
-"""One robot-side command for a WLA operator session (Python >= 3.8, stdlib only).
+"""Robot-side WLA session (Python >= 3.8, stdlib only).
 
-Checks the camera, starts the hand agent as its own child, then runs the existing
-foreground body controller, and stops the agent (which stops the hands) when the
-session ends. No sudo, no systemd, no change to the controller binary or to the
-controller entry's own gates: this wrapper calls
-``tools/md_wla_robot_start.py`` with session hooks, so asset checks, the startup
-lock, endpoint exclusivity, argv and the controller lifecycle stay in one place.
-
-Why not fold the hand stack into the controller entry: the hand agent owns the two
-hand serial ports and the 200 ms command lease, arm/enable/hold interlock and the
-owner-stdin stop path, all qualified separately in the vendored hand checkout. It
-stays a separate process. Two things make the ordering painless:
-
-* the launcher skips the body-control heartbeat read when given
-  ``--body-control-run-id``, so with a pinned run id the agent does not depend on
-  the controller at all (start order stops mattering), and
-* the launcher already owns the agent's stdin and closes it on SIGTERM/SIGINT, so
-  the hands stop the same way systemd stops them today.
-
-Single owner: agent mode refuses to start while either the system or user systemd
-unit is active. Use ``--hand-mode none`` to reuse an independently managed agent;
-the session then neither starts nor stops it. Agent mode reports
-``serial_ports_opened: true`` and names the child it started.
+Reuse the persistent, source-neutral hand executor by default. This session owns
+only its policy source relay, which stops on exit without closing the executor's
+USB ports. Explicit ``--hand-mode agent`` owns a temporary executor for maintenance;
+``none`` remains a deprecated alias for reuse, while ``disabled`` is body-only.
+Body startup locks, motor permissions and controller lifecycle remain in the
+existing controller entry. No systemd unit is started, stopped or modified here.
 """
 from __future__ import annotations
 
@@ -40,17 +24,18 @@ import time
 # Sibling tools: robot-side entries import each other by path, like run_entry.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import md_wla_robot_start as entry
-from md_wla_addresses import HAND_FEEDBACK_PORT, THOR_ADDRESS, ipv4, parse_ipv4
+from md_wla_addresses import HAND_COMMAND_PORT, HAND_FEEDBACK_PORT, THOR_ADDRESS, ipv4, parse_ipv4, with_port
 from md_wla_site import ROOT, settings
 
 HAND_PYTHON = ROOT / 'runtime/hand/venv/bin/python'
 HAND_LAUNCHER = ROOT / 'tools/revo2_physical_agent_launcher.py'
 HAND_UNIT = 'revo2-physical-agent.service'
+HAND_SOURCE = ROOT / 'tools/md_wla_hand_source.py'
+HAND_HEALTH = ROOT / 'tools/md_wla_hand_health.py'
+SOURCE_READY_MARKERS = ('HAND_SOURCE_READY:',)
 CAMERA_PORT = 5555
 CAMERA_SERVICE = 'composed_camera_server.service'
-DEFAULT_HAND_CONTROLLER_ID = 'pico-revo2-policy-r1'
-# Same value as the controller entry's default: the agent's --run-id must equal the
-# controller's, so the field pairing is one shared constant instead of two arguments.
+# This run id belongs only to the body controller, never to the hand executor.
 DEFAULT_BODY_CONTROL_RUN_ID = entry.DEFAULT_BODY_CONTROL_RUN_ID
 READY_MARKERS = ('revo2.physical_agent_ready.v3', 'physical_agent_ready')
 ERROR_MARKERS = ('revo2.physical_agent_error.v1', 'physical_agent_error')
@@ -171,20 +156,32 @@ def unit_is_active(unit=HAND_UNIT, runner=subprocess.run):
     return False
 
 
-def hand_agent_argv(controller_id, body_control_run_id, thor_address):
-    """The launcher argv: pinned run id and address, so the controller is irrelevant."""
-    if not controller_id:
-        raise ValueError('a hand controller id is required in agent mode')
-    return [str(HAND_PYTHON), '-I', '-B', str(HAND_LAUNCHER),
-            '--command-source', 'policy',
-            '--controller-id', controller_id,
-            '--body-control-run-id', body_control_run_id,
-            '--thor-address', parse_ipv4(thor_address, '--thor-address')]
+def hand_agent_argv():
+    """Exactly the same source-neutral entry as the persistent service."""
+    return [str(HAND_PYTHON), '-I', '-B', str(HAND_LAUNCHER)]
+
+
+def hand_source_argv(thor_address):
+    host = parse_ipv4(thor_address, '--thor-address')
+    return [str(HAND_PYTHON), '-I', '-B', str(HAND_SOURCE),
+            '--source', 'policy', '--input-endpoint', with_port(host, HAND_COMMAND_PORT)]
+
+
+def hand_service_health(timeout_s):
+    """Probe fresh feedback and running executor capability, not systemd state."""
+    argv = [str(HAND_PYTHON), '-I', '-B', str(HAND_HEALTH), '--timeout-s', str(timeout_s)]
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s + 5)
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, 'hand health probe failed: ' + str(error)
+    detail = (result.stdout or result.stderr).strip()
+    return result.returncode == 0, detail or 'hand health probe returned no detail'
 
 
 class HandAgent:
     """The launcher as this session's child: tee its output, ready, stop cleanly."""
     def __init__(self, argv, log_path):
+        self.ready_markers = READY_MARKERS
         self.argv = list(argv)
         self.log_path = Path(log_path)
         self.process = None
@@ -218,7 +215,7 @@ class HandAgent:
                 text = line.decode('utf-8', 'replace').strip()
                 if not text:
                     continue
-                if self.ready_line is None and any(m in text for m in READY_MARKERS):
+                if self.ready_line is None and any(m in text for m in self.ready_markers):
                     self.ready_line = text
                     self.ready.set()
                 if self.error_line is None and any(m in text for m in ERROR_MARKERS):
@@ -263,29 +260,55 @@ class HandAgent:
 
     def stop(self, timeout_s=DEFAULT_HAND_STOP_TIMEOUT_S, sleep=time.sleep):
         """SIGTERM the launcher (it closes the agent's stdin), then SIGKILL."""
-        if self.process is None or self.process.poll() is not None:
+        if self.process is None:
             self._close()
             return 'already_exited'
-        try:
-            self.process.terminate()
-        except OSError:
-            return 'terminate_failed'
+        already_exited = self.process.poll() is not None
+        if not already_exited:
+            try:
+                self.process.terminate()
+            except ProcessLookupError:
+                pass
+            except OSError:
+                return 'terminate_failed'
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            if self.process.poll() is not None:
+            if self.process.poll() is not None and not self._group_running():
                 self._close()
-                return 'stopped_by_sigterm'
+                return 'already_exited' if already_exited else 'stopped_by_sigterm'
             sleep(0.2)
         try:
             # Only this launcher's new process group: do not leave an agent or
             # serial worker behind when the owner cannot complete shutdown.
             os.killpg(self.process.pid, signal.SIGKILL)
             self.process.wait(timeout=10.0)
-            outcome = 'killed_after_timeout'
+            # An exited launcher does not prove its serial-owning children
+            # exited. A process in uninterruptible USB I/O may survive SIGKILL
+            # until the kernel call returns; never report it as cleaned up.
+            deadline = time.monotonic() + 2.0
+            while self._group_running() and time.monotonic() < deadline:
+                sleep(0.05)
+            outcome = 'cleanup_unconfirmed' if self._group_running() else 'killed_after_timeout'
+        except ProcessLookupError:
+            outcome = 'cleanup_unconfirmed' if self._group_running() else 'already_exited'
         except (OSError, subprocess.SubprocessError):
             outcome = 'kill_failed'
         self._close()
         return outcome
+
+    def _group_running(self, proc_root=Path('/proc')):
+        """Only this launcher's new session/group; zombies own no serial fd."""
+        for path in proc_root.iterdir():
+            if not path.name.isdigit():
+                continue
+            try:
+                fields = (path / 'stat').read_text().rsplit(')', 1)[1].split()
+                state, group, sid = fields[0], int(fields[2]), int(fields[3])
+            except (OSError, ValueError, IndexError):
+                continue
+            if group == sid == self.process.pid and state not in ('Z', 'X'):
+                return True
+        return False
 
     def _close(self):
         try:
@@ -359,17 +382,60 @@ class SessionHooks(entry.SessionHooks):
         print('hand agent stop: ' + outcome, flush=True)
 
 
+class SourceSessionHooks(SessionHooks):
+    """Own the selected input, not the persistent executor or its serial ports."""
+    def __init__(self, *, source_argv, reuse, **kwargs):
+        super().__init__(**kwargs)
+        self.source_argv = list(source_argv)
+        self.reuse = reuse
+        self.source = None
+
+    def before_controller(self, report, out):
+        try:
+            if self.reuse:
+                report.update(hand_agent_started=False, serial_ports_opened=False,
+                              services_changed=False, hand_agent_reused=True)
+            else:
+                super().before_controller(report, out)
+            ok, detail = hand_service_health(self.ready_timeout_s)
+            report.update(hand_service_healthy=ok, hand_service_health=detail)
+            if not ok:
+                raise ValueError('unified hand service is not healthy: ' + detail)
+            self.source = HandAgent(self.source_argv, Path(out) / 'hand-source.log')
+            self.source.ready_markers = SOURCE_READY_MARKERS
+            self.source.start()
+            ok, detail = self.source.wait_ready(self.ready_timeout_s)
+            report.update(hand_source_started=True, hand_source_argv=self.source_argv,
+                          hand_source_pid=self.source.process.pid, hand_source_ready=ok)
+            if not ok:
+                raise ValueError('hand source relay not ready: ' + detail)
+        except BaseException:
+            # The controller entry calls before_controller outside its run/finally.
+            self.after_controller(report, out)
+            raise
+
+    def after_controller(self, report, out):
+        try:
+            if self.source is not None:
+                report['hand_source_stop'] = self.source.stop(self.stop_timeout_s)
+                self.source = None
+        finally:
+            if not self.reuse:
+                super().after_controller(report, out)
+
+
 def check_session_preconditions(*, hand_mode, expect_controller):
     """Everything the controller entry does not already check for itself."""
     if hand_mode == 'agent' and unit_is_active():
         raise ValueError('systemd already runs ' + HAND_UNIT + ': the hand ports have one '
-                         'owner at a time; reuse that agent with --hand-mode none '
+                         'owner at a time; reuse that agent with --hand-mode reuse '
                          '(the controller session will not stop the service)')
-    if hand_mode == 'agent':
-        if not HAND_PYTHON.is_file():
-            raise ValueError('missing hand interpreter ' + str(HAND_PYTHON))
-        if not HAND_LAUNCHER.is_file():
-            raise ValueError('missing hand launcher ' + str(HAND_LAUNCHER))
+    if hand_mode != 'disabled':
+        for path in (HAND_PYTHON, HAND_SOURCE, HAND_HEALTH):
+            if not path.is_file():
+                raise ValueError('missing hand tool ' + str(path))
+    if hand_mode == 'agent' and not HAND_LAUNCHER.is_file():
+        raise ValueError('missing hand launcher ' + str(HAND_LAUNCHER))
 
 
 def forwarded_argv(args):
@@ -400,18 +466,16 @@ def _main(argv=None, *, controller_profile='continuous'):
                              'explicit start action, so the flag is no longer required; it is '
                              'still forwarded to the controller entry, whose own gate stays')
     parser.add_argument('--enable-hands', action='store_true',
-                        help='permit the native body heartbeat to authorize Thor hand commands')
+                        help='legacy compatibility flag; hands no longer use body authorization')
     parser.add_argument('--body-control-run-id', default=DEFAULT_BODY_CONTROL_RUN_ID,
-                        help='the pinned 32-hex run id shared with the hand agent '
+                        help='body controller run id only '
                              '(default: ' + DEFAULT_BODY_CONTROL_RUN_ID + ')')
     parser.add_argument('--thor-address', type=ipv4,
                         help='explicit IPv4 of the Thor host (default: ' + THOR_ADDRESS + ')')
-    parser.add_argument('--hand-controller-id', default=DEFAULT_HAND_CONTROLLER_ID,
-                        help='must equal the Thor --hand-controller-id (default: '
-                             + DEFAULT_HAND_CONTROLLER_ID + ')')
-    parser.add_argument('--hand-mode', choices=('agent', 'none'), default='agent',
-                        help='agent: start the hand agent as this session child (default); '
-                             'none: reuse an external hand agent without starting or stopping it')
+    parser.add_argument('--hand-mode', choices=('reuse', 'agent', 'none', 'disabled'), default='reuse',
+                        help='reuse (default): probe persistent executor and own only policy relay; '
+                             'agent: temporary executor for maintenance; none: old alias for reuse; '
+                             'disabled: body only, no hand probe or relay')
     parser.add_argument('--initial-observation-wait-s', type=int,
                         help='forwarded to the controller entry (0 = wait indefinitely)')
     parser.add_argument('--session',
@@ -424,20 +488,29 @@ def _main(argv=None, *, controller_profile='continuous'):
     parser.add_argument('--dry-run', action='store_true',
                         help='print both argv sets and the checks; start nothing')
     args = parser.parse_args(argv)
+    if args.hand_mode == 'none':
+        print('--hand-mode none is deprecated; using reuse (not body-only)', file=sys.stderr)
+        args.hand_mode = 'reuse'
+    for name in ('frames_timeout_s', 'hand_ready_timeout_s', 'hand_stop_timeout_s'):
+        value = getattr(args, name)
+        if not 0 < value < float('inf'):
+            parser.error(name.replace('_', '-') + ' must be positive and finite')
     thor_address = parse_ipv4(args.thor_address or settings().get('thor_address', THOR_ADDRESS), '--thor-address')
     args.thor_address = thor_address
     if controller_profile == 'continuous':
         from md_wla_controller import configure
-        configure(args.enable_hands, target_entry=entry)
+        configure(False, target_entry=entry)
 
     if args.dry_run:
         ok, detail = camera_check(frames_timeout_s=args.frames_timeout_s,
                                   probe_frames=not args.no_camera_frames_check)
         print('camera check: ' + ('ok - ' if ok else 'FAILED - ') + detail, flush=True)
         if args.hand_mode == 'agent':
-            print('would start hand agent: ' + shlex.join(
-                hand_agent_argv(args.hand_controller_id, args.body_control_run_id, thor_address)),
-                flush=True)
+            print('would start hand agent: ' + shlex.join(hand_agent_argv()), flush=True)
+        elif args.hand_mode == 'reuse':
+            print('would reuse and probe persistent unified hand service', flush=True)
+        if args.hand_mode != 'disabled':
+            print('would start hand source: ' + shlex.join(hand_source_argv(thor_address)), flush=True)
         print('would run controller entry: python tools/md_wla_robot_start.py ' +
               shlex.join(forwarded_argv(args)), flush=True)
         if ok and controller_profile == 'continuous':
@@ -457,15 +530,17 @@ def _main(argv=None, *, controller_profile='continuous'):
         if not ok:
             return 1
         hooks = None
-        if args.hand_mode == 'agent':
-            hooks = SessionHooks(
-                argv=hand_agent_argv(args.hand_controller_id, args.body_control_run_id, thor_address),
+        if args.hand_mode != 'disabled':
+            hooks = SourceSessionHooks(
+                argv=hand_agent_argv(), source_argv=hand_source_argv(thor_address),
+                reuse=args.hand_mode == 'reuse',
                 ready_timeout_s=args.hand_ready_timeout_s,
                 stop_timeout_s=args.hand_stop_timeout_s)
-            print('hand agent argv: ' + shlex.join(hooks.argv), flush=True)
+            print('hand executor: ' + ('reuse persistent service' if hooks.reuse else
+                                      shlex.join(hooks.argv)), flush=True)
+            print('hand source argv: ' + shlex.join(hooks.source_argv), flush=True)
         else:
-            print('hand agent: externally managed; this session will not start or stop it',
-                  flush=True)
+            print('hands disabled for this session; no probe or source relay', flush=True)
         code = entry.main(forwarded_argv(args), hooks=hooks)
         return code
     except ValueError as error:

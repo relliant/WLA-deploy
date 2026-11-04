@@ -4,7 +4,9 @@ No host, no bundle weights, no installed md_wla package and no socket: the fake
 ZMQ module records what the sender would publish, and every packet is checked
 against the pinned receiver contract source in ``assets/``.
 """
+import ast
 import importlib.util
+import inspect
 import json
 import os
 from pathlib import Path
@@ -36,10 +38,10 @@ body_control = load("md_wla_body_control")
 stream_runtime = load("md_wla_stream_runtime")
 launcher = load("revo2_physical_agent_launcher")
 
+from revo2_control.sonic_agent_state import DualHandAgentState  # noqa: E402
 from revo2_control.sonic_contract import validate_command  # noqa: E402
 
 SESSION = "0123456789abcdef0123456789abcdef"
-CONTROLLER = "pico-revo2-physical-service-20261015T120000Z"
 
 
 def staged_rows(count=4, *, left=0.25, right=0.75):
@@ -109,7 +111,6 @@ def make_sender(zmq=None, **overrides):
     zmq = zmq or FakeZMQ()
     sender = revo2.Revo2HandCommandSender(
         overrides.pop("endpoint", revo2.COMMAND_ENDPOINT),
-        controller_id=overrides.pop("controller_id", CONTROLLER),
         session_id=overrides.pop("session_id", SESSION),
         permit_actuation=overrides.pop("permit_actuation", True),
         permit_measured_hold=overrides.pop("permit_measured_hold", False),
@@ -164,7 +165,7 @@ def test_measured_state_staging_is_only_used_without_a_calibrated_mapping():
 
 @pytest.mark.parametrize("mode", ["disarm", "arm", "hold", "stop"])
 def test_non_enable_modes_never_carry_a_motor_target(mode):
-    packet = revo2.command_packet(mode, session_id=SESSION, controller_id=CONTROLLER, seq=0,
+    packet = revo2.command_packet(mode, session_id=SESSION, seq=0,
                                   control_frame_index=0, sender_monotonic_ns=1)
     checked = validate_command(packet)
     assert checked.mode == mode and checked.source == "policy" and checked.lease_ms == 200
@@ -175,17 +176,18 @@ def test_non_enable_modes_never_carry_a_motor_target(mode):
 
 def test_enable_carries_both_hand_targets_in_the_pinned_wire_form():
     targets = {"left": [0.1] * 6, "right": [0.9] * 6}
-    packet = revo2.command_packet("enable", session_id=SESSION, controller_id=CONTROLLER, seq=7,
+    packet = revo2.command_packet("enable", session_id=SESSION, seq=7,
                                   control_frame_index=11, sender_monotonic_ns=5, targets=targets)
     checked = validate_command(packet)
     assert checked.control_frame_index == 11 and checked.seq == 7
     assert checked.actuated_sides == ("left", "right")
+    assert "controller_id" not in packet
     assert packet["hands"]["left"]["source_frame_index"] == 11
     assert packet["hands"]["right"]["target"] == [0.9] * 6
 
 
 def test_command_packet_refuses_unsafe_or_incomplete_inputs():
-    common = dict(session_id=SESSION, controller_id=CONTROLLER, seq=0,
+    common = dict(session_id=SESSION, seq=0,
                   control_frame_index=0, sender_monotonic_ns=1)
     with pytest.raises(body_control.BridgeError):
         revo2.command_packet("enable", **common)
@@ -194,15 +196,15 @@ def test_command_packet_refuses_unsafe_or_incomplete_inputs():
     with pytest.raises(body_control.BridgeError):
         revo2.command_packet("arm", **{**common, "session_id": "not-hex"})
     with pytest.raises(body_control.BridgeError):
-        revo2.command_packet("arm", **{**common, "controller_id": ""})
-    with pytest.raises(body_control.BridgeError):
         revo2.command_packet("arm", **{**common, "seq": -1})
-    with pytest.raises(body_control.BridgeError):
-        revo2.command_packet("arm", **{**common, "controller_id": 7})
+    assert "controller_id" not in inspect.signature(revo2.command_packet).parameters
+    assert "controller_id" not in inspect.signature(
+        revo2.Revo2HandCommandSender
+    ).parameters
 
 
 def test_pinned_receiver_contract_rejects_a_tampered_packet():
-    packet = revo2.command_packet("enable", session_id=SESSION, controller_id=CONTROLLER, seq=1,
+    packet = revo2.command_packet("enable", session_id=SESSION, seq=1,
                                  control_frame_index=1, sender_monotonic_ns=1,
                                  targets={"left": [0.0] * 6, "right": [0.0] * 6})
     validate_command(packet)
@@ -214,6 +216,41 @@ def test_pinned_receiver_contract_rejects_a_tampered_packet():
     unknown["extra"] = 1
     with pytest.raises(Exception):
         validate_command(unknown)
+    legacy_id = json.loads(json.dumps(packet))
+    legacy_id["controller_id"] = "sender-a"
+    with pytest.raises(Exception):
+        validate_command(legacy_id)
+
+
+def test_receiver_tracks_session_without_controller_identity_state():
+    state = DualHandAgentState(
+        command_schema="revo2.command.v3",
+        expected_command_lease_ms=200,
+        expected_source="policy",
+    )
+    arm = revo2.command_packet(
+        "arm",
+        session_id=SESSION,
+        seq=0,
+        control_frame_index=0,
+        sender_monotonic_ns=1,
+    )
+    state.ingest(arm, received_monotonic_ns=1)
+    assert state.accepted_mode == "arm"
+
+    enable = revo2.command_packet(
+        "enable",
+        session_id=SESSION,
+        seq=1,
+        control_frame_index=3,
+        sender_monotonic_ns=2,
+        targets={"left": [0.25] * 6, "right": [0.75] * 6},
+    )
+    state.ingest(enable, received_monotonic_ns=2)
+    assert state.accepted_mode == "enable"
+    assert state.session_id == SESSION
+    assert not hasattr(state, "controller_id")
+    assert state.left.pending_seq == state.right.pending_seq == 1
 
 
 def test_hand_targets_require_six_normalized_values():
@@ -228,42 +265,59 @@ def test_hand_targets_require_six_normalized_values():
         revo2.hand_targets({"left_radians": [float("nan")] * 6}, "left")
 
 
-def test_sender_stays_silent_until_the_operator_requests_a_mode():
+def test_sender_publishes_a_fresh_row_without_an_operator_mode_handshake():
     sender, zmq = make_sender()
     sender.tick(now_ns=lambda: 0)
-    sender.offer_row(row(0))
-    assert zmq.sock.sent == [] and sender.mode is None
-    assert sender.sent_packets == 0
+    assert sender.offer_row(row(0), now_ns=lambda: 0) is True
+    packet = decode(zmq.sock.sent[-1])
+    assert packet["mode"] == "enable" and sender.mode == "enable"
+    assert packet["hands"]["left"]["target"] == [0.2] * 6
+    assert sender.sent_packets == 1
 
 
 def test_sender_refuses_a_bind_that_is_not_its_own_explicit_endpoint():
     # A wired link changes the address, so another explicit IPv4 is legitimate;
     # the properties that must hold are: no name/wildcard, no other wire's port.
-    wired = revo2.Revo2HandCommandSender("tcp://10.42.0.2:5560", controller_id=CONTROLLER,
-                                         session_id=SESSION, permit_actuation=True, zmq_module=FakeZMQ())
+    wired = revo2.Revo2HandCommandSender(
+        "tcp://10.42.0.2:5560",
+        session_id=SESSION,
+        permit_actuation=True,
+        zmq_module=FakeZMQ(),
+    )
     assert wired.endpoint == "tcp://10.42.0.2:5560"
     for endpoint in ("tcp://0.0.0.0:5560", "tcp://robot.local:5560",
                      "tcp://192.168.103.188:5556",
                      "tcp://192.168.103.188:not-a-port", "tcp://192.168.103.188:18077"):
         with pytest.raises(body_control.BridgeError):
-            revo2.Revo2HandCommandSender(endpoint, controller_id=CONTROLLER, session_id=SESSION,
-                                        permit_actuation=True, zmq_module=FakeZMQ())
+            revo2.Revo2HandCommandSender(
+                endpoint,
+                session_id=SESSION,
+                permit_actuation=True,
+                zmq_module=FakeZMQ(),
+            )
     with pytest.raises(body_control.BridgeError):
-        revo2.Revo2HandCommandSender(revo2.COMMAND_ENDPOINT, controller_id=CONTROLLER,
-                                    session_id=SESSION, permit_actuation=False, zmq_module=FakeZMQ())
+        revo2.Revo2HandCommandSender(
+            revo2.COMMAND_ENDPOINT,
+            session_id=SESSION,
+            permit_actuation=False,
+            zmq_module=FakeZMQ(),
+        )
     with pytest.raises(body_control.BridgeError):
-        revo2.Revo2HandCommandSender(revo2.COMMAND_ENDPOINT, controller_id="", session_id=SESSION,
-                                    permit_actuation=True, zmq_module=FakeZMQ())
+        revo2.Revo2HandCommandSender(
+            revo2.COMMAND_ENDPOINT,
+            session_id="",
+            permit_actuation=True,
+            zmq_module=FakeZMQ(),
+        )
 
 
-def test_sender_mode_sequence_is_pinned_and_enable_needs_a_plan_row():
+def test_compatibility_modes_do_not_authorize_or_restore_model_targets():
     sender, zmq = make_sender()
     assert sender.request_mode("arm", now_ns=lambda: 10)
     assert sender.request_mode("hold", now_ns=lambda: 11) is not None
     with pytest.raises(body_control.BridgeError):
         sender.request_mode("enable", now_ns=lambda: 12)
-    sender.offer_row(row(0))
-    assert sender.request_mode("enable", now_ns=lambda: 13)
+    assert sender.offer_row(row(0), now_ns=lambda: 13) is True
     assert sender.sent_by_mode == {"arm": 1, "hold": 1, "enable": 1}
     packets = [decode(p) for p in zmq.sock.sent]
     assert [p["mode"] for p in packets] == ["arm", "hold", "enable"]
@@ -274,13 +328,14 @@ def test_sender_mode_sequence_is_pinned_and_enable_needs_a_plan_row():
         validate_command(packet)
 
 
-def test_offer_row_publishes_targets_only_while_enabled():
+def test_offer_row_publishes_each_new_target_directly_and_only_once():
     sender, zmq = make_sender()
     sender.request_mode("arm", now_ns=lambda: 0)
-    assert sender.offer_row(row(1)) is None
-    assert len(zmq.sock.sent) == 1  # the arm packet only
-    sender.request_mode("enable", now_ns=lambda: 1)
-    assert sender.offer_row(row(2, left=0.9, right=0.1)) is True
+    first = row(1)
+    assert sender.offer_row(first, now_ns=lambda: 1) is True
+    assert sender.offer_row(first, now_ns=lambda: 2) is None
+    assert len(zmq.sock.sent) == 2  # compatibility arm plus one model row
+    assert sender.offer_row(row(2, left=0.9, right=0.1), now_ns=lambda: 3) is True
     latest = decode(zmq.sock.sent[-1])
     assert latest["mode"] == "enable" and latest["control_frame_index"] == 2
     assert latest["hands"]["left"]["target"] == [0.9] * 6
@@ -295,16 +350,16 @@ def test_offer_row_refuses_anything_but_an_emitted_tick():
             sender.offer_row(bad)
 
 
-def test_heartbeat_renews_only_after_the_lease_safe_interval():
+def test_tick_never_renews_arm_or_model_targets_as_fresh_commands():
     sender, zmq = make_sender()
     sender.request_mode("arm", now_ns=lambda: 0)
     assert len(zmq.sock.sent) == 1
-    assert sender.tick(now_ns=lambda: revo2.HEARTBEAT_NS - 1) is None
+    assert sender.tick(now_ns=lambda: revo2.HEARTBEAT_NS) is None
     assert len(zmq.sock.sent) == 1
-    assert sender.tick(now_ns=lambda: revo2.HEARTBEAT_NS) == revo2.HEARTBEAT_NS
-    assert len(zmq.sock.sent) == 2
-    assert decode(zmq.sock.sent[-1])["mode"] == "arm"
-    # A silent sender (no requested mode) never renews anything.
+    sender.offer_row(row(0), now_ns=lambda: revo2.HEARTBEAT_NS + 1)
+    before = len(zmq.sock.sent)
+    assert sender.tick(now_ns=lambda: revo2.HEARTBEAT_NS * 2) is None
+    assert len(zmq.sock.sent) == before
     silent, silent_zmq = make_sender()
     assert silent.tick(now_ns=lambda: 10 ** 12) is None
     assert silent_zmq.sock.sent == []
@@ -325,21 +380,18 @@ def test_sender_close_publishes_disarm_and_stops_the_socket():
     assert sender.tick(now_ns=lambda: 2) is None
 
 
-def test_saturated_queue_drops_a_packet_instead_of_blocking():
+def test_saturated_queue_drops_a_packet_without_tick_retrying_it():
     sender, zmq = make_sender(FakeZMQ(fail_send=True))
     assert sender.request_mode("arm", now_ns=lambda: 0) is False
     assert sender.sent_packets == 0 and sender.sent_by_mode == {}
     assert sender.dropped_packets == 1 and sender.last_send_error
-    # A dropped attempt still paces the heartbeat: no busy retry against a
-    # saturated subscriber queue.
     sender.tick(now_ns=lambda: 0)
-    assert sender.dropped_packets == 1
     sender.tick(now_ns=lambda: revo2.HEARTBEAT_NS)
-    assert sender.dropped_packets == 2
+    assert sender.dropped_packets == 1
     assert sender.seq == 0  # a dropped packet never advances the wire sequence
 
 
-def test_hand_mode_requests_wait_for_the_agent_acknowledgement():
+def test_hand_mode_requests_do_not_use_agent_feedback_as_authorization():
     class Sensors:
         def __init__(self, packet):
             self.latest_feedback = None if packet is None else (packet, 0)
@@ -349,25 +401,18 @@ def test_hand_mode_requests_wait_for_the_agent_acknowledgement():
             self.modes = []
 
         def request_mode(self, mode, *, now_ns):
+            assert callable(now_ns)
             self.modes.append(mode)
 
     agent_packet = types.SimpleNamespace(accepted_mode="disarm", global_fault=False)
     source = types.SimpleNamespace(sensors=Sensors(agent_packet))
     hands = Hands()
     accepted, detail = body_control.request_hand_mode(hands, source, "enable", now_ns=lambda: 0)
-    assert accepted is False and "wait" in detail and hands.modes == []
-    agent_packet.accepted_mode = "arm"
-    accepted, detail = body_control.request_hand_mode(hands, source, "enable", now_ns=lambda: 0)
-    assert accepted is True and hands.modes == ["enable"]
-    accepted, _ = body_control.request_hand_mode(hands, source, "hold", now_ns=lambda: 0)
-    assert accepted is False and hands.modes == ["enable"]
-    agent_packet.accepted_mode = "enable"
-    accepted, _ = body_control.request_hand_mode(hands, source, "hold", now_ns=lambda: 0)
-    assert accepted is True and hands.modes == ["enable", "hold"]
+    assert accepted is True and "accepted_mode=disarm" in detail
     agent_packet.global_fault = True
-    with pytest.raises(body_control.BridgeError):
-        body_control.request_hand_mode(hands, source, "stop", now_ns=lambda: 0)
-    assert hands.modes == ["enable", "hold"]
+    accepted, detail = body_control.request_hand_mode(hands, source, "stop", now_ns=lambda: 0)
+    assert accepted is True and "fault=True" in detail
+    assert hands.modes == ["enable", "stop"]
 
 
 def test_console_accepts_only_the_named_commands():
@@ -390,34 +435,20 @@ def test_console_accepts_only_the_named_commands():
 CONTROLLER_RUN_ID = "000003432c4800b1000000000000253e"
 
 
-def test_robot_launcher_keeps_glove_by_default_and_switches_to_policy_explicitly():
-    glove = launcher.build_argv()
-    assert "--expected-command-source" in glove and glove[glove.index("--expected-command-source") + 1] == "glove"
-    assert "--command-source" not in glove
-    assert "--native-sonic-body" in glove
-    assert glove[glove.index("--command-endpoint") + 1] == launcher.GLOVE_COMMAND_ENDPOINT
-    assert glove[glove.index("--controller-id") + 1].startswith("pico-revo2-physical-service-")
-
-    policy = launcher.build_argv("policy", controller_id=CONTROLLER,
-                                 body_control_run_id=CONTROLLER_RUN_ID, stamp="20261015T160000Z")
-    assert policy[policy.index("--command-source") + 1] == "policy"
-    assert policy[policy.index("--expected-command-source") + 1] == "policy"
-    assert policy[policy.index("--command-endpoint") + 1] == launcher.POLICY_COMMAND_ENDPOINT
-    assert policy[policy.index("--body-control-endpoint") + 1] == launcher.POLICY_BODY_CONTROL_ENDPOINT
-    assert policy[policy.index("--controller-id") + 1] == CONTROLLER
-    assert "--native-sonic-body" not in policy
-    assert policy[policy.index("--expected-body-control-source") + 1] == "sonic_deploy"
-    assert "--permit-actuation" in policy and "--owner-stdin" in policy
-    # The child must finish the SDK's one-second close settle and bounded
-    # stop/close operations before the parent terminates it (old default: 1 s).
-    assert policy[policy.index("--shutdown-timeout-ms") + 1] == "5000"
-    assert policy[policy.index("--expected-command-lease-ms") + 1] == "200"
-    # The agent's own run id is the body controller's, and the run directory stays
-    # this workspace's, so a restart never rewrites another launch's evidence.
-    assert policy[policy.index("--run-id") + 1] == CONTROLLER_RUN_ID
-    assert policy[policy.index("--run-dir") + 1] == launcher.RUN_ROOT + "/physical-service-20261015T160000Z"
-    assert policy[policy.index("--checkout-root") + 1] == launcher.CHECKOUT
-    assert policy[0] == launcher.VENV_PYTHON
+def test_robot_launcher_is_source_neutral_and_body_independent():
+    argv = launcher.build_argv(stamp="20261015T160000Z")
+    for removed in ('--command-source', '--expected-command-source', '--native-sonic-body',
+                    '--body-control-endpoint', '--expected-body-control-source', '--controller-id'):
+        assert removed not in argv
+    assert argv[argv.index('--command-endpoint') + 1] == 'tcp://127.0.0.1:5560'
+    assert '--permit-actuation' in argv and '--owner-stdin' in argv
+    assert argv[argv.index('--shutdown-timeout-ms') + 1] == '5000'
+    assert argv[argv.index('--expected-command-lease-ms') + 1] == '200'
+    assert argv[argv.index('--run-id') + 1] == 'physical-service-20261015T160000Z'
+    assert argv[argv.index('--run-dir') + 1] == launcher.RUN_ROOT + '/physical-service-20261015T160000Z'
+    assert '--checkout-root' not in argv and '--expected-checkout-commit' not in argv
+    assert launcher.CHECKOUT in argv and argv[0] == launcher.VENV_PYTHON
+    assert 'UNIFIED_EXECUTOR_VERSION' in launcher.BOOTSTRAP
 
 
 def test_hand_serial_node_names_the_adapter_the_agent_is_told_to_verify():
@@ -430,9 +461,7 @@ def test_hand_serial_node_names_the_adapter_the_agent_is_told_to_verify():
     from the identity path keeps both sides on one physical port, and site.json
     stays the documented override for hosts whose udev naming differs.
     """
-    argv = launcher.build_argv("policy", controller_id=CONTROLLER,
-                               body_control_run_id=CONTROLLER_RUN_ID,
-                               stamp="20261015T160000Z")
+    argv = launcher.build_argv(stamp="20261015T160000Z")
     derived = {
         "left": launcher.SERIAL_BY_PATH + "/" + launcher.LEFT_ADAPTER_ID_PATH,
         "right": launcher.SERIAL_BY_PATH + "/" + launcher.RIGHT_ADAPTER_ID_PATH,
@@ -452,9 +481,7 @@ def test_archived_site_selects_confirmed_adapter_ports_and_preserves_hand_identi
     """Site overrides must reach both the opened node and its identity check."""
     site = json.loads((ROOT / "deploy/g1/deploy/site.json").read_text())
     monkeypatch.setattr(launcher, "settings", lambda: site)
-    argv = launcher.build_argv("policy", controller_id=CONTROLLER,
-                               body_control_run_id=CONTROLLER_RUN_ID,
-                               stamp="20261029T170000Z")
+    argv = launcher.build_argv(stamp="20261029T170000Z")
     # Read-only SDK device-info queries established the physical handedness.
     expected_paths = {
         "left": "platform-3610000.xhci-usb-0:2.3.2:1.0",
@@ -474,25 +501,44 @@ def test_archived_site_selects_confirmed_adapter_ports_and_preserves_hand_identi
             "126" if side == "left" else "127")
 
 
-def test_robot_launcher_requires_the_shared_controller_id_in_policy_mode():
-    with pytest.raises(ValueError):
-        launcher.build_argv("policy")
-    with pytest.raises(ValueError):
-        launcher.build_argv("glove", controller_id=CONTROLLER)
-    with pytest.raises(ValueError):
-        launcher.build_argv("manual_test")
+def test_robot_launcher_has_no_controller_id_configuration_surface():
+    assert "controller_id" not in inspect.signature(launcher.build_argv).parameters
+    assert '--controller-id' not in launcher.build_argv()
+    with pytest.raises(TypeError):
+        launcher.build_argv('glove')
 
 
-def test_robot_launcher_requires_the_body_controller_run_id_in_policy_mode():
-    # Without the controller's own run id the agent would fault every heartbeat,
-    # so the launcher must refuse instead of starting a chain that cannot arm.
+def test_physical_agent_has_no_controller_id_configuration_surface():
+    source_path = (
+        PINNED_CONTRACT_SOURCE
+        / "revo2_control"
+        / "sonic_physical_agent.py"
+    )
+    source = source_path.read_text()
+    module = ast.parse(source)
+    config = next(
+        node
+        for node in module.body
+        if isinstance(node, ast.ClassDef) and node.name == "PhysicalAgentConfig"
+    )
+    fields = {
+        node.target.id
+        for node in config.body
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+    }
+    assert "controller_id" not in fields
+    assert "--controller-id" not in source
+    assert "controller_id" not in source
+
+
+def test_robot_launcher_rejects_old_body_pairing_and_nonlocal_input():
+    with pytest.raises(TypeError):
+        launcher.build_argv(body_control_run_id=CONTROLLER_RUN_ID)
     with pytest.raises(ValueError):
-        launcher.build_argv("policy", controller_id=CONTROLLER)
-    with pytest.raises(ValueError):
-        launcher.build_argv("glove", body_control_run_id=CONTROLLER_RUN_ID)
-    policy = launcher.build_argv("policy", controller_id=CONTROLLER, run_id=CONTROLLER_RUN_ID,
-                                 body_control_run_id=CONTROLLER_RUN_ID)
-    assert policy[policy.index("--run-id") + 1] == CONTROLLER_RUN_ID
+        launcher.build_argv(command_endpoint_value='tcp://192.168.123.79:5560')
+    argv = launcher.build_argv(run_id='independent-hand-run')
+    assert argv[argv.index('--run-id') + 1] == 'independent-hand-run'
 
 
 def test_launcher_workspace_layout_is_self_contained():
@@ -544,41 +590,11 @@ def test_staleness_tolerance_uses_the_receivers_row_hold_not_a_local_timer():
     assert not hasattr(body_control, 'stale_pause_allows')
 
 
-def test_auto_hand_sequence_advances_arm_then_enable_without_typing():
-    """--permit-hand-actuation is the consent; the interlock then runs itself."""
-    class Sensors:
-        def __init__(self, packet):
-            self.latest_feedback = None if packet is None else (packet, 0)
-
-    class Hands:
-        def __init__(self):
-            self.modes, self.mode = [], None
-
-        def request_mode(self, mode, *, now_ns):
-            # Mirror the real sender, which samples the clock itself: passing an
-            # already-evaluated integer here is a TypeError on hardware, not a
-            # harmless difference a permissive fake may hide.
-            assert callable(now_ns), "now_ns must be a clock callable"
-            now_ns()
-            self.modes.append(mode)
-            self.mode = mode
-
-    agent = types.SimpleNamespace(accepted_mode="disarm", global_fault=False)
-    source = types.SimpleNamespace(sensors=Sensors(agent))
-    hands = Hands()
-    assert body_control.auto_hand_sequence(hands, source, row_available=False) is None
-    assert hands.modes == []
-    assert body_control.auto_hand_sequence(hands, source, row_available=True) == "arm"
-    # No second arm while the agent has not acknowledged, and no enable before it does.
-    assert body_control.auto_hand_sequence(hands, source, row_available=True) is None
-    agent.accepted_mode = "arm"
-    assert body_control.auto_hand_sequence(hands, source, row_available=True) == "enable"
-    assert hands.modes == ["arm", "enable"]
-    assert body_control.auto_hand_sequence(hands, source, row_available=True) is None
-    agent.global_fault = True
-    with pytest.raises(body_control.BridgeError):
-        body_control.auto_hand_sequence(hands, source, row_available=True)
-    assert hands.modes == ["arm", "enable"]
+def test_body_control_has_no_automatic_arm_enable_handshake():
+    assert not hasattr(body_control, "auto_hand_sequence")
+    sender, zmq = make_sender()
+    assert sender.offer_row(row(0), now_ns=lambda: 0) is True
+    assert [decode(packet)["mode"] for packet in zmq.sock.sent] == ["enable"]
 
 
 def test_hand_command_session_is_not_a_sensor_identity():
@@ -737,28 +753,20 @@ def test_measured_hold_enable_needs_the_explicit_opt_in_and_normalized_values():
             sender.set_measured_hold_target(bad, now_ns=lambda: 0)
 
 
-def test_tick_holds_the_last_published_target_after_the_row_expires():
-    """A missing Thor action stops the hands where they were; it does not replay."""
-    heartbeat = 50_000_000
+def test_tick_stops_once_after_the_last_model_row_expires():
     row_valid = 300_000_000
     sender, zmq = make_sender()
-    sender.offer_row(row(0, left=0.2, right=0.8), now_ns=lambda: 0, valid_for_ns=row_valid)
-    assert sender.request_mode("enable", now_ns=lambda: 1)
+    sender.offer_row(row(0, left=0.2, right=0.8), now_ns=lambda: 0,
+                     valid_for_ns=row_valid)
     assert sender.target_source == "plan_row"
-    # While the row is current the row values are renewed.
-    sender.tick(now_ns=lambda: heartbeat)
-    assert decode(zmq.sock.sent[-1])["hands"]["left"]["target"] == [0.2] * 6
-    # After the row expires the held target is renewed instead, and it is
-    # labelled as a hold rather than as a fresh model command.
-    after_expiry = row_valid + heartbeat
-    sender.tick(now_ns=lambda: after_expiry)
-    packet = decode(zmq.sock.sent[-1])
-    assert sender.target_source == "hold_last_target"
-    assert packet["mode"] == "enable"
-    assert packet["hands"]["left"]["target"] == [0.2] * 6
-    assert packet["hands"]["right"]["target"] == [0.8] * 6
-    # No row was re-offered, so nothing was invented.
-    assert sender.last_row["index"] == 0
+    assert sender.tick(now_ns=lambda: row_valid - 1) is None
+    assert [decode(packet)["mode"] for packet in zmq.sock.sent] == ["enable"]
+    assert sender.tick(now_ns=lambda: row_valid) == row_valid
+    assert [decode(packet)["mode"] for packet in zmq.sock.sent] == ["enable", "stop"]
+    assert sender.last_row is None and sender.held_targets is None
+    assert sender.target_source is None and sender.row_deadline_ns is None
+    assert sender.tick(now_ns=lambda: row_valid * 2) is None
+    assert len(zmq.sock.sent) == 2
 
 
 def test_tick_stops_renewing_when_no_hold_target_exists():

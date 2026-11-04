@@ -42,9 +42,8 @@ STAGED_GAP_SLOTS = (29, 36)
 COMMAND_SCHEMA = 'revo2.command.v3'
 COMMAND_LEASE_MS = 200
 COMMAND_MODES = ('disarm', 'arm', 'enable', 'hold', 'stop')
-# The agent holds these modes with a continuous lease: an expired command lease
-# or an expired body-control lease latches it back to disarmed.
-CONTINUOUS_MODES = ('arm', 'enable', 'hold')
+# Rows are commands, not leases manufactured by this sender.  A new row is sent
+# once; when its freshness bound expires tick() emits one explicit stop.
 HEARTBEAT_NS = 50_000_000
 # How long an emitted plan row may still be used as an enable target.
 # After that the sender holds the last published target instead of
@@ -78,22 +77,33 @@ def states_from_staged_layout(states):
     return result
 
 
+def normalized_target(values, label):
+    """Validate one exact six-channel normalized hand target."""
+    if not isinstance(values, (list, tuple, np.ndarray)) or len(values) != HANDS_PER_SIDE:
+        raise BridgeError(label + ' must contain exactly six normalized values')
+    if any(isinstance(value, (bool, np.bool_)) for value in values):
+        raise BridgeError(label + ' must contain numbers, not booleans')
+    try:
+        checked = np.asarray(values, dtype=np.float64)
+    except (TypeError, ValueError) as error:
+        raise BridgeError(label + ' must contain six finite normalized values') from error
+    if checked.shape != (HANDS_PER_SIDE,) or not np.isfinite(checked).all():
+        raise BridgeError(label + ' must contain six finite normalized values')
+    if np.any(checked < 0.0) or np.any(checked > 1.0):
+        raise BridgeError(label + ' must stay inside [0, 1]')
+    return [float(value) for value in checked]
+
+
 def hand_targets(row, side):
-    """Return the six normalized Revo2 targets of one plan row.
-
-    ``left_radians``/``right_radians`` are historical field names: for this
-    contract they already carry SDK-normalized ``[0, 1]`` hand values, which are
-    the command targets without any conversion.
-    """
-    values = np.asarray(row[f'{side}_radians'], dtype=np.float64)
-    if values.shape != (HANDS_PER_SIDE,) or not np.isfinite(values).all():
-        raise BridgeError(side + ' hand row must contain six finite normalized values')
-    if np.any(values < 0.0) or np.any(values > 1.0):
-        raise BridgeError(side + ' hand row must stay inside the normalized SDK range')
-    return [float(v) for v in values]
+    """Return the six normalized Revo2 targets of one plan row."""
+    try:
+        values = row[f'{side}_radians']
+    except (KeyError, TypeError) as error:
+        raise BridgeError(side + ' hand row is missing') from error
+    return normalized_target(values, side + ' hand row')
 
 
-def command_packet(mode, *, session_id, controller_id, seq, control_frame_index,
+def command_packet(mode, *, session_id, seq, control_frame_index,
                    sender_monotonic_ns, targets=None):
     """Build one exact ``revo2.command.v3`` envelope; never invents a target.
 
@@ -101,8 +111,6 @@ def command_packet(mode, *, session_id, controller_id, seq, control_frame_index,
     present but explicitly invalid, matching the receiver's own mode packet.
     """
     session_identity(session_id)
-    if not isinstance(controller_id, str) or not controller_id:
-        raise BridgeError('hand controller_id must be an explicit nonempty string')
     if mode not in COMMAND_MODES:
         raise BridgeError('hand command mode must be one of ' + ', '.join(COMMAND_MODES))
     for name, value in (('seq', seq), ('control_frame_index', control_frame_index),
@@ -111,7 +119,9 @@ def command_packet(mode, *, session_id, controller_id, seq, control_frame_index,
     if mode == 'enable':
         if not isinstance(targets, dict) or set(targets) != {'left', 'right'}:
             raise BridgeError('enable requires one target per hand')
-        hands = {side: {'target': list(targets[side]), 'valid': True,
+        checked = {side: normalized_target(targets[side], side + ' hand target')
+                   for side in ('left', 'right')}
+        hands = {side: {'target': checked[side], 'valid': True,
                         'source_frame_index': control_frame_index} for side in ('left', 'right')}
     else:
         if targets is not None:
@@ -120,7 +130,7 @@ def command_packet(mode, *, session_id, controller_id, seq, control_frame_index,
             raise BridgeError(mode + ' must not carry a hand target')
         hands = {side: {'target': [0.0] * HANDS_PER_SIDE, 'valid': False,
                         'source_frame_index': control_frame_index} for side in ('left', 'right')}
-    return {'schema': COMMAND_SCHEMA, 'session_id': session_id, 'controller_id': controller_id,
+    return {'schema': COMMAND_SCHEMA, 'session_id': session_id,
             'seq': seq, 'control_frame_index': control_frame_index,
             'sender_monotonic_ns': sender_monotonic_ns, 'lease_ms': COMMAND_LEASE_MS,
             'source': 'policy', 'mode': mode, 'actuated_sides': ['left', 'right'],
@@ -150,7 +160,7 @@ class Revo2HandCommandSender:
     receiver lease never expires; losing the sender therefore latches the agent
     back to disarmed instead of leaving a stale target in force.
     """
-    def __init__(self, endpoint_value=COMMAND_ENDPOINT, *, controller_id, session_id,
+    def __init__(self, endpoint_value=COMMAND_ENDPOINT, *, session_id,
                  permit_actuation=False, zmq_module=None, validator=validate_with_pinned_contract,
                  permit_measured_hold=False):
         if permit_actuation is not True:
@@ -162,12 +172,10 @@ class Revo2HandCommandSender:
         if port in RESERVED_PORTS:
             raise BridgeError('hand command bind conflicts with a pinned sensor/model port')
         session_identity(session_id)
-        if not isinstance(controller_id, str) or not controller_id:
-            raise BridgeError('hand controller_id must be an explicit nonempty string')
         if zmq_module is None:
             import zmq as zmq_module
         self.zmq = zmq_module
-        self.endpoint, self.controller_id, self.session_id = with_port(host, port), controller_id, session_id
+        self.endpoint, self.session_id = with_port(host, port), session_id
         self.validate = validator
         self.msgpack = None
         self.context = self.socket = None
@@ -189,6 +197,8 @@ class Revo2HandCommandSender:
         self.held_targets = None
         self.target_source = None
         self.row_deadline_ns = None
+        self.row_expiry_stopped = False
+        self.last_row_identity = None
 
     def start(self):
         import msgpack
@@ -209,7 +219,7 @@ class Revo2HandCommandSender:
         return self
 
     def _publish(self, mode, *, targets, now_ns):
-        packet = command_packet(mode, session_id=self.session_id, controller_id=self.controller_id,
+        packet = command_packet(mode, session_id=self.session_id,
                                 seq=self.seq, control_frame_index=self.frame,
                                 sender_monotonic_ns=now_ns, targets=targets)
         self.validate(packet)
@@ -236,7 +246,16 @@ class Revo2HandCommandSender:
         self.seq += 1
         return True
 
+    def _clear_targets(self):
+        self.last_row = None
+        self.row_deadline_ns = None
+        self.held_targets = None
+        self.measured_hold = None
+        self.target_source = None
+        self.row_expiry_stopped = False
+
     def request_mode(self, mode, *, now_ns=time.monotonic_ns):
+        """Publish a compatibility mode; modes never authorize model targets."""
         if self.closed or self.socket is None:
             raise BridgeError('hand command sender is not open')
         if mode not in COMMAND_MODES:
@@ -246,10 +265,10 @@ class Revo2HandCommandSender:
         if mode == 'enable':
             targets, self.target_source = self._enable_targets(now)
             if targets is None:
-                raise BridgeError(
-                    'enable requires a current plan row with hand targets, or '
-                    '--enable-at-measured-hold plus a measured hand sample')
+                raise BridgeError('enable requires an explicit measured-hold target')
             self.held_targets = {side: list(values) for side, values in targets.items()}
+        elif mode in ('hold', 'stop', 'disarm'):
+            self._clear_targets()
         self.mode = mode
         return self._publish(mode, targets=targets, now_ns=now)
 
@@ -268,14 +287,7 @@ class Revo2HandCommandSender:
                 and now_ns < self.row_deadline_ns)
 
     def _enable_targets(self, now_ns):
-        """Targets for an enable, and where they came from.
-
-        A current plan row is the normal source. When the body is standing with
-        no Thor action, the measured hand positions may be used instead, but
-        only under the explicit opt-in: that path publishes no model intent.
-        """
-        if self._row_current(now_ns):
-            return self._targets(), 'plan_row'
+        """Return only an explicitly opted-in manual measured-hold target."""
         if self.permit_measured_hold and self.measured_hold is not None:
             return {side: list(values) for side, values in self.measured_hold.items()}, 'measured_hold'
         return None, None
@@ -290,14 +302,8 @@ class Revo2HandCommandSender:
             raise BridgeError('measured-hold enable requires --enable-at-measured-hold')
         if not isinstance(targets, dict) or set(targets) != {'left', 'right'}:
             raise BridgeError('measured hold requires one target per hand')
-        checked = {}
-        for side in ('left', 'right'):
-            values = np.asarray(targets[side], dtype=np.float64)
-            if values.shape != (HANDS_PER_SIDE,) or not np.isfinite(values).all():
-                raise BridgeError('measured ' + side + ' hand target must be six finite values')
-            if np.any(values < 0.0) or np.any(values > 1.0):
-                raise BridgeError('measured ' + side + ' hand target must stay in [0, 1]')
-            checked[side] = [float(v) for v in values]
+        checked = {side: normalized_target(targets[side], 'measured ' + side + ' hand target')
+                   for side in ('left', 'right')}
         integer(now_ns(), 'now_ns')
         self.measured_hold = checked
         return checked
@@ -307,73 +313,52 @@ class Revo2HandCommandSender:
             return None
         return {side: hand_targets(self.last_row, side) for side in ('left', 'right')}
 
-    def offer_row(self, row, *, now_ns=None, valid_for_ns=None):
-        """Take the newest emitted plan row; only enable mode publishes it.
-
-        In arm/hold the row is retained for a later enable and is never sent, so
-        a hand target cannot reach the hardware before the operator enables.
-        ``valid_for_ns`` bounds how long that retained row may still be used: an
-        expired row is never republished as a fresh command.
-        """
+    def offer_row(self, row, *, now_ns=time.monotonic_ns, valid_for_ns=None):
+        """Validate and publish one fresh model row exactly once."""
         if self.closed or self.socket is None:
-            raise BridgeError('hand command sender is closed; start a new run to re-arm')
+            raise BridgeError('hand command sender is closed; start a new run')
         if not isinstance(row, dict) or 'index' not in row or 'frame_index' not in row:
             raise BridgeError('a hand command row must be one emitted plan tick')
         integer(row['index'], 'plan row index')
         integer(row['frame_index'], 'plan row frame_index')
-        self.last_row, self.frame = row, row['index']
-        # The emitter stamps its own tick with now_ns. A caller that supplies a
-        # clock explicitly is believed over the row, and a bare row without a
-        # stamp starts its validity now instead of being treated as timeless.
-        emitted = row.get('now_ns')
-        if now_ns is not None:
-            emitted = now_ns()
-        if emitted is None:
-            emitted = time.monotonic_ns()
+        targets = {side: hand_targets(row, side) for side in ('left', 'right')}
+        identity = (row.get('plan_id'), row['index'], row['frame_index'], row.get('now_ns'))
+        if identity == self.last_row_identity:
+            return None
+        now = integer(now_ns(), 'now_ns')
+        emitted = integer(row.get('now_ns', now), 'row emitted time')
         valid_for = ROW_TARGET_VALID_NS if valid_for_ns is None else valid_for_ns
         integer(valid_for, 'row target validity')
         if valid_for <= 0:
             raise BridgeError('row target validity must be positive')
-        self.row_deadline_ns = integer(emitted, 'row emitted time') + valid_for
-        if self.mode == 'enable':
-            if not self._row_current(time.monotonic_ns()):
-                return None  # never publish an already-expired row
-            self.held_targets = {side: list(values) for side, values in self._targets().items()}
-            self.target_source = 'plan_row'
-            return self._publish('enable', targets=self.held_targets, now_ns=time.monotonic_ns())
-        return None
+        deadline = emitted + valid_for
+        if now >= deadline:
+            return None
+        self.last_row, self.frame = row, row['index']
+        self.last_row_identity = identity
+        self.row_deadline_ns = deadline
+        self.held_targets = {side: list(values) for side, values in targets.items()}
+        self.target_source = 'plan_row'
+        self.row_expiry_stopped = False
+        self.mode = 'enable'
+        return self._publish('enable', targets=targets, now_ns=now)
 
     def tick(self, *, now_ns=time.monotonic_ns):
-        """Renew the current mode lease without inventing a new target.
-
-        While the plan row is current, its targets are renewed. After it expires
-        the last published target is held instead, so a missing Thor action stops
-        the hands where they were rather than letting a stale prediction keep
-        running. Nothing is renewed when no hold target exists.
-        """
-        if self.closed or self.socket is None or self.mode not in CONTINUOUS_MODES:
+        """Stop one expired model row; never renew a target as fresh intent."""
+        if self.closed or self.socket is None:
             return None
         now = integer(now_ns(), 'now_ns')
-        if self.last_send_ns >= 0 and now - self.last_send_ns < HEARTBEAT_NS:
-            return None
-        targets = None
-        if self.mode == 'enable':
-            if self._row_current(now):
-                targets = self._targets()
-                self.held_targets = {side: list(values) for side, values in targets.items()}
-                self.target_source = 'plan_row'
-            elif self.held_targets is not None:
-                targets = {side: list(values) for side, values in self.held_targets.items()}
-                self.target_source = 'hold_last_target'
-            elif self.permit_measured_hold and self.measured_hold is not None:
-                targets = {side: list(values) for side, values in self.measured_hold.items()}
-                self.target_source = 'measured_hold'
-            else:
-                return None
-            if targets is None:
-                return None
-        self._publish(self.mode, targets=targets, now_ns=now)
-        return now
+        if (self.target_source == 'plan_row' and self.row_deadline_ns is not None
+                and now >= self.row_deadline_ns and not self.row_expiry_stopped):
+            self.row_expiry_stopped = True
+            self._publish('stop', targets=None, now_ns=now)
+            self.mode = 'stop'
+            self._clear_targets()
+            return now
+        if self.mode == 'hold' and self.last_send_ns >= 0 and now - self.last_send_ns >= HEARTBEAT_NS:
+            self._publish('hold', targets=None, now_ns=now)
+            return now
+        return None
 
     def is_alive(self):
         return self.socket is not None and not self.closed

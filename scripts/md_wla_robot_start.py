@@ -29,12 +29,9 @@ ROOT = Path('/home/unitree/lsy/md_wla_deploy')
 # Promoted runtime payloads. They live under ROOT/assets/ (with a promotion.json
 # recording provenance and hashes) so that the whole experiments/ directory can be
 # deleted at any time without breaking this entry.
-# 20261015-r1 adds --body-control-run-id (a receiver may pin the run id the hand
-# agent must match) and names the stop cause at shutdown (operator key flags,
-# guard fault reason), instead of stopping silently.
-# 20261015-r1 adds --body-control-run-id (a receiver may pin the run id the hand
-# agent must match) and names the stop cause at shutdown (operator key flags,
-# guard fault reason), instead of stopping silently.
+# 20261015-r1 adds --body-control-run-id as BODY diagnostic identity and names
+# the stop cause at shutdown (operator key flags, guard fault reason), instead of
+# stopping silently.
 # 20261016-r1 adds --wla-initial-observation-wait-s with an unlimited default: the
 # receiver waits for its first admitted row until the operator's sender is ready,
 # instead of faulting md_wla_initial_observation_wait_timeout after 300 s, and
@@ -47,10 +44,9 @@ ROOT = Path('/home/unitree/lsy/md_wla_deploy')
 # 20261016-r9 restores the SDK's 5 s MotionSwitcher timeout (the shortened 250 ms
 # made a real ReleaseMode answer 3104 "call api timeout" -> release_mode_failed)
 # and reports a measured-body observation gap with its reason and length.
-# 20261016-r10 splits the takeover in two: ] ramps to the default standing pose and
-# holds it, [ hands the body to the streamed tokens, and the body-control heartbeat
-# only attests "enabled" from that handover on, which is the gate that lets the hand
-# agent arm/enable at all.
+# 20261016-r10 splits BODY takeover in two: ] ramps to the default standing pose
+# and holds it, while [ hands BODY control to streamed tokens. The heartbeat reports
+# that BODY transition for diagnostics and does not authorize hand execution.
 # 20261016-r11 latches those two keys: sampling them at a 20 ms row window lost
 # presses on a jittery link (the console showed nothing and operator_start stayed 0).
 # Motors are still authorized only against a CURRENT row.
@@ -63,11 +59,10 @@ MOTIONS = ROOT / 'sonic-controller/reference/example'
 # Mutable runtime state (startup lock) lives under ROOT/service/, never under
 # experiments/, so deleting run evidence cannot leave a stale lock behind.
 LOCK = ROOT / 'service/.md_wla-native-5557.lock'
-# Fixed-endpoint mode pins one run id and the hand agent must present the same
-# value in its own --run-id. The field pairs them by hand every run, so the shared
-# value is the default here and both robot entries use it; --body-control-run-id
-# overrides it for a different pairing. Omitting it in the library API
-# (native_argv(session, out)) still leaves the id to the controller.
+# Fixed-endpoint mode pins one BODY run id. The shared default keeps BODY status
+# attributable across robot entries; --body-control-run-id overrides it for a
+# different run. Omitting it in the library API (native_argv(session, out)) still
+# leaves the id to the controller.
 DEFAULT_BODY_CONTROL_RUN_ID = '20261015000000000000000000000000'
 # The default asset and an explicitly selected candidate may use different gates.
 KEYS = (
@@ -75,8 +70,7 @@ KEYS = (
     '   r16+ uses independent local standing authority; older receivers need a current row.\n'
     '   [ requests a blended, joint-rate-limited handover after measured joint\n'
     '   position/velocity convergence. Joint convergence is NOT proof of balance.\n'
-    '   Model output always requires a current row, and hands enable only\n'
-    '   after a completed blend has actually been written. No keys are injected.\n'
+    '   Model BODY output always requires a current row. No keys are injected.\n'
     'o/O requests a sticky software stop. s/S is NOT a stop key in this endpoint.\n'
     '   r16+ keeps observations alive after motion faults; Ctrl+C exits the process.\n'
     'Enter and p/n/r/q/e/i (either case) fault this WLA session; no reset/rearm.\n'
@@ -176,12 +170,11 @@ def require_free_endpoint(proc_net=Path('/proc/net'), *, port=5557):
 
 def native_argv(session, out, body_control_run_id=None, initial_observation_wait_s=None,
                 thor_address=None):
-    """Fixed endpoint is the default; the run id is the hand agent's --run-id.
+    """Fixed endpoint is the default; the run id identifies BODY diagnostics.
 
-    The controller publishes this run id in sonic.body_control_status.v1 and every
-    Revo2 hand agent compares it with its own --run-id, so an operator may pin it
-    here (--body-control-run-id) instead of letting the process generate one that
-    changes on every restart.
+    The controller publishes this run id in sonic.body_control_status.v1, so an
+    operator may pin it here (--body-control-run-id) instead of letting the process
+    generate one that changes on every restart.
 
     The receiver's wait for its FIRST admitted wla_pose row is a separate choice:
     the patched controller defaults to waiting indefinitely, so bring-up order is
@@ -274,9 +267,8 @@ def build_parser():
     transport.add_argument('--fixed-endpoint', action='store_true',
                            help='fixed Thor endpoint without session matching (default)')
     parser.add_argument('--body-control-run-id', type=session_id, default=DEFAULT_BODY_CONTROL_RUN_ID,
-                        help='fixed-endpoint only: pin the run id the hand agent must match '
-                             '(default: ' + DEFAULT_BODY_CONTROL_RUN_ID + ', so the field pairing '
-                             'needs no argument)')
+                        help='fixed-endpoint only: pin the BODY diagnostic run id '
+                             '(default: ' + DEFAULT_BODY_CONTROL_RUN_ID + ')')
     parser.add_argument('--initial-observation-wait-s', type=nonnegative_seconds,
                         help='WLA only: seconds the receiver may stay armed without one admitted row; '
                              'omit to use the controller default (0 = wait indefinitely)')

@@ -51,7 +51,7 @@ def encode_preview_targets(row, session_id, sequence):
 
     targets = {side: hand_targets(row, side) for side in ('left', 'right')}
     packet = command_packet(
-        'enable', session_id=session_id, controller_id='viewer-no-robot-preview',
+        'enable', session_id=session_id,
         seq=sequence, control_frame_index=row['frame_index'],
         sender_monotonic_ns=row['now_ns'], targets=targets)
     decoded = msgpack.unpackb(msgpack.packb(packet, use_bin_type=True), raw=False)

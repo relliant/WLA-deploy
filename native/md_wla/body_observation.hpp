@@ -30,6 +30,18 @@ class BodyObservation {
     if (received_ns <= 0 || received_ns <= last_received_ns_ || now_ns < received_ns ||
         now_ns - received_ns >= kTransport) return nullptr;
     std::array<double, 29> q{}, dq{};
+    std::array<double, 4> base_quat{};
+    for (std::size_t i = 0; i < base_quat.size(); ++i)
+      base_quat[i] = state.imu_state().quaternion().at(i);
+    const double norm = std::sqrt(base_quat[0] * base_quat[0] + base_quat[1] * base_quat[1] +
+                                  base_quat[2] * base_quat[2] + base_quat[3] * base_quat[3]);
+    const double w = base_quat[0] / norm, x = base_quat[1] / norm;
+    const double y = base_quat[2] / norm, z = base_quat[3] / norm;
+    // Exact scalar-first equivalent of SONIC compute_projected_gravity:
+    // inverse(base_quat) rotates world gravity [0, 0, -1] into body frame.
+    const std::array<double, 3> projected_gravity{{
+        2.0 * (w * y - x * z), -2.0 * (w * x + y * z),
+        2.0 * (x * x + y * y) - 1.0}};
     for (std::size_t i = 0; i < q.size(); ++i) {
       q[i] = state.motor_state().at(i).q();
       dq[i] = state.motor_state().at(i).dq();
@@ -40,7 +52,9 @@ class BodyObservation {
     last_received_ns_ = received_ns;
     return {{"schema", "md_wla.body_observation.v1"}, {"index", index_++},
             {"session_id", session}, {"controller_boot_id", controller_boot_id},
-            {"body_q", q}, {"body_dq", dq}, {"body_joint_names", BodyJointNames()},
+            {"body_q", q}, {"body_dq", dq}, {"base_quat", base_quat},
+            {"projected_gravity", projected_gravity},
+            {"body_joint_names", BodyJointNames()},
             {"body_q_unit", "radian"}, {"body_dq_unit", "radian_per_second"},
             {"source_monotonic_ns", received_ns}, {"published_monotonic_ns", now_ns},
             {"timestamp_semantics", "robot_monotonic_dds_receive"},

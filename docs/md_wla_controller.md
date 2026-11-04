@@ -4,7 +4,9 @@
 > 属于租约 guard 版本，已不在运行链路上。当前控制器用 SONIC 原生 `--input-type zmq` 与
 > protocol v4 token，缺 token 即回本地静止参考闭环，且没有远端 STOP。
 > 权威说明见 [正式控制器：SONIC 原生 protocol v4](md_wla_native_v4_controller.md)。
-> 本文保留为历史记录。
+> 本文保留为历史记录。其中 session-owned hand child、launcher `--thor-address` / body run id、
+> arm/hold/heartbeat 与旧 transport timeout 说明也已废弃；当前通用手部执行器与独立来源见
+> [Revo2 手部命令链](md_wla_revo2_hand_control.md)。
 
 正式入口为 `md_wla_robot_session.py`，控制器位于 `assets/native-controller/`，本地模型位于
 `assets/sonic/`。构建版本和文件身份见 manifest，不再通过目录日期或 r 后缀选择日常版本。
@@ -57,7 +59,7 @@ enable
 SSH 管理地址与数据面地址独立，工作站可经 `mondo-thor` 跳转至 `unitree@192.168.123.164`。
 换数据面时：机器人使用
 `--thor-address <地址>`；Thor 短入口在指令后追加 `--thor-address <地址> --robot-address <地址>`。
-手部 controller id 默认 `pico-revo2-policy-r1`，两端须一致。
+policy 手部代理仍必须使用与身体控制心跳一致的 body run id。
 
 ## 运行及停止语义
 

@@ -53,11 +53,13 @@ EXPECTED_HAND_JOINTS = 11
 # along the forearm. Attaching to ``wrist_yaw_link`` instead put the hand inside
 # the forearm and kept it pointing along +Z, 90 degrees out of alignment.
 HAND_ATTACHMENT = {'left': 'left_rubber_hand', 'right': 'right_rubber_hand'}
-# The Revo2 description measures fingers along its own +Z, while the G1 flange
-# faces +X. Rotating +90 degrees about Y maps +Z onto +X, so the fingers follow
-# the forearm. Both hands use the same rotation because the two Revo2 models are
-# mirrored in Y, which keeps the palms facing each other.
-HAND_MOUNT_QUAT_WXYZ = [0.7071067811865476, 0.0, 0.7071067811865476, 0.0]
+# Match robot_data_quality_web: Rx(-/+90 degrees) * Ry(+90 degrees).
+# Hand +Z follows flange +X; palm +X faces inward (left -Y / right +Y).
+# The mirrored thumb side (left -Y / right +Y) maps to flange +Z.
+HAND_MOUNT_QUAT_WXYZ = {
+    'left': [0.5, -0.5, 0.5, -0.5],
+    'right': [0.5, 0.5, 0.5, 0.5],
+}
 # The URDF's own hand is a solid placeholder, not the Revo2 geometry. Keeping its
 # visual would draw two overlapping hands in different poses.
 PLACEHOLDER_HAND_SUFFIX = '_rubber_hand'
@@ -395,11 +397,12 @@ def build_hands(revo2_dir, *, body_links=None):
             'attachment': attachment,
             'mount': {
                 'pos': [0.0, 0.0, 0.0],
-                'quat_wxyz': list(HAND_MOUNT_QUAT_WXYZ),
+                'quat_wxyz': list(HAND_MOUNT_QUAT_WXYZ[side]),
                 'note': (
-                    'The Revo2 description measures its fingers along +Z, while this '
-                    'flange faces +X along the forearm, so the mount rotates +Z onto '
-                    '+X. This affects only the preview; no commanded value changes.'),
+                    'Rx(left -90 / right +90 degrees) * Ry(+90 degrees): fingers +Z '
+                    'map to flange +X, palm +X to left -Y / right +Y, and the thumb '
+                    'side (left -Y / right +Y) to flange +Z. This affects only the '
+                    'preview; no commanded value changes.'),
             },
             'attachment_note': (
                 'The URDF ends each arm with a *_rubber_hand placeholder; that link '

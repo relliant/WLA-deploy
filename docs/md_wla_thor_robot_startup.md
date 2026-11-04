@@ -4,6 +4,14 @@
 > `assets/native-controller/g1_deploy_onnx_ref`。当前启动顺序见 [README 快速开始](../README.md#快速开始)，
 > 完整启动、停止与双手使能规则见 [正式控制器说明](md_wla_native_v4_controller.md)。
 > 以下 r4/r13、旧地址与旧停止行为均是历史记录，不是当前操作命令。
+>
+> **2026-11-03 通用手部迁移：** physical executor 固定 `tcp://127.0.0.1:5560`，launcher
+> 不再接受 `--command-source`、`--body-control-run-id` 或 `--thor-address`。独立
+> `md_wla_hand_source.py` 每次只连接一个上游（policy = Thor:5560，glove = AGX:5560），切源不关闭 USB。
+> session 默认 `--hand-mode reuse`；`none` 是 deprecated 别名，`agent` 是临时 child，`disabled`
+> 是纯身体。手部显式 permit 后新计划行单发，不依赖身体心跳或 `arm`；200 ms 超时执行 cancel + SDK stop，
+> 不保证保持、不发零目标、不关闭串口。当前操作见 [README 快速开始](../README.md#快速开始) 与
+> [Revo2 手部命令链](md_wla_revo2_hand_control.md)。本文下方旧 run-id、heartbeat、hold 与 unit 参数原文仅供历史追溯。
 
 > **历史部署状态（2026-10-19）：** r13 的站立保持、实测关节门、平滑交权与手部执行确认修复已激活。
 > 重启后的双手与 r13 联合零按键运行通过；尚未做物理站立/交权验收。
@@ -64,17 +72,16 @@ python tools/run_entry.py md_wla_thor_start.py \
   --duration-s 12 --accept-host-observed-diagnostic --permit-body-actuation
 ```
 
-Revo2 契约要同时接管双手时，再显式加上手部许可与代理身份；`arm`/`enable`/`stop` 由操作者在该终端输入：
+Revo2 契约要同时发布双手目标时，再显式加上手部许可；新鲜目标直接单发，显式 `hold` / `disarm` / `stop` 保留当前发送端语义：
 
 ```bash
 python tools/run_entry.py md_wla_thor_start.py \
   --instruction 'Collect the plates into the dishwasher.' \
   --duration-s 30 --accept-host-observed-diagnostic --permit-body-actuation \
-  --permit-hand-actuation \
-  --hand-controller-id pico-revo2-physical-service-REPLACE_ME
+  --permit-hand-actuation
 ```
 
-手部命令链的启动顺序、身份匹配和停止语义见 [Revo2 手部命令链](md_wla_revo2_hand_control.md)。
+手部命令链的启动顺序、会话/租约约束和停止语义见 [Revo2 手部命令链](md_wla_revo2_hand_control.md)。
 
 Thor 出现 `BODY_STREAM_PUBLISHING` 后，在机器人终端 A 按 `]` 请求启动。该提示证明发送端已发布首包，不证明原生接收或物理执行已成功。原生接收端仍独立校验当前有效动作与实测身体状态。12 秒是发送器运行上限，包含预热及启动等待，不是保证有 12 秒物理运动。
 
@@ -182,7 +189,6 @@ python tools/run_entry.py md_wla_thor_start.py \
   --instruction 'Pick up the white block and place it on the blue plate.' \
   --duration-s 115 --accept-host-observed-diagnostic \
   --permit-body-actuation --permit-hand-actuation \
-  --hand-controller-id pico-revo2-policy-r1 \
   --robot-address 10.42.0.2 --thor-address 10.42.0.1
 # 手部代理 unit（/etc/systemd/system/revo2-physical-agent.service）追加：
 #   --thor-address 10.42.0.1    然后 sudo systemctl daemon-reload
@@ -211,27 +217,25 @@ python tools/md_wla_robot_session.py --thor-address 192.168.123.222
 #  并始终把许可转发给控制器入口，后者自己的门保持不变）
 ```
 
-`--body-control-run-id` 默认是 `20261015000000000000000000000000`（控制器与手部代理共用的钉住值），
-日常不必传；换一组配对时才显式覆盖。`--thor-address` 默认是无线地址 `192.168.103.188`，只有换有线数据面才需要指定。
+`--thor-address` 在 session 层只用于定位 policy source 的上游 `tcp://<Thor>:5560` 和身体链路；
+它不再传给 physical executor launcher。body run id 只属于身体控制器，不参与手部执行器身份。
 
-- **相机检查（只检查，不代劳）**：先要求 5555 上有 LISTEN，再用 `runtime/hand/venv` 的解释器读一小段流，确认**真的有帧且带 `frame_metadata.ego_view`**（`host_boot_id`/`stream_id`）。不满足就打印 `systemctl` 命令并退出，不启动任何进程——今天白跑过的两种情形（在监听但没帧、在监听但没元数据）都在这里被挡住。
-- **单属主**：`revo2-physical-agent.service` 处于 `active` 时直接拒绝（同一对串口不能有两个属主）。沿用控制器入口的启动锁、进程与 5557/5556 占用检查。
-- **手部代理**：以本会话的子进程启动 `runtime/hand/venv` + `tools/revo2_physical_agent_launcher.py --command-source policy --controller-id <id> --body-control-run-id <固定值> --thor-address <地址>`。给了固定 run id 后 launcher **不再读控制器心跳**，所以顺序不再敏感；退出时 SIGTERM launcher，它关闭代理 stdin，代理按既有逻辑干净收手（等价于 systemd 停止路径）。
-- **报告如实标注**：`serial_ports_opened: true`、`hand_agent_started/ready/stop`、`services_changed: false`（本入口不碰 systemd）。手部代理的 stdout 落在本次运行目录的 `hand-agent.log`。
-- **复用常驻服务**：unit 补齐 `--thor-address` 与固定 `--body-control-run-id` 后可独立运行。
-  会话添加 `--hand-mode none`，只运行身体控制器，不创建或关闭代理；默认 `agent` 模式在
-  系统级或用户级同名 unit active 时拒绝重复占用。当前用户级配置与通用/示例命令见
-  README 的「2.2 G1：复用常驻手部代理」。
+- **相机检查（只检查，不代劳）**：先要求 5555 上有 LISTEN，再用 `runtime/hand/venv` 的解释器读一小段流，确认**真的有帧且带 `frame_metadata.ego_view`**（`host_boot_id`/`stream_id`）。不满足就打印 `systemctl` 命令并退出，不启动任何进程。
+- **默认 reuse**：system 或 user `revo2-physical-agent.service` 二选一运行。两份 unit 同一无参数 ExecStart、`Restart=no`；launcher 固定订阅 `tcp://127.0.0.1:5560`。
+- **健康门**：`tools/md_wla_hand_health.py` 要求新 feedback 精确 capabilities 与连续新鲜左右手测量；`active` 或旧 ready 日志不够。
+- **来源 child**：session 只创建 `tools/md_wla_hand_source.py --source policy --input-endpoint tcp://<Thor>:5560`。退出时停止 source、清旧 session 缓存，不关闭执行器串口。
+- **模式**：`reuse` 为默认；`none` 是 deprecated reuse 别名；`agent` 创建临时 executor child；`disabled` 才是纯身体。
+- **单属主**：system/user/临时 executor 共享 lifetime lock，不可双启；policy 与 glove source 也只能选一个。切 source 不停止 executor、不关闭 USB。
 
 ### 两键接管：`]` 站直、`[` 交权（r10）
 
 1. `]`：请求接管（**必须当时有一条当前有效行**）→ 基线 INIT 用 3 秒把 `q_target` 从实测姿态 ramp 到 `default_angles`（默认站立姿态）→ 停在 `WAIT_FOR_CONTROL` **保持**。控制台打印
-   `[WLA stand] default standing pose reached; press [ to hand over to Thor tokens`。此时 body-control 心跳是 `armed`，**手部代理不会接受 arm**（它在非 `enabled` 状态会 `force_disarm`）。
+   `[WLA stand] default standing pose reached; press [ to hand over to Thor tokens`。此时 body-control 心跳是 `armed`；该状态只描述身体，不门控手部。
 2. `[`：把身体交给 Thor 的流式 token（同样需要当前有效行）。ramp 完成之前按下的那一次**不计入**，所以要在上面那行提示出现之后再按；控制台打印
-   `[WLA stand] handover: applying Thor tokens after N ms of standing`。此后心跳才变成 `enabled`，手部代理才可能接受 `arm`/`enable` 并跟随策略动作。
+   `[WLA stand] handover: applying Thor tokens after N ms of standing`。此后身体心跳变成 `enabled`，但通用手部执行器不读取该心跳，也不等待 `arm`/`enable`。
 3. **停留没有定时器**，站多久由你决定；但 Thor 发送端窗口结束（`--duration-s ≤ 115`，受测量时钟映射 120 秒有效期约束）会让传输租约到期并按契约停机，所以 `[` 要在发送端窗口内按。
-4. 只读核对：`python tools/md_wla_robot_mode.py` 现在会同时打印运动模式**和** body-control 心跳，便于确认 `disarmed → armed → enabled` 的转变时刻（`--no-body-heartbeat` 可跳过心跳查询）。
-5. 手部命令链与 enable 前提见 [Revo2 手部命令链](md_wla_revo2_hand_control.md)。
+4. 只读核对：`python tools/md_wla_robot_mode.py` 同时打印运动模式**和** body-control 心跳，便于诊断身体的 `disarmed → armed → enabled` 转变（`--no-body-heartbeat` 可跳过心跳查询）；它不报告手部授权状态。
+5. 当前手部链路见 [Revo2 手部命令链](md_wla_revo2_hand_control.md)：常驻执行器 + 唯一 source + health probe，新鲜目标在显式 hand permit 下直接单发。
 
 ### 观测租约：`--observation-lease-ms`（2026-10-19 起）
 
@@ -251,8 +255,8 @@ bash tools/md_wla_thor_live.sh '<本次任务指令>' 110 --observation-lease-ms
 ```
 
 `tools/md_wla_thor_live.sh` 里固定了 bundle、`--accept-host-observed-diagnostic`、
-`--permit-body-actuation` / `--permit-hand-actuation` 与 `--hand-controller-id pico-revo2-policy-r1`，
-自己激活 `.venv-md_wla-bridge`，从任何目录都能调用；指令之后的内容原样转给 `md_wla_thor_start.py`。
+`--permit-body-actuation` / `--permit-hand-actuation`，自己激活 `.venv-md_wla-bridge`，
+从任何目录都能调用；指令之后的内容原样转给 `md_wla_thor_start.py`。
 两个 permit 仍写在脚本里（不是隐式开关），因为它们是操作者对动作的同意。
 
 等价的完整命令仍然是：
@@ -261,8 +265,7 @@ bash tools/md_wla_thor_live.sh '<本次任务指令>' 110 --observation-lease-ms
 python tools/run_entry.py md_wla_thor_start.py \
   --bundle releases/md_wla-revo2-job65887-step2200/bundle \
   --instruction '<本次任务指令>' --duration-s 110 --accept-host-observed-diagnostic \
-  --permit-body-actuation --permit-hand-actuation \
-  --hand-controller-id pico-revo2-policy-r1
+  --permit-body-actuation --permit-hand-actuation
 ```
 
 - 放宽只影响“多旧的测量仍可用于构造计划”，四条检查（camera / body / hands / hand feedback）一条都不跳过。
@@ -274,7 +277,10 @@ python tools/run_entry.py md_wla_thor_start.py \
 - 这是对链路的临时让步，不是链路修复：Thor 侧一旦出现**数秒**级中断，即使放宽到 1 秒也救不回来，
   那类中断仍应按链路方案处理（有线数据面 / 专用 AP / 降低相机带宽）。
 
-### 手部状态保持：`--hand-state-hold-ms`（默认 0，即保持 fail-closed）
+### 历史手部状态保持（已废弃）：`--hand-state-hold-ms`
+
+> 此参数属于旧链路，当前通用执行器/source 不用旧反馈或目标续租。当前 200 ms 无新有效命令即
+> cancel + SDK stop；不保证物理保持，不发送零目标，也不关闭串口。以下内容只解释历史故障。
 
 手部代理一旦有一只手上报 fault，反馈包就会带 `fault` 字段，Thor 的 `feedback_measurements_ready()`
 会**整包拒收**（它要求左右两只手都可用），于是没有新的手部样本被接受；而一帧相机要能被接受，

@@ -4,6 +4,11 @@
 protocol v4 token 输入；Thor 只负责推理并发布 token，不再有任何租约、会话身份、
 反重放或动作授权用的跨机时钟。观测与只读目标遥测仍使用时钟映射，不能混淆。
 
+> **手部迁移（2026-11-03）：** 本文中的旧 arm/enable、身体 heartbeat、固定 run-id 与手部 heartbeat
+> 说明不再是当前手部协议。physical executor 固定本机 5560，由独立 source 选择 Thor policy 或 AGX glove；
+> hand permit 后新行单发，无 arm/body interlock，200 ms 超时 cancel + SDK stop。当前手部说明见
+> [Revo2 手部命令链](md_wla_revo2_hand_control.md)；下方旧段落只保留作控制器历史背景。
+
 ## 0.1 SONIC 版本：v1.1
 
 2026-10-29 起控制器载荷切到 **SONIC v1.1**（`assets/sonic-v1_1/`），v1.0 载荷
@@ -170,26 +175,23 @@ flowchart TD
 （含手腕）的关节位置，腿和腰继续本地站立闭环。重复按键不会重新采样姿态。
 控制器持续运行，暂停不会释放身体控制权或关闭手部代理。
 
-Thor 读取 `operator_paused` 后让已使能的手部进入 `hold`，保持现有目标并继续续租。
-该行为依赖新版 Thor 发送端和正常通信；已经 disarm 的手不会因暂停而被重新使能。
 机器人终端按 **`[`** 后，必须收到按键之后的新 token 才解除手臂保持，再按原有 3 秒
-来源切换混合恢复。若暂停前手部处于 enable、期间没有手动 hold/disarm，且身体心跳和
-新目标有效，手部随恢复重新 enable。状态行的 `paused=1` 表示保持仍生效。
+来源切换混合恢复。该暂停/恢复流程只控制身体；通用手部执行器不读取 `operator_paused`
+或身体心跳。手部 `hold` / `stop` 仍按发送端的显式命令语义处理，200 ms 没有新鲜有效目标时
+执行器启动 cancel 并等待有界 SDK stop；这不是硬件急停或物理保持证明。
+状态行的 `paused=1` 只表示身体保持仍生效。
 
-`o` / `O` 仍是停止动作，`Ctrl+C` 仍是退出进程；两者不是暂停。
+`o` / `O` 仍是身体停止动作，`Ctrl+C` 仍是退出进程；两者不是暂停，也不能替代硬件急停。
 
-## 3. 手部使能
+## 3. 手部执行器与身体状态
 
-`--enable-hands` 让控制器发布 `kEnabled`。条件是：
+`--enable-hands` 让机器人会话管理选定的手部模式，但不再让身体控制器授权手部动作。
+默认 `reuse` 复用常驻执行器并启动本次 policy source；`agent` 创建临时执行器，`none` 是
+`reuse` 的 deprecated 兼容别名，`disabled` 才是不运行手部链路。
 
-- 当前有一次**成功的 DDS 写入**，且写入时间在 150 ms 内；
-- 这次写入来自 Thor token，或来自本地站立闭环（`is_using_encoder_`）。
-
-因此站立完成后就可以测双手，不需要先有 Thor 动作。断开 Thor 后，只要身体仍在本地闭环
-写入，`kEnabled` 继续成立，双手按 200 ms 租约续发保持目标。
-
-**这句必须准确理解**：心跳证明的是"有一次新鲜的成功写入"，不是"关节真的到位"，也不是
-"这次写入被执行器确认"。Thor 进程死亡或链路中断超过租约时，手部代理仍会自行 disarm。
+身体控制器仍发布自身状态，供身体诊断使用；DDS 写入和 `armed` / `enabled` 状态不构成
+手部 permit、arm 或 interlock。手部发布只要求操作者显式给出 `--permit-hand-actuation`，
+每个新计划行单发一次。执行器反馈只用于 health 与诊断，不是自动推进序列。
 
 ### 退出后手部启动失败
 
@@ -246,42 +248,13 @@ Thor（默认持续运行，`--duration-s 0`）：
 cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
 bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
   --thor-address 192.168.123.222 --robot-address 192.168.123.164 \
-  --auto-hand-sequence --viewer
+  --viewer
 ```
 
-需要手部在无 Thor 动作时也能使能时，Thor 侧追加：
-
-```bash
-bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
-  --enable-at-measured-hold --auto-hand-sequence
-```
-
-`--enable-at-measured-hold` 让 enable 的目标取代理反馈里的当前实测归一化位置（不是模型预测），
-`--auto-hand-sequence` 让身体心跳 enabled 之后自动按 agent 已确认的模式推进 arm → enable。
-
-现场顺序：`]` 站立 → 确认站稳 → `[` 交权 → 确认 `sdk_accepted` 增长 → 双手 `arm`/`enable`
-（或由 `--auto-hand-sequence` 自动完成）→ `o/O` 停止。
-
-### 自动 arm → enable
-
-`--auto-hand-sequence` 让发送器在身体心跳 `enabled` 之后自动推进两步使能，无需在 Thor 终端
-输入。判据与手动路径完全相同，只是由发送器读代理反馈的 `accepted_mode` 来驱动：
-
-| 代理反馈 | 发送器动作 |
-| --- | --- |
-| `disarm`（含首次 arm 被拒后仍是 `disarm`） | 重发 `arm`，200 ms 一次 |
-| `arm` | 先确认有可用目标，再发 `enable` |
-| `enable` | 只续发心跳，不再推进 |
-
-三点实现约束，都是踩过的坑：
-
-1. `enable` 必须有目标。没有当前计划行时 `request_mode('enable')` 会抛异常，所以自动路径先调
-   `can_enable()` 判断，没有目标就跳过重试——否则一次普通 token 间隙会中断整个发送器。
-2. 首次 `arm` 可能因身体心跳尚未稳定而被拒。拒绝后发送器本地 `mode` 已是 `arm` 而代理仍报
-   `disarm`，因此判定条件只用代理上报：`reported == 'disarm'` 就重发 `arm`。
-   本地 `mode` 不参与判定——它是乐观的，200 ms 命令租约到期时代理会自己 disarm 而本地毫不知情；
-   用本地 `mode` 做门曾经让 `mode='enable' + reported='disarm'` 两个分支都不匹配，手部整段卡死。
-3. 手动输入的 `disarm`/`hold` 优先；自动推进只在 `command is None` 时生效。
+现场顺序：确认常驻执行器 health 与唯一 policy source → `]` 站立 → 确认站稳 →
+启动 Thor 发送端；按需用 `[` 交付**身体** token。手部每个新计划行在显式 hand permit 下
+直接单发，不等待 `[`、身体 heartbeat 或自动 arm 序列。反馈 `sdk_accepted` 等字段只作诊断。
+显式 `hold` / `stop` 保留当前发送端语义；整机停止仍使用机器人本地 `o/O` 或硬件急停。
 
 ## 5. 能力损失（与租约版本相比）
 

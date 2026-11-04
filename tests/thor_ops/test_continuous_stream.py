@@ -429,7 +429,7 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
     artifact.write_text('{}')
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
     args = SimpleNamespace(permit_body_actuation=True, permit_hand_actuation=enable_hands,
-        hand_command_endpoint='tcp://127.0.0.1:5560', hand_controller_id='test-hands',
+        hand_command_endpoint='tcp://127.0.0.1:5560',
         duration_s=140, site=artifact, site_sha256=digest,
         observation_binding=artifact, observation_binding_sha256=digest,
         clock_map=artifact, clock_evidence=artifact, robot_boot_id='robot',
@@ -465,10 +465,10 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
     else:
         assert viewer_samples == []
     if enable_hands:
-        # A clock renewal only re-pairs observations. It must not rotate the
-        # session and must not disarm the hands: the body ignores both fields on
-        # this wire, so a renewal is not a stop.
-        assert modes == []
+        # Clock renewal does not rotate the hand session. Normal cleanup sends
+        # one explicit stop instead of silently abandoning cached hand targets.
+        assert len(modes) == 1 and modes[0][1] == 'stop'
+        assert len({session for session, mode in modes}) == 1
         for source in sources:
             assert isinstance(source.sensors.accepted_hand_sessions, frozenset)
             # 'none' plus the bound hand session plus this run's one session,
@@ -520,7 +520,7 @@ def test_robot_pause_holds_hands_until_fresh_resume_and_respects_disarm():
     gate.update(source, hands, 600_000_005)
     gate.resume(hands, True, 600_000_005)
     assert hands.mode == 'disarm'
-    assert gate.auto_enable_blocked  # --auto-hand-sequence cannot undo disarm.
+    assert gate.auto_enable_blocked  # Resume cannot undo an explicit disarm.
     gate.update(source, hands, 600_000_006, 'arm')
     assert not gate.auto_enable_blocked
 
@@ -588,10 +588,10 @@ def test_measured_hand_targets_fails_closed_on_unusable_feedback():
 
 
 def test_can_enable_matches_request_mode_preconditions():
-    """Auto-start must be able to ask before raising."""
+    """A compatibility enable probe must match request-mode preconditions."""
     revo2 = pytest.importorskip('md_wla_revo2_live')
     sender = revo2.Revo2HandCommandSender(
-        revo2.COMMAND_ENDPOINT, controller_id='c' * 8, session_id='a' * 32,
+        revo2.COMMAND_ENDPOINT, session_id='a' * 32,
         permit_actuation=True, zmq_module=_FakeZMQ(), validator=lambda packet: packet)
     sender.start()
     try:
@@ -618,15 +618,11 @@ class _FakeZMQ:
     def term(self): pass
 
 
-def test_auto_hand_sequence_survives_a_token_gap_without_aborting():
-    """An enable with no live target must be skipped, never raised.
-
-    request_mode('enable') raises when it has nothing legitimate to send. During
-    an ordinary token gap that used to abort the whole transmitter.
-    """
+def test_compatibility_enable_without_a_target_fails_closed():
+    """An explicit compatibility enable cannot synthesize a target during a gap."""
     revo2 = pytest.importorskip('md_wla_revo2_live')
     sender = revo2.Revo2HandCommandSender(
-        revo2.COMMAND_ENDPOINT, controller_id='c' * 8, session_id='a' * 32,
+        revo2.COMMAND_ENDPOINT, session_id='a' * 32,
         permit_actuation=True, zmq_module=_FakeZMQ(), validator=lambda packet: packet)
     sender.start()
     try:
@@ -641,23 +637,12 @@ def test_auto_hand_sequence_survives_a_token_gap_without_aborting():
         sender.close()
 
 
-def test_the_arm_step_is_gated_only_by_the_agents_own_report():
-    """A rejected arm, or a stale local mode, must not deadlock the sequence.
-
-    The local mode is optimistic: a 200 ms command-lease expiry disarms the agent
-    without telling this process, so mode='enable' with reported='disarm' is a
-    normal state. Gating arm on the local mode made that state match neither
-    branch, and the hands stayed down for the rest of the run.
-    """
+def test_fresh_rows_are_not_gated_by_body_or_agent_handshake():
     import inspect
     import md_wla_continuous_control as live
     source = inspect.getsource(live.run)
-    block = source.split("getattr(args, 'auto_hand_sequence'", 1)[1].split(
-        'if pump.future is None', 1)[0]
-    assert "if reported == 'disarm':" in block
-    assert "hands.mode in (None, 'arm')" not in block, \
-        'the arm step must not be gated on this process own mode'
-    assert 'hands.can_enable(now)' in block
-    assert 'AUTO_HAND_RETRY_NS' in block
-    # The raising call must sit behind the guard.
-    assert block.index('hands.can_enable(now)') < block.index("request_mode('enable')")
+    hand_block = source.split('if hands:', 1)[1].split('if pump.future is None', 1)[0]
+    assert 'hands.offer_row(row)' in hand_block
+    assert 'hand_body_ready' not in hand_block
+    assert "request_mode('arm')" not in hand_block
+    assert 'auto_hand_sequence' not in hand_block
