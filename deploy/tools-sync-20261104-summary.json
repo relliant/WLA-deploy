@@ -1,0 +1,34 @@
+{
+  "date": "2026-11-04",
+  "scope": "Current sync_deployment tools manifest only; dirty working-tree bytes, not a clean release",
+  "status": "synchronized_and_hash_verified",
+  "thor": {
+    "matched_after": 32,
+    "updated": ["md_wla_thor_start.py", "md_wla_body_control.py", "md_wla_continuous_control.py", "md_wla_observations.py", "md_wla_dataset_replay.py"],
+    "added": ["gr00t_official_client.py"],
+    "backup": "/home/nvidia/lsy/md_wla_depoly/g1_brainco/staging/tools-sync-20261104T041343.831228Z",
+    "source_receipt_sha256": "e546da2b71f3aa3f9467cff1d24190a753d5d2c826aec006c655f8e00c5f85ef",
+    "site_sha256_unchanged": "459d1a35679ed1bf6a92aff69acea546463ab10d4c4ca7f0413d0d2ef1209c0d",
+    "model_pid_before_and_after": 1581213,
+    "model_start_timestamp_before_and_after": "Mon Nov 2 12:51:26 2026",
+    "gr00t_environment": "Not installed or validated by this sync; gr00t and gear_sonic unavailable in inspected model venv and system Python"
+  },
+  "robot": {
+    "matched_after": 14,
+    "updated": ["md_wla_robot_start.py", "md_wla_robot_mode.py"],
+    "added": [],
+    "backup": "/home/unitree/lsy/md_wla_deploy/staging/tools-sync-20261104T041342.924354Z",
+    "source_receipt_sha256": "686bcd652809ef4ee84aca305cd64a356500c9c6bea4e6278013edbfa0b0272f",
+    "site_sha256_unchanged": "0c0165f96972d3402c2201f234bb32749b76fe908b6fb6403c278c3f06123f63",
+    "hand_service_before_and_after": {"ActiveState": "inactive", "SubState": "dead", "MainPID": 0, "NRestarts": 0},
+    "verification_note": "Initial post-sync check returned no parseable stdout; repeated read-only check succeeded with all 14 matching. No write retry."
+  },
+  "validation": {
+    "sync_tests": "15 passed",
+    "sender_relay_session_tests": "68 passed",
+    "target_python_syntax": "All manifest Python payloads compiled in memory before writes, no imports or execution",
+    "post_sync_hashes": "Thor 32/32, robot 14/14, changed=[]",
+    "git_diff_check": "passed"
+  },
+  "not_performed": ["service start/stop/restart/reload/install", "source startup", "motion commands or hardware validation", "model/native-controller/runtime replacement", "dependency installation", "viewer static asset synchronization", "commit or push"]
+}

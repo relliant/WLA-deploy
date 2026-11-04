@@ -1,0 +1,32 @@
+{
+  "schema": "md_wla.revo2_unified_staging.v1",
+  "status": "staged_only_activation_blocked_by_sudo",
+  "user_authorized_activation": true,
+  "candidate": "/tmp/revo2-unified-suite.Bg2LVS",
+  "robot": {
+    "ssh": "mondo-g1-6514 via mondo-thor",
+    "root": "/home/unitree/lsy/md_wla_deploy",
+    "stage": "/home/unitree/lsy/md_wla_deploy/staging/revo2-unified-qxrn5153",
+    "verified_files": 89,
+    "manifest_sha256": "c50b32661f84fd205bba7eafeb7148b6e40b8f436ca83bab11a793150fdbdab6",
+    "observed_system_service": "active/running, launcher PID 3915, old glove mode",
+    "observed_user_service": "inactive/dead",
+    "system_dropin": "/etc/systemd/system/revo2-physical-agent.service.d/10-command-source-glove.conf",
+    "sudo_preflight": "sudo -n true: a password is required",
+    "site_configuration_preserved": true
+  },
+  "thor": {
+    "ssh": "mondo-thor",
+    "root": "/home/nvidia/lsy/md_wla_depoly/g1_brainco",
+    "stage": "/home/nvidia/lsy/md_wla_depoly/g1_brainco/staging/revo2-unified-qxrn5153",
+    "verified_files": 33,
+    "manifest_sha256": "35291be79ed179b597f898a97e3ce20e50524ef032173c3e9c8a70ace8f4f82f",
+    "active_control_consumers_observed": false,
+    "both_bridge_contract_sha256": "426652be76c0e7039fb7c06de57cce49b420d4e7c8d2b206b50174c907cdfe9d"
+  },
+  "active_files_changed": false,
+  "services_changed": false,
+  "commands_sent": false,
+  "serial_ports_opened_by_deployment": false,
+  "next_gate": "Operator must stop the existing system service with sudo before active code replacement. Preserve and remove the old glove ExecStart override when installing the neutral unit; do not start a competing user service."
+}

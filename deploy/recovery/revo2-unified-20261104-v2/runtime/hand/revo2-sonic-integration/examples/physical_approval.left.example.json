@@ -1,0 +1,36 @@
+{
+  "schema": "revo2.physical_approval.v3",
+  "version": 3,
+  "approved": true,
+  "approval_id": "left-seven-pose-REPLACE_ID",
+  "issued_at_utc": "REPLACE_YYYY-MM-DDTHH:MM:SSZ",
+  "approver": {
+    "name": "REPLACE_OPERATOR_NAME",
+    "role": "robot operator",
+    "statement": "I approve this evidence-bound configuration for the listed physical topology."
+  },
+  "active_sides": [
+    "left"
+  ],
+  "code": {
+    "sonic_commit": "0000000000000000000000000000000000000000",
+    "revo2_commit": "0000000000000000000000000000000000000000"
+  },
+  "skeleton": {
+    "capture_tree_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bundle_tree_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "strict_identity_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "hands": {
+    "left": {
+      "hand_serial": "BCXTL1357J2500013",
+      "hardware_type": "REPLACE_FROM_READ_ONLY_IDENTITY",
+      "baudrate": 460800,
+      "slave_id": 126,
+      "adapter_serial": "",
+      "adapter_id_path": "platform-3610000.xhci-usb-0:2.3.4:1.0",
+      "adapter_vid": "1a86",
+      "adapter_pid": "7523"
+    }
+  }
+}

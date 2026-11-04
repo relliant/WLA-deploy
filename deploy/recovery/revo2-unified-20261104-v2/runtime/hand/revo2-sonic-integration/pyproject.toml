@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "revo2-control"
+version = "0.0.1"
+description = "Thin wrapper + teleop control for BrainCo Revo2 dexterous hand on Jetson Orin"
+requires-python = ">=3.10"
+dependencies = [
+    "bc-stark-sdk==2.0.2",
+    "msgpack==1.2.1",
+    "pyzmq==27.1.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"

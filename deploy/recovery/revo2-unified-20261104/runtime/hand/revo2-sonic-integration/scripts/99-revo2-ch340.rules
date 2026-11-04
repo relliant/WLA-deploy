@@ -1,0 +1,4 @@
+# CH340 USB-转-485 适配器 (QinHeng 1a86:7523) → Revo2 灵巧手
+# 赋予 dialout 组 + 0660，使 nvidia 用户免 root 打开串口；并建稳定符号链接。
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", \
+  GROUP="dialout", MODE="0660", SYMLINK+="revo2hand"

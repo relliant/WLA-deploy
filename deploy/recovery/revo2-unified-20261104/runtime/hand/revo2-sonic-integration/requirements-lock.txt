@@ -1,0 +1,4 @@
+asyncio==4.0.0
+bc_stark_sdk==2.0.2
+colorlog==6.10.1
+numpy==1.26.4

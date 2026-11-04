@@ -1,0 +1,6 @@
+# raw glove captures are large + machine-specific; keep the dir, not the blobs
+*.jsonl
+*.mp4
+*.png
+!.gitignore
+!README.md

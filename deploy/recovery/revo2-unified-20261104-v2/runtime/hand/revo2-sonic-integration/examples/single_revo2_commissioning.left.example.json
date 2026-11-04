@@ -1,0 +1,59 @@
+{
+  "schema": "revo2.single_hand_commissioning_config.v1",
+  "run_id": "commission-left-REPLACE_UNIQUE_ID",
+  "code": {
+    "revo2_root": "/home/unitree/revo2-sonic-integration",
+    "expected_revo2_commit": "0000000000000000000000000000000000000000"
+  },
+  "hand": {
+    "side": "left",
+    "port": "/dev/serial/by-path/platform-3610000.xhci-usb-0:2.3.4:1.0-port0",
+    "adapter_serial": "",
+    "adapter_id_path": "platform-3610000.xhci-usb-0:2.3.4:1.0",
+    "adapter_vid": "1a86",
+    "adapter_pid": "7523",
+    "hand_serial": "BCXTL1357J2500013",
+    "hardware_type": "REPLACE_FROM_READ_ONLY_IDENTITY",
+    "baudrate": 460800,
+    "slave_id": 126
+  },
+  "motion_profile": {
+    "path": "/home/unitree/private/revo2/left-first-motion-profile.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "probe": {
+    "channel": "index",
+    "delta_raw": 1,
+    "move_duration_ms": 2000,
+    "max_read_latency_ms": 100,
+    "max_ack_latency_ms": 500,
+    "max_settle_ms": 2000,
+    "max_stop_latency_ms": 500,
+    "max_abs_speed_raw": [
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED"
+    ],
+    "max_abs_current_raw": [
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED"
+    ],
+    "max_tracking_error_raw": [
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED",
+      "REPLACE_APPROVED"
+    ],
+    "poll_interval_ms": 20
+  },
+  "evidence_dir": "/home/unitree/revo2-evidence/commission-left-REPLACE_UNIQUE_ID"
+}

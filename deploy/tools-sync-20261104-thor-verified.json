@@ -1,0 +1,171 @@
+{
+  "tools": "/home/nvidia/lsy/md_wla_depoly/g1_brainco/tools",
+  "check": true,
+  "replace": false,
+  "replace_files": [],
+  "files": {
+    "run_entry.py": {
+      "state": "match",
+      "expected_sha256": "a091ca521917cbf9516cce46f944cc6d914444c6a67b1926cc6cad5ec099cc91",
+      "observed_sha256": "a091ca521917cbf9516cce46f944cc6d914444c6a67b1926cc6cad5ec099cc91"
+    },
+    "md_wla_thor_live.sh": {
+      "state": "match",
+      "expected_sha256": "22a0cc1f53d6c79f3422573595f537033fc4ee3b56e3dfe0658cbd20047b9086",
+      "observed_sha256": "22a0cc1f53d6c79f3422573595f537033fc4ee3b56e3dfe0658cbd20047b9086"
+    },
+    "md_wla_addresses.py": {
+      "state": "match",
+      "expected_sha256": "c68ed9c0b76e96b0eb70f25cb1115eb74c5bfbe8aa9f9fa48f88710161beb26e",
+      "observed_sha256": "c68ed9c0b76e96b0eb70f25cb1115eb74c5bfbe8aa9f9fa48f88710161beb26e"
+    },
+    "md_wla_site.py": {
+      "state": "match",
+      "expected_sha256": "3fa794d266cc24840551bb4a321c8b2300669239793de01213c0fe4d151f855f",
+      "observed_sha256": "3fa794d266cc24840551bb4a321c8b2300669239793de01213c0fe4d151f855f"
+    },
+    "md_wla_thor_start.py": {
+      "state": "match",
+      "expected_sha256": "a80a45866e1506566de2e7e734284d5930ede3169774e3529d43ed322649b411",
+      "observed_sha256": "a80a45866e1506566de2e7e734284d5930ede3169774e3529d43ed322649b411"
+    },
+    "md_wla_body_control.py": {
+      "state": "match",
+      "expected_sha256": "5ee4e5dbe9344e640becaf02e188c18a629027abcc27d59b3e3c8210c003b614",
+      "observed_sha256": "5ee4e5dbe9344e640becaf02e188c18a629027abcc27d59b3e3c8210c003b614"
+    },
+    "md_wla_continuous_control.py": {
+      "state": "match",
+      "expected_sha256": "f193f9c99ffea8083e3fbbfd5720766a48b1087a91142e7901a11dff8086b074",
+      "observed_sha256": "f193f9c99ffea8083e3fbbfd5720766a48b1087a91142e7901a11dff8086b074"
+    },
+    "md_wla_stream_runtime.py": {
+      "state": "match",
+      "expected_sha256": "e36f21a285e1aac8721da7ff4f1ac91ad9a6bb53ed5f667ecc23a8f398d34eb3",
+      "observed_sha256": "e36f21a285e1aac8721da7ff4f1ac91ad9a6bb53ed5f667ecc23a8f398d34eb3"
+    },
+    "md_wla_revo2_live.py": {
+      "state": "match",
+      "expected_sha256": "c90e621cd1c733595e619483c94781412c93cff2cfed10272ac2761174327f53",
+      "observed_sha256": "c90e621cd1c733595e619483c94781412c93cff2cfed10272ac2761174327f53"
+    },
+    "md_wla_observations.py": {
+      "state": "match",
+      "expected_sha256": "9e5b801c41320f1857815ff84d2a4d9eb75b1205d374187ccf8b697859534baa",
+      "observed_sha256": "9e5b801c41320f1857815ff84d2a4d9eb75b1205d374187ccf8b697859534baa"
+    },
+    "md_wla_brainco_confirmed_mapping.py": {
+      "state": "match",
+      "expected_sha256": "1a98540d383d017ad4265f51144350c48804f0b5c7f85508ef77aeeaf3ac64ee",
+      "observed_sha256": "1a98540d383d017ad4265f51144350c48804f0b5c7f85508ef77aeeaf3ac64ee"
+    },
+    "md_wla_clock_probe.py": {
+      "state": "match",
+      "expected_sha256": "822f022c60d3d16cf531fa73df65786f31d084088be0bc1d211ae603c2088f83",
+      "observed_sha256": "822f022c60d3d16cf531fa73df65786f31d084088be0bc1d211ae603c2088f83"
+    },
+    "md_wla_live_control.py": {
+      "state": "match",
+      "expected_sha256": "466f6159eb5fdca629a085beb21a9c16b3c9483e087cdc8ebdf1abec93a72dad",
+      "observed_sha256": "466f6159eb5fdca629a085beb21a9c16b3c9483e087cdc8ebdf1abec93a72dad"
+    },
+    "md_wla_plan_bridge.py": {
+      "state": "match",
+      "expected_sha256": "7f3605e5c414a32bdc18b7699d3368602d2b85ed18f017c214ff921944a38a7a",
+      "observed_sha256": "7f3605e5c414a32bdc18b7699d3368602d2b85ed18f017c214ff921944a38a7a"
+    },
+    "md_wla_thor_ops.py": {
+      "state": "match",
+      "expected_sha256": "8ab15e656426ef284b1fcb4601d25cdf048a2890728250ec2a47209599d0761e",
+      "observed_sha256": "8ab15e656426ef284b1fcb4601d25cdf048a2890728250ec2a47209599d0761e"
+    },
+    "md_wla_passive_sensors_r1.py": {
+      "state": "match",
+      "expected_sha256": "7a53d49356546dbf07aa19064d593a48d73fef06f3419c0945dde70ba0133605",
+      "observed_sha256": "7a53d49356546dbf07aa19064d593a48d73fef06f3419c0945dde70ba0133605"
+    },
+    "build_revo2_recorded_request.py": {
+      "state": "match",
+      "expected_sha256": "be512cffb53ef5aca3fb78a37176e7da7337969baac7f035283785a6ca6f68fe",
+      "observed_sha256": "be512cffb53ef5aca3fb78a37176e7da7337969baac7f035283785a6ca6f68fe"
+    },
+    "launch_thor_model_service.py": {
+      "state": "match",
+      "expected_sha256": "078853b26b701eec35807211b81b82784dcb6d8dbb64cac7ba327a3f9af460b8",
+      "observed_sha256": "078853b26b701eec35807211b81b82784dcb6d8dbb64cac7ba327a3f9af460b8"
+    },
+    "launch_md_wla_thor_service.py": {
+      "state": "match",
+      "expected_sha256": "e6fc6e74a9ec6c860ddf41e6e5aca0b4744068376caa0b35ac5ae8ad6ac125a0",
+      "observed_sha256": "e6fc6e74a9ec6c860ddf41e6e5aca0b4744068376caa0b35ac5ae8ad6ac125a0"
+    },
+    "md_wla_viewer.py": {
+      "state": "match",
+      "expected_sha256": "ad67b22d784b7ea14a8dd6414e6e0d3318870c6771a455b45a271a893a732988",
+      "observed_sha256": "ad67b22d784b7ea14a8dd6414e6e0d3318870c6771a455b45a271a893a732988"
+    },
+    "md_wla_viewer_telemetry.py": {
+      "state": "match",
+      "expected_sha256": "ae504ba5eebacddd9bde1f014659682116442065af76efa03dbe087444544baf",
+      "observed_sha256": "ae504ba5eebacddd9bde1f014659682116442065af76efa03dbe087444544baf"
+    },
+    "md_wla_viewer_recorded.py": {
+      "state": "match",
+      "expected_sha256": "13f69b1b1ffbe8802735716d1d5b58b2e728178740444b73d7a89b75ffffa018",
+      "observed_sha256": "13f69b1b1ffbe8802735716d1d5b58b2e728178740444b73d7a89b75ffffa018"
+    },
+    "md_wla_dataset_source.py": {
+      "state": "match",
+      "expected_sha256": "01ae92572324bd12a521555e5a1993076c0b8d660d66cc993cf63d2bcf83a213",
+      "observed_sha256": "01ae92572324bd12a521555e5a1993076c0b8d660d66cc993cf63d2bcf83a213"
+    },
+    "md_wla_dataset_replay.py": {
+      "state": "match",
+      "expected_sha256": "c5d1b92821f81c4ceeba90e1f91cad9d6ddae4b8abfc5d69e4fdfce7581e99b0",
+      "observed_sha256": "c5d1b92821f81c4ceeba90e1f91cad9d6ddae4b8abfc5d69e4fdfce7581e99b0"
+    },
+    "prepare_revo2_replay.py": {
+      "state": "match",
+      "expected_sha256": "8fa3bb990dfeb995fb44cb716847cc99030e2d36c33a3c35dbe907d4491eff27",
+      "observed_sha256": "8fa3bb990dfeb995fb44cb716847cc99030e2d36c33a3c35dbe907d4491eff27"
+    },
+    "thor_model_service.py": {
+      "state": "match",
+      "expected_sha256": "dfea238f8b60d6010e25644024e1ba8beaf20d60bf1f33e70c15471e0dfc0ef7",
+      "observed_sha256": "dfea238f8b60d6010e25644024e1ba8beaf20d60bf1f33e70c15471e0dfc0ef7"
+    },
+    "md_wla_revo2_compat.py": {
+      "state": "match",
+      "expected_sha256": "26e8870b9ea47bee0b6983e2e5faa2b12e1464b96a31ad36fff3291f4983cb68",
+      "observed_sha256": "26e8870b9ea47bee0b6983e2e5faa2b12e1464b96a31ad36fff3291f4983cb68"
+    },
+    "md_wla_revo2_prompt.py": {
+      "state": "match",
+      "expected_sha256": "38303ce9acc8533b6f37b1602d836332ac00ec75b6fd4fd4c4215acef53e1c97",
+      "observed_sha256": "38303ce9acc8533b6f37b1602d836332ac00ec75b6fd4fd4c4215acef53e1c97"
+    },
+    "md_wla_canonical_diagnostics.py": {
+      "state": "match",
+      "expected_sha256": "222ef6c7b02af13569439ac98c297b8d116253b3285e0655134d6220ae6b9c89",
+      "observed_sha256": "222ef6c7b02af13569439ac98c297b8d116253b3285e0655134d6220ae6b9c89"
+    },
+    "wla_model_selection.py": {
+      "state": "match",
+      "expected_sha256": "480a6ca952d17d22e1399144c24322e6034dfb0b11135f401d99f7e596ba3b66",
+      "observed_sha256": "480a6ca952d17d22e1399144c24322e6034dfb0b11135f401d99f7e596ba3b66"
+    },
+    "gr00t_official_client.py": {
+      "state": "match",
+      "expected_sha256": "b2351e523c74230638afbab11d6eb2059cdba3b615f233ccb61afdedd8e4b580",
+      "observed_sha256": "b2351e523c74230638afbab11d6eb2059cdba3b615f233ccb61afdedd8e4b580"
+    },
+    "md_wla_brainco_hand_mapping.json": {
+      "state": "match",
+      "expected_sha256": "1d6c8a6781d7fa259df1580894b6b608537e60e4f4544a5a3fc2a8ceba3ec508",
+      "observed_sha256": "1d6c8a6781d7fa259df1580894b6b608537e60e4f4544a5a3fc2a8ceba3ec508"
+    }
+  },
+  "refused": [],
+  "receipt": null,
+  "changed": []
+}

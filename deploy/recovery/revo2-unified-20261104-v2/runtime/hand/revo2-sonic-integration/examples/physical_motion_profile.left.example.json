@@ -1,0 +1,34 @@
+{
+  "schema": "revo2.physical_safety_profile.v2",
+  "version": 2,
+  "approved": false,
+  "profile_id": "left-first-motion-REPLACE_ID",
+  "active_sides": [
+    "left"
+  ],
+  "channel_order": [
+    "thumb_flex",
+    "thumb_opposition",
+    "index",
+    "middle",
+    "ring",
+    "pinky"
+  ],
+  "raw_scales": [
+    500,
+    1000,
+    1000,
+    1000,
+    1000,
+    1000
+  ],
+  "dt_cap_ms": 20,
+  "left": {
+    "raw_min": ["REPLACE_MEASURED", "REPLACE_MEASURED", "REPLACE_MEASURED", "REPLACE_MEASURED", "REPLACE_MEASURED", "REPLACE_MEASURED"],
+    "raw_max": ["REPLACE_MEASURED", "REPLACE_MEASURED", "REPLACE_MEASURED", "REPLACE_MEASURED", "REPLACE_MEASURED", "REPLACE_MEASURED"],
+    "max_velocity_raw_per_s": ["REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED"],
+    "max_tracking_error_raw": ["REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED"],
+    "max_abs_current_raw": ["REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED", "REPLACE_APPROVED"],
+    "allowed_motor_states": [["REPLACE_APPROVED"], ["REPLACE_APPROVED"], ["REPLACE_APPROVED"], ["REPLACE_APPROVED"], ["REPLACE_APPROVED"], ["REPLACE_APPROVED"]]
+  }
+}

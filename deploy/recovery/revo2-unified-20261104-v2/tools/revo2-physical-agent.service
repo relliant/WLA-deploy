@@ -1,0 +1,20 @@
+[Unit]
+Description=BrainCo Revo2 unified physical hand executor
+After=multi-user.target
+RequiresMountsFor=/home/unitree/lsy/md_wla_deploy
+
+[Service]
+Type=simple
+User=unitree
+Group=unitree
+WorkingDirectory=/home/unitree/lsy/md_wla_deploy
+# Same source-neutral entry as the user unit. Install/start only one manager.
+# Requires the unified runtime candidate, not just a tools-only synchronization.
+# The independently managed selector binds localhost:5560; no body dependency.
+ExecStart=/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python -I -B /home/unitree/lsy/md_wla_deploy/tools/revo2_physical_agent_launcher.py
+# Launcher writes shutdown to its owner channel; never repeatedly reconnect USB.
+KillMode=mixed
+TimeoutStopSec=60
+Restart=no
+UMask=0077
+# Start explicitly; no automatic boot enablement.
