@@ -678,6 +678,7 @@ token 过期回退到默认站立参考，可能主动改变手臂姿态；这�
 
 部署与迁移：
 
+- [跨仓库手部服务迁移交接](docs/revo2_unified_service_migration_handoff.md) — 供其他 agent 使用的新旧接口对照、替换步骤、验证清单与授权边界
 - [部署链路分析](docs/md_wla_deployment_chain.md) — 代码/资产/环境/模型/执行五层，投递手段、验证与回退
 - [迁移归档说明](deploy/g1/README.md)
 - [现场操作步骤](deploy/g1/OPERATION.md)
