@@ -1,0 +1,1205 @@
+diff --git a/src/revo2_control/sonic_agent_state.py b/src/revo2_control/sonic_agent_state.py
+index b0ed4ed..5efe9eb 100644
+--- a/src/revo2_control/sonic_agent_state.py
++++ b/src/revo2_control/sonic_agent_state.py
+@@ -180,7 +180,7 @@ class _SideState:
+         self.last_applied_seq = -1
+         self.last_applied_control_frame_index = -1
+         self.applied_ns = 0
+-        self.reject_reason = "session_changed_requires_arm"
++        self.reject_reason = "session_changed"
+ 
+     def clear_pending(self) -> None:
+         self.pending_seq = -1
+@@ -200,10 +200,7 @@ class DualHandAgentState:
+     require_ready: bool = False
+     actuation_permitted: bool = True
+     measurement_max_age_ms: int = 100
+-    suppress_first_enable_write: bool = False
+-    body_control_required: bool = False
+     expected_command_lease_ms: int | None = None
+-    expected_source: str | None = None
+     actuated_sides: Sequence[str] = SIDES
+     command_schema: str = COMMAND_SCHEMA
+ 
+@@ -212,10 +209,6 @@ class DualHandAgentState:
+             raise ValueError("require_ready must be bool")
+         if type(self.actuation_permitted) is not bool:
+             raise ValueError("actuation_permitted must be bool")
+-        if type(self.suppress_first_enable_write) is not bool:
+-            raise ValueError("suppress_first_enable_write must be bool")
+-        if type(self.body_control_required) is not bool:
+-            raise ValueError("body_control_required must be bool")
+         if type(self.measurement_max_age_ms) is not int or self.measurement_max_age_ms < 1:
+             raise ValueError("measurement_max_age_ms must be a positive built-in int")
+         if self.expected_command_lease_ms is not None and (
+@@ -223,10 +216,6 @@ class DualHandAgentState:
+             or self.expected_command_lease_ms < 1
+         ):
+             raise ValueError("expected_command_lease_ms must be None or a positive int")
+-        for name in ("expected_source",):
+-            value = getattr(self, name)
+-            if value is not None and (type(value) is not str or not value):
+-                raise ValueError(f"{name} must be None or a non-empty str")
+         try:
+             self.actuated_sides = canonical_actuated_sides(
+                 self.actuated_sides, "actuated_sides"
+@@ -253,10 +242,6 @@ class DualHandAgentState:
+         self.feedback_seq = 0
+         self.last_transport_reject = ""
+         self.cancel_generation = 0
+-        self.body_control_enabled = not self.body_control_required
+-        self.body_control_received_ns = 0
+-        self.body_control_lease_ms = 1
+-        self.body_control_fault = ""
+ 
+     def _is_actuated(self, side: str) -> bool:
+         return side in self.actuated_sides
+@@ -355,114 +340,29 @@ class DualHandAgentState:
+                 return False
+         return True
+ 
+-    def update_body_control(
+-        self,
+-        *,
+-        enabled: bool,
+-        received_monotonic_ns: int,
+-        lease_ms: int,
+-        fault: str = "",
+-    ) -> None:
+-        """Update the receiver-local SONIC body-control interlock lease."""
+-        if type(enabled) is not bool:
+-            raise DualHandAgentStateError("body control enabled must be bool")
+-        received_ns = _nonnegative_int(
+-            received_monotonic_ns, "body_control.received_monotonic_ns"
+-        )
+-        if type(lease_ms) is not int or lease_ms < 1:
+-            raise DualHandAgentStateError("body control lease_ms must be a positive int")
+-        if type(fault) is not str:
+-            raise DualHandAgentStateError("body control fault must be str")
+-        self.body_control_enabled = enabled
+-        self.body_control_received_ns = received_ns
+-        self.body_control_lease_ms = lease_ms
+-        self.body_control_fault = fault
+-        if not enabled or fault:
+-            self.force_disarm(fault or "body_control_not_enabled")
+-
+-    def body_control_lease_valid(self, now_monotonic_ns: int) -> bool:
+-        now_ns = _nonnegative_int(now_monotonic_ns, "now_monotonic_ns")
+-        if not self.body_control_required:
+-            return True
+-        if (
+-            not self.body_control_enabled
+-            or self.body_control_fault
+-            or self.body_control_received_ns <= 0
+-            or now_ns < self.body_control_received_ns
+-        ):
+-            return False
+-        return (
+-            now_ns - self.body_control_received_ns
+-            < self.body_control_lease_ms * 1_000_000
+-        )
+-
+     def _accept_mode(self, packet: CommandPacket, received_ns: int) -> bool:
+         mode = packet.mode
+         self.mode_reject_reason = ""
+-        if mode in ("disarm", "stop"):
+-            cancel_required = self.accepted_mode not in ("disarm", "stop")
++        if mode in ("disarm", "hold", "stop", "arm"):
+             self.accepted_mode = mode
+             self.left.clear_pending()
+             self.right.clear_pending()
+-            if cancel_required:
+-                self.cancel_generation += 1
+-            return True
+-        if mode == "arm":
+-            if not self.actuation_permitted:
+-                self.mode_reject_reason = "actuation_not_permitted"
+-                return False
+-            if self.require_ready and not self._hardware_ready(received_ns):
+-                self.mode_reject_reason = "hands_not_ready"
+-                return False
+-            if not self.body_control_lease_valid(received_ns):
+-                self.mode_reject_reason = "body_control_not_enabled"
+-                return False
+-            if self.accepted_mode not in ("disarm", "stop", "arm"):
+-                self.mode_reject_reason = f"arm_not_allowed_from_{self.accepted_mode}"
+-                return False
+-            cancel_required = self.accepted_mode != "arm"
+-            self.accepted_mode = "arm"
+-            self.left.clear_pending()
+-            self.right.clear_pending()
+-            if cancel_required:
+-                self.cancel_generation += 1
++            self.cancel_generation += 1
+             return True
+         if mode == "enable":
+-            # Preserve the explicit two-step ARM -> ENABLE interlock even when
+-            # a measurement or body-control lease has gone stale in the
+-            # meantime.  Reporting the transition error first makes it
+-            # impossible for a caller to mistake a refreshed sensor snapshot
+-            # for permission to skip re-arming after a latched timeout.
+-            if self.accepted_mode not in ("arm", "enable", "hold"):
+-                self.mode_reject_reason = "enable_requires_arm"
+-                return False
+             if not self.actuation_permitted:
+                 self.mode_reject_reason = "actuation_not_permitted"
+                 return False
+             if self.require_ready and not self._hardware_ready(received_ns):
+                 continuing_recovery = (
+-                    self.accepted_mode in ("enable", "hold")
++                    self.accepted_mode == "enable"
+                     and self._hardware_available_for_active_session(received_ns)
+                 )
+                 if not continuing_recovery:
+                     self.mode_reject_reason = "hands_not_ready"
+                     return False
+-            if not self.body_control_lease_valid(received_ns):
+-                self.mode_reject_reason = "body_control_not_enabled"
+-                return False
+             self.accepted_mode = "enable"
+             return True
+-        if mode == "hold":
+-            if self.accepted_mode not in ("enable", "hold"):
+-                self.mode_reject_reason = "hold_requires_enable"
+-                return False
+-            cancel_required = self.accepted_mode != "hold"
+-            self.accepted_mode = "hold"
+-            self.left.clear_pending()
+-            self.right.clear_pending()
+-            if cancel_required:
+-                self.cancel_generation += 1
+-            return True
+         self.mode_reject_reason = f"unsupported_mode_{mode}"
+         return False
+ 
+@@ -490,8 +390,18 @@ class DualHandAgentState:
+                 "command.lease_ms must equal the receiver policy "
+                 f"{self.expected_command_lease_ms}, got {checked.lease_ms}"
+             )
+-        if self.expected_source is not None and checked.source != self.expected_source:
+-            raise ContractError("command.source does not match the configured source")
++        if checked.mode == "enable":
++            if not self.actuation_permitted:
++                self.mode_reject_reason = "actuation_not_permitted"
++                return checked
++            if self.require_ready and not self._hardware_ready(received_ns):
++                continuing_recovery = (
++                    self.accepted_mode == "enable"
++                    and self._hardware_available_for_active_session(received_ns)
++                )
++                if not continuing_recovery:
++                    self.mode_reject_reason = "hands_not_ready"
++                    return checked
+         packet = self.guard.accept(value, received_monotonic_ns=received_ns)
+         self.last_transport_reject = ""
+         session_changed = bool(self.guard.session_changed)
+@@ -507,17 +417,12 @@ class DualHandAgentState:
+         if session_changed:
+             self.accepted_mode = "disarm"
+             self.last_mode_seq = packet.seq
+-            self.mode_reject_reason = "session_changed_requires_arm"
++            self.mode_reject_reason = "session_changed"
+             self.left.reset_for_session()
+             self.right.reset_for_session()
+             self.cancel_generation += 1
+-            return packet
+ 
+-        previous_mode = self.accepted_mode
+         mode_accepted = self._accept_mode(packet, received_ns)
+-        first_enable_transition = (
+-            mode_accepted and packet.mode == "enable" and previous_mode == "arm"
+-        )
+         self.last_mode_seq = packet.seq
+         if not mode_accepted:
+             return packet
+@@ -534,9 +439,7 @@ class DualHandAgentState:
+             side.last_valid_source_ns = received_ns
+             side.source_valid = True
+             side.reject_reason = ""
+-            if self.accepted_mode == "enable" and not (
+-                self.suppress_first_enable_write and first_enable_transition
+-            ):
++            if self.accepted_mode == "enable":
+                 deadline_ns = received_ns + packet.lease_ms * 1_000_000
+                 side.pending_seq = packet.seq
+                 side.pending[packet.seq] = _PendingTarget(
+@@ -575,9 +478,6 @@ class DualHandAgentState:
+         if not self.lease_valid(now_ns):
+             self.force_disarm("command_lease_expired")
+             return "command_lease_expired"
+-        if not self.body_control_lease_valid(now_ns):
+-            self.force_disarm("body_control_lease_expired")
+-            return "body_control_lease_expired"
+         return ""
+ 
+     def _lease_remaining_ms(self, now_ns: int) -> int:
+@@ -602,26 +502,14 @@ class DualHandAgentState:
+     def apply_plan(self, now_monotonic_ns: int) -> ApplyPlan:
+         now_ns = _nonnegative_int(now_monotonic_ns, "now_monotonic_ns")
+         lease_ok = self.lease_valid(now_ns)
+-        body_ok = self.body_control_lease_valid(now_ns)
+-        body_deadline_ns = (
+-            self.body_control_received_ns + self.body_control_lease_ms * 1_000_000
+-            if self.body_control_required
+-            else None
+-        )
+-
+         def effective_deadline(pending: _PendingTarget | None) -> int:
+-            if pending is None:
+-                return 0
+-            if body_deadline_ns is None:
+-                return pending.deadline_ns
+-            return min(pending.deadline_ns, body_deadline_ns)
++            return 0 if pending is None else pending.deadline_ns
+ 
+         def can_apply(side_name: str, side: _SideState) -> bool:
+             return (
+                 self._is_actuated(side_name)
+                 and self.accepted_mode == "enable"
+                 and lease_ok
+-                and body_ok
+                 and self._side_fresh(side, now_ns)
+                 and side.ready
+                 and not side.hardware_fault
+@@ -714,7 +602,6 @@ class DualHandAgentState:
+         measurement_fresh = self._measurement_fresh(measurement, now_ns)
+         source_fresh = self._side_fresh(side, now_ns)
+         lease_ok = self.lease_valid(now_ns)
+-        body_ok = self.body_control_lease_valid(now_ns)
+         transport_unavailable = (
+             side.transport_state == "recovering"
+             or (
+@@ -739,7 +626,7 @@ class DualHandAgentState:
+             state = "stopped"
+         elif self.accepted_mode == "hold":
+             state = "holding"
+-        elif not lease_ok or not source_fresh or not body_ok:
++        elif not lease_ok or not source_fresh:
+             state = "stale"
+         else:
+             state = "enabled"
+@@ -747,7 +634,6 @@ class DualHandAgentState:
+         valid = (
+             state in ("enabled", "holding")
+             and lease_ok
+-            and body_ok
+             and source_fresh
+             and measurement.valid
+             and measurement_fresh
+@@ -776,8 +662,6 @@ class DualHandAgentState:
+             reject_reason = "cancel_pending"
+         elif not lease_ok and self.last_packet_ns:
+             reject_reason = "command_lease_expired"
+-        elif not body_ok and self.body_control_required:
+-            reject_reason = "body_control_lease_expired"
+         return {
+             "state": state,
+             "last_received_seq": side.last_received_seq,
+@@ -849,13 +733,6 @@ class DualHandAgentState:
+     def feedback_packet(self, now_monotonic_ns: int) -> Dict[str, Any]:
+         now_ns = _nonnegative_int(now_monotonic_ns, "now_monotonic_ns")
+         global_fault = self.last_transport_reject
+-        if (
+-            not global_fault
+-            and self.body_control_required
+-            and self.accepted_mode in ("enable", "hold")
+-            and not self.body_control_lease_valid(now_ns)
+-        ):
+-            global_fault = self.body_control_fault or "body_control_lease_expired"
+         common = {
+             "session_id": self.session_id,
+             "agent_boot_id": self.agent_boot_id,
+@@ -867,6 +744,11 @@ class DualHandAgentState:
+             "lease_remaining_ms": self._lease_remaining_ms(now_ns),
+             "mode_reject_reason": self.mode_reject_reason,
+             "global_fault": global_fault,
++            "capabilities": {
++                "direct_enable": True,
++                "source_diagnostic_only": True,
++                "body_control_interlock": False,
++            },
+         }
+         if self.command_schema == COMMAND_SCHEMA_V3:
+             packet = {
+diff --git a/src/revo2_control/sonic_contract.py b/src/revo2_control/sonic_contract.py
+index 4a8b8fd..97b8318 100644
+--- a/src/revo2_control/sonic_contract.py
++++ b/src/revo2_control/sonic_contract.py
+@@ -39,7 +39,7 @@ NUM_CHANNELS = len(CANONICAL_CHANNEL_ORDER)
+ 
+ CANONICAL_SIDE_ORDER: Tuple[str, ...] = ("left", "right")
+ SIDES = frozenset(CANONICAL_SIDE_ORDER)
+-COMMAND_SOURCES = frozenset(("glove", "policy", "manual_test"))
++COMMAND_SOURCE_MAX_LENGTH = 128
+ COMMAND_MODES = frozenset(("disarm", "arm", "enable", "hold", "stop"))
+ HAND_STATES = frozenset(
+     ("disarmed", "armed", "enabled", "holding", "stopped", "stale",
+@@ -405,9 +405,13 @@ def validate_command(
+             obj["sender_monotonic_ns"], "command.sender_monotonic_ns", minimum=0
+         ),
+         lease_ms=lease_ms,
+-        source=_string(obj["source"], "command.source", allowed=COMMAND_SOURCES),
++        source=_string(obj["source"], "command.source"),
+         mode=_string(obj["mode"], "command.mode", allowed=COMMAND_MODES),
+     )
++    if len(packet_fields["source"]) > COMMAND_SOURCE_MAX_LENGTH:
++        raise ContractError(
++            f"command.source must be at most {COMMAND_SOURCE_MAX_LENGTH} characters"
++        )
+     if schema == COMMAND_SCHEMA_V3:
+         return TopologyCommandPacket(
+             actuated_sides=actuated_sides,
+@@ -607,6 +611,7 @@ class FeedbackPacket:
+     lease_remaining_ms: int
+     mode_reject_reason: str
+     global_fault: str
++    capabilities: Mapping[str, bool]
+     left: HandFeedback
+     right: HandFeedback
+     schema: str = FEEDBACK_SCHEMA
+@@ -624,6 +629,7 @@ class TopologyFeedbackPacket:
+     lease_remaining_ms: int
+     mode_reject_reason: str
+     global_fault: str
++    capabilities: Mapping[str, bool]
+     actuated_sides: Tuple[str, ...]
+     hands: Mapping[str, HandFeedback]
+     schema: str = FEEDBACK_SCHEMA_V3
+@@ -710,7 +716,7 @@ def validate_feedback(
+     common_fields = (
+         "schema", "session_id", "agent_boot_id", "feedback_seq",
+         "agent_monotonic_ns", "accepted_mode", "last_mode_seq", "lease_valid",
+-        "lease_remaining_ms", "mode_reject_reason", "global_fault",
++        "lease_remaining_ms", "mode_reject_reason", "global_fault", "capabilities",
+     )
+     schema = _string(obj.get("schema"), "feedback.schema")
+     if schema == FEEDBACK_SCHEMA:
+@@ -745,6 +751,22 @@ def validate_feedback(
+         previous_seq=previous_feedback_seq,
+         path="feedback",
+     )
++    capabilities_obj = _mapping(obj["capabilities"], "feedback.capabilities")
++    _exact_keys(
++        capabilities_obj,
++        ("direct_enable", "source_diagnostic_only", "body_control_interlock"),
++        "feedback.capabilities",
++    )
++    capabilities = MappingProxyType({
++        name: _boolean(capabilities_obj[name], f"feedback.capabilities.{name}")
++        for name in capabilities_obj
++    })
++    if capabilities != {
++        "direct_enable": True,
++        "source_diagnostic_only": True,
++        "body_control_interlock": False,
++    }:
++        raise ContractError("feedback.capabilities does not identify unified control")
+     packet_fields = dict(
+         session_id=_string(obj["session_id"], "feedback.session_id"),
+         agent_boot_id=boot_id,
+@@ -768,6 +790,7 @@ def validate_feedback(
+         global_fault=_string(
+             obj["global_fault"], "feedback.global_fault", allow_empty=True
+         ),
++        capabilities=capabilities,
+     )
+     if schema == FEEDBACK_SCHEMA_V3:
+         return TopologyFeedbackPacket(
+diff --git a/src/revo2_control/sonic_physical_agent.py b/src/revo2_control/sonic_physical_agent.py
+index 3000507..11beed5 100644
+--- a/src/revo2_control/sonic_physical_agent.py
++++ b/src/revo2_control/sonic_physical_agent.py
+@@ -6,7 +6,7 @@ workers and tactile persistence are started only after ``--permit-actuation``.
+ 
+ The parent control loop never performs tactile disk I/O.  A dedicated spawn
+ process crosses the WAL ``fdatasync`` boundary and only then publishes the
+-same packet.  A wedged disk therefore cannot prevent command/body leases from
++same packet.  A wedged disk therefore cannot prevent command leases from
+ being revoked by the parent watchdog.
+ """
+ 
+@@ -60,7 +60,6 @@ from .sonic_agent_state import (
+     MotorMeasurement,
+ )
+ from .sonic_contract import (
+-    BodyControlStatusSequenceGuard,
+     CANONICAL_SIDE_ORDER,
+     COMMAND_SCHEMA,
+     COMMAND_SCHEMA_V3,
+@@ -68,7 +67,6 @@ from .sonic_contract import (
+     canonical_actuated_sides,
+     normalized_to_raw,
+     raw_to_normalized,
+-    validate_body_control_status,
+     validate_tactile,
+ )
+ from .sonic_hand_identity import (
+@@ -81,6 +79,7 @@ from .tactile_packets import TactilePacketFactory
+ from .tactile_wal import TactileWalWriter
+ 
+ VERSION_SCHEMA = "revo2.physical_agent_version.v2"
++UNIFIED_EXECUTOR_VERSION = 1
+ PREFLIGHT_SCHEMA = "revo2.physical_agent_preflight.v1"
+ PREFLIGHT_SCHEMA_V2 = "revo2.physical_agent_preflight.v2"
+ PREFLIGHT_SCHEMA_V3 = "revo2.physical_agent_preflight.v3"
+@@ -255,7 +254,6 @@ class PhysicalAgentConfig:
+     shutdown_timeout_ms: int = 1_000
+     actuated_sides: Sequence[str] = CANONICAL_SIDE_ORDER
+     command_schema: str = COMMAND_SCHEMA
+-    command_source: str = PRODUCTION_COMMAND_SOURCE
+ 
+     def __post_init__(self) -> None:
+         run_id = _nonempty(self.run_id, "run_id")
+@@ -268,8 +266,6 @@ class PhysicalAgentConfig:
+         except ContractError as exc:
+             raise ValueError(str(exc)) from exc
+         object.__setattr__(self, "actuated_sides", active)
+-        if self.command_source not in ("glove", "policy"):
+-            raise ValueError("command_source must be glove or policy")
+         if self.command_schema not in (COMMAND_SCHEMA, COMMAND_SCHEMA_V3):
+             raise ValueError("command_schema must be revo2.command.v2 or v3")
+         if self.command_schema == COMMAND_SCHEMA and active != CANONICAL_SIDE_ORDER:
+@@ -377,8 +373,6 @@ class PreflightResult:
+             "run_id": self.config.run_id,
+             "healthy": True,
+             "agent_cli_ready": True,
+-            "body_control_lease_ms": BODY_CONTROL_LEASE_MS,
+-            "body_control_source": BODY_CONTROL_SOURCE,
+             "feedback_port_free": self.feedback_port_free,
+             "tactile_port_free": self.tactile_port_free,
+             "remote_run_dir": self.remote_run_dir,
+@@ -819,9 +813,7 @@ def spawn_tactile_persistence(
+ 
+ 
+ class ParentTransport(Protocol):
+-    def drain_latest_command(self) -> Mapping[str, Any] | None: ...
+-
+-    def drain_latest_body(self) -> Mapping[str, Any] | None: ...
++    def drain_commands(self) -> Sequence[Mapping[str, Any]]: ...
+ 
+     def send_feedback(self, packet: Mapping[str, Any]) -> None: ...
+ 
+@@ -886,14 +878,10 @@ class ZmqPhysicalAgentTransport:
+         *,
+         command_endpoint: str,
+         feedback_bind: str,
+-        body_control_endpoint: str,
+-        body_control_topic: str,
+     ) -> None:
+         for name, value in (
+             ("command_endpoint", command_endpoint),
+             ("feedback_bind", feedback_bind),
+-            ("body_control_endpoint", body_control_endpoint),
+-            ("body_control_topic", body_control_topic),
+         ):
+             _nonempty(value, name)
+         try:
+@@ -905,18 +893,12 @@ class ZmqPhysicalAgentTransport:
+             ) from exc
+         self.msgpack = msgpack
+         self.zmq = zmq
+-        self.body_topic = body_control_topic.encode("utf-8")
+         self.context = zmq.Context()
+         self.command = self.context.socket(zmq.SUB)
+         self.command.setsockopt(zmq.LINGER, 0)
+         self.command.setsockopt(zmq.SUBSCRIBE, b"")
+         self.command.setsockopt(zmq.RCVHWM, 32)
+         self.command.connect(command_endpoint)
+-        self.body = self.context.socket(zmq.SUB)
+-        self.body.setsockopt(zmq.LINGER, 0)
+-        self.body.setsockopt(zmq.SUBSCRIBE, self.body_topic)
+-        self.body.setsockopt(zmq.CONFLATE, 1)
+-        self.body.connect(body_control_endpoint)
+         self.feedback = self.context.socket(zmq.PUB)
+         self.feedback.setsockopt(zmq.LINGER, 0)
+         self.feedback.setsockopt(zmq.SNDHWM, 8)
+@@ -944,40 +926,20 @@ class ZmqPhysicalAgentTransport:
+             raise PhysicalAgentError(f"{path} payload must decode to a map")
+         return value
+ 
+-    def drain_latest_command(self) -> Mapping[str, Any] | None:
+-        latest = None
++    def drain_commands(self) -> Sequence[Mapping[str, Any]]:
++        commands = []
+         for _ in range(256):
+             try:
+                 payload = self._recv_single(self.command)
+             except self.zmq.Again:
+-                return latest
+-            except Exception:
+-                return latest
+-            try:
+-                latest = self._decode(payload, "command")
+-            except PhysicalAgentError:
+-                continue
+-        return latest
+-
+-    def drain_latest_body(self) -> Mapping[str, Any] | None:
+-        latest = None
+-        for _ in range(4):
+-            try:
+-                frame = self._recv_single(self.body)
+-            except self.zmq.Again:
+-                return latest
++                return tuple(commands)
+             except Exception:
+-                return latest
+-            if not frame.startswith(self.body_topic):
+-                continue
+-            payload = frame[len(self.body_topic) :]
+-            if not payload:
+-                continue
++                return tuple(commands)
+             try:
+-                latest = self._decode(payload, "body_control")
++                commands.append(self._decode(payload, "command"))
+             except PhysicalAgentError:
+                 continue
+-        return latest
++        return tuple(commands)
+ 
+     def send_feedback(self, packet: Mapping[str, Any]) -> None:
+         try:
+@@ -993,7 +955,7 @@ class ZmqPhysicalAgentTransport:
+         if self._closed:
+             return
+         self._closed = True
+-        for socket in (self.command, self.body, self.feedback):
++        for socket in (self.command, self.feedback):
+             try:
+                 socket.close(linger=0)
+             except BaseException:
+@@ -1051,10 +1013,7 @@ class PhysicalAgentRuntime:
+             require_ready=True,
+             actuation_permitted=True,
+             measurement_max_age_ms=config.measurement_max_age_ms,
+-            suppress_first_enable_write=True,
+-            body_control_required=True,
+             expected_command_lease_ms=COMMAND_LEASE_MS,
+-            expected_source=config.command_source,
+             actuated_sides=config.actuated_sides,
+             command_schema=config.command_schema,
+         )
+@@ -1062,15 +1021,8 @@ class PhysicalAgentRuntime:
+             raise ValueError("state and runtime actuated sides differ")
+         if self.state.command_schema != config.command_schema:
+             raise ValueError("state and runtime command schemas differ")
+-        if self.state.expected_source != config.command_source:
+-            raise ValueError("state and runtime command source differ")
+-        if config.command_source == "policy" and not self.state.body_control_required:
+-            raise ValueError("policy state must require body control heartbeat")
+         if not self.state.require_ready:
+             raise ValueError("physical state must require hardware readiness")
+-        if not self.state.suppress_first_enable_write:
+-            raise ValueError("physical state must suppress the first ENABLE write")
+-        self.body_guard = BodyControlStatusSequenceGuard()
+         self.tactile_factory = TactilePacketFactory(
+             agent_boot_id=self.state.agent_boot_id,
+             calibration_id=calibration_id,
+@@ -1775,34 +1727,6 @@ class PhysicalAgentRuntime:
+                 f"invalid_persistence_event:{type(event).__name__}"
+             )
+ 
+-    def _ingest_body(self, value: Mapping[str, Any], now_ns: int) -> None:
+-        checked = validate_body_control_status(value)
+-        if checked.run_id != self.config.run_id:
+-            raise ContractError("body control run_id does not match this run")
+-        if checked.lease_ms != BODY_CONTROL_LEASE_MS:
+-            raise ContractError(
+-                f"body control lease_ms must equal {BODY_CONTROL_LEASE_MS}"
+-            )
+-        if checked.source != BODY_CONTROL_SOURCE:
+-            raise ContractError(
+-                f"body control source must equal {BODY_CONTROL_SOURCE!r}"
+-            )
+-        packet = self.body_guard.accept(value)
+-        if self.body_guard.boot_changed:
+-            self.state.force_disarm("body_controller_restarted")
+-        enabled = packet.state == "enabled" and not packet.estop and not packet.fault
+-        reason = packet.fault
+-        if not reason and packet.estop:
+-            reason = "body_estop"
+-        if not reason and packet.state != "enabled":
+-            reason = f"body_state_{packet.state}"
+-        self.state.update_body_control(
+-            enabled=enabled,
+-            received_monotonic_ns=now_ns,
+-            lease_ms=packet.lease_ms,
+-            fault=reason,
+-        )
+-
+     def _submit_side_cancel(
+         self, side: str, request: CancelRequest, now_ns: int
+     ) -> None:
+@@ -1859,10 +1783,13 @@ class PhysicalAgentRuntime:
+             deadline = getattr(plan, f"{side}_deadline_ns")
+             if not apply:
+                 continue
++            # A cancel is a worker-acknowledged stop barrier. Never enqueue the
++            # new generation until this side confirms SDK stop for generation N.
++            if self.pending_cancel[side] is not None:
++                continue
+             # Keep the first dispatch envelope immutable until its ACK/drop or
+-            # an explicit cancel/recovery boundary retires it. A body heartbeat
+-            # may change the effective deadline of this same command sequence;
+-            # re-dispatching would overwrite the envelope its worker will ACK.
++            # an explicit cancel/recovery boundary retires it. The command envelope deadline is immutable; re-dispatching would
++            # overwrite the envelope its worker will ACK.
+             if (plan.session_id, seq) in self.inflight[side]:
+                 continue
+             # Cancel generation N is followed by movement generation N+1; this
+@@ -2093,23 +2020,7 @@ class PhysicalAgentRuntime:
+             if owner_alive is False:
+                 self._abort("launcher_owner_channel_lost", now)
+ 
+-            if self.state.body_control_required:
+-                body = self.transport.drain_latest_body()
+-                if body is not None:
+-                    try:
+-                        self._ingest_body(body, now)
+-                    except (
+-                        ContractError,
+-                        DualHandAgentStateError,
+-                        ValueError,
+-                        TypeError,
+-                    ) as exc:
+-                        self.state.note_transport_reject(
+-                            "body_packet_rejected:"
+-                            f"{type(exc).__name__}:{exc}"
+-                        )
+-            command = self.transport.drain_latest_command()
+-            if command is not None:
++            for command in self.transport.drain_commands():
+                 try:
+                     self.state.ingest(command, now)
+                 except (
+@@ -2118,9 +2029,9 @@ class PhysicalAgentRuntime:
+                     ValueError,
+                     TypeError,
+                 ) as exc:
+-                    # A bad packet does not refresh the lease and therefore
+-                    # cannot command motion. Drop it; the next valid packet can
+-                    # recover before the existing local lease expires.
++                    # Process the bounded queue in arrival order: a trailing
++                    # malformed/replayed packet cannot erase an earlier legal
++                    # target, and rejected packets never refresh its local lease.
+                     self.state.note_transport_reject(
+                         "command_packet_rejected:"
+                         f"{type(exc).__name__}:{exc}"
+@@ -2544,23 +2455,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
+     )
+     parser.add_argument("--command-endpoint")
+     parser.add_argument("--expected-command-lease-ms", type=int)
+-    parser.add_argument("--command-source", choices=("glove", "policy"), default="glove")
+-    parser.add_argument("--expected-command-source")
+     parser.add_argument(
+         "--feedback-bind-endpoint", "--feedback-bind", dest="feedback_bind_endpoint"
+     )
+-    parser.add_argument("--body-control-endpoint")
+-    parser.add_argument("--body-control-topic")
+-    parser.add_argument("--expected-body-control-lease-ms", type=int)
+-    parser.add_argument("--expected-body-control-source")
+-    parser.add_argument(
+-        "--native-sonic-body",
+-        action="store_true",
+-        help=(
+-            "leave SONIC body control on its native lifecycle and gate Revo2 "
+-            "only with the operator-owned glove command lease"
+-        ),
+-    )
+     parser.add_argument("--tactile-wal-dir")
+     parser.add_argument("--tactile-pub-bind")
+     parser.add_argument("--calibration-id", default="none")
+@@ -2623,8 +2520,6 @@ def _hand_from_args(args: argparse.Namespace, side: str) -> HandPreflightConfig:
+ 
+ 
+ def config_from_args(args: argparse.Namespace) -> PhysicalAgentConfig:
+-    if args.command_source == "policy" and args.native_sonic_body:
+-        raise PhysicalAgentPreflightError("policy requires the SONIC body heartbeat interlock")
+     try:
+         actuated_sides = canonical_actuated_sides(
+             args.actuated_sides, "actuated_sides"
+@@ -2637,13 +2532,9 @@ def config_from_args(args: argparse.Namespace) -> PhysicalAgentConfig:
+             "run_id",
+             "command_endpoint",
+             "feedback_bind_endpoint",
+-            "body_control_endpoint",
+-            "body_control_topic",
+             "tactile_wal_dir",
+             "tactile_pub_bind",
+             "run_dir",
+-            "expected_command_source",
+-            "expected_body_control_source",
+         ),
+     )
+     for side in actuated_sides:
+@@ -2677,18 +2568,6 @@ def config_from_args(args: argparse.Namespace) -> PhysicalAgentConfig:
+         raise PhysicalAgentPreflightError(
+             f"expected command lease must be {COMMAND_LEASE_MS} ms"
+         )
+-    if args.expected_command_source != args.command_source:
+-        raise PhysicalAgentPreflightError(
+-            f"expected command source must match command_source {args.command_source!r}"
+-        )
+-    if args.expected_body_control_lease_ms != BODY_CONTROL_LEASE_MS:
+-        raise PhysicalAgentPreflightError(
+-            f"expected body lease must be {BODY_CONTROL_LEASE_MS} ms"
+-        )
+-    if args.expected_body_control_source != BODY_CONTROL_SOURCE:
+-        raise PhysicalAgentPreflightError(
+-            f"expected body source must be {BODY_CONTROL_SOURCE!r}"
+-        )
+     if args.feedback_bind_endpoint == args.tactile_pub_bind:
+         raise PhysicalAgentPreflightError(
+             "feedback and tactile publishers must use distinct bind endpoints"
+@@ -2696,14 +2575,9 @@ def config_from_args(args: argparse.Namespace) -> PhysicalAgentConfig:
+     for endpoint in (
+         args.command_endpoint,
+         args.feedback_bind_endpoint,
+-        args.body_control_endpoint,
+         args.tactile_pub_bind,
+     ):
+         _endpoint_port(endpoint)
+-    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", args.body_control_topic):
+-        raise PhysicalAgentPreflightError(
+-            "body control topic is not a safe topic token"
+-        )
+     _positive_int(args.tactile_queue_size, "tactile_queue_size")
+     _nonempty(args.calibration_id, "calibration_id")
+     return PhysicalAgentConfig(
+@@ -2725,7 +2599,6 @@ def config_from_args(args: argparse.Namespace) -> PhysicalAgentConfig:
+         shutdown_timeout_ms=args.shutdown_timeout_ms,
+         actuated_sides=actuated_sides,
+         command_schema=args.command_schema,
+-        command_source=args.command_source,
+     )
+ 
+ 
+@@ -2903,10 +2776,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+             require_ready=True,
+             actuation_permitted=True,
+             measurement_max_age_ms=config.measurement_max_age_ms,
+-            suppress_first_enable_write=True,
+-            body_control_required=not args.native_sonic_body,
+             expected_command_lease_ms=COMMAND_LEASE_MS,
+-            expected_source=config.command_source,
+             actuated_sides=config.actuated_sides,
+             command_schema=config.command_schema,
+         )
+@@ -2926,8 +2796,6 @@ def main(argv: Sequence[str] | None = None) -> int:
+         transport = ZmqPhysicalAgentTransport(
+             command_endpoint=args.command_endpoint,
+             feedback_bind=args.feedback_bind_endpoint,
+-            body_control_endpoint=args.body_control_endpoint,
+-            body_control_topic=args.body_control_topic,
+         )
+         persistence_config = TactilePersistenceConfig(
+             run_id=config.run_id,
+diff --git a/tests/test_sonic_physical_agent.py b/tests/test_sonic_physical_agent.py
+index c28ec32..326fda0 100644
+--- a/tests/test_sonic_physical_agent.py
++++ b/tests/test_sonic_physical_agent.py
+@@ -146,9 +146,11 @@ class _Transport:
+         self.feedback = []
+         self.closed = False
+ 
+-    def drain_latest_command(self):
++    def drain_commands(self):
+         value, self.command = self.command, None
+-        return value
++        if value is None:
++            return ()
++        return tuple(value) if isinstance(value, list) else (value,)
+ 
+     def drain_latest_body(self):
+         value, self.body = self.body, None
+@@ -180,7 +182,6 @@ def _hand(side, **changes):
+ def _config(**changes):
+     values = {
+         "run_id": "physical-run-01",
+-        "controller_id": "pico-revo2-physical-run-01",
+         "left": _hand("left"),
+         "right": _hand("right"),
+         "measurement_max_age_ms": 1_000,
+@@ -201,7 +202,6 @@ def test_hand_preflight_rejects_duration_above_sdk_limit():
+ def _left_config(**changes):
+     values = {
+         "run_id": "physical-run-01",
+-        "controller_id": "pico-revo2-physical-run-01",
+         "left": _hand("left"),
+         "right": None,
+         "measurement_max_age_ms": 1_000,
+@@ -277,7 +277,6 @@ def _command(seq, mode, now=NOW, **changes):
+     packet = {
+         "schema": "revo2.command.v2",
+         "session_id": "glove-session-a",
+-        "controller_id": "pico-revo2-physical-run-01",
+         "seq": seq,
+         "control_frame_index": 100 + seq,
+         "sender_monotonic_ns": now,
+@@ -361,7 +360,7 @@ def test_cancel_mode_receipt_stays_pending_until_workers_execute(mode, capsys):
+     ]
+     assert configured
+     assert all(packet["move_duration_ms"] == {"left": [50] * 6, "right": [50] * 6} for packet in configured)
+-    for seq, command_mode in enumerate(("arm", "enable", "enable", mode)):
++    for seq, command_mode in enumerate(("enable", mode)):
+         now = NOW + (seq + 1) * 1_000_000
+         transport.body = _body(seq, now)
+         transport.command = _v3_command(seq, command_mode, now)
+@@ -402,7 +401,7 @@ def _pending_cancel_runtime():
+     )
+     factory = _WorkerFactory()
+     runtime, workers, sink, transport = _runtime(config=config, worker_factory=factory)
+-    for seq, mode in enumerate(("arm", "enable", "enable", "disarm")):
++    for seq, mode in enumerate(("enable", "disarm")):
+         now = NOW + (seq + 1) * 1_000_000
+         transport.body = _body(seq, now)
+         transport.command = _v3_command(seq, mode, now)
+@@ -424,12 +423,12 @@ def _execute_cancel(worker, now, *, stop_error=None, move=None):
+ 
+ 
+ @pytest.mark.parametrize("changed", [
+-    {"generation": 1},
++    {"generation": 99},
+     {"session_id": "retired-session"},
+     {"seq": 99},
+     {"control_frame_index": 99},
+     {"deadline_ns": NOW + 999_000_000},
+-    {"cancelled_monotonic_ns": NOW + 3_999_999},
++    {"cancelled_monotonic_ns": NOW + 1_999_999},
+     {"cancelled_monotonic_ns": NOW + 5_000_001},
+ ])
+ def test_cancel_receipt_requires_submitted_context_and_execution_time(changed):
+@@ -453,17 +452,24 @@ def test_two_cancel_receipts_match_original_request_across_repeated_disarm():
+     workers["left"].result_queue.put(left[0])
+     runtime.step(NOW + 5_000_000)
+     controls_before = {side: len(workers[side].controls) for side in ("left", "right")}
+-    for seq in (4, 5):
+-        now = NOW + 4_000_000 + (seq - 3) * 20_000_000
++    for seq in (2, 3):
++        now = NOW + 4_000_000 + (seq - 1) * 20_000_000
+         transport.command = _v3_command(seq, "disarm", now)
+         runtime.step(now)
+         assert runtime.state.feedback_packet(now)["hands"]["right"]["reject_reason"] == "cancel_pending"
+-    assert {side: len(workers[side].controls) for side in ("left", "right")} == controls_before
+-    assert right[0].seq == 3
++    assert {side: len(workers[side].controls) for side in ("left", "right")} == {
++        side: controls_before[side] + 2 for side in ("left", "right")
++    }
++    assert right[0].seq == 1
+     workers["right"].result_queue.put(right[0])
+     runtime.step(NOW + 64_000_000)
+-    feedback = runtime.state.feedback_packet(NOW + 64_000_000)
+-    assert feedback["last_mode_seq"] == 5
++    assert runtime.state.feedback_packet(NOW + 64_000_000)["hands"]["right"]["reject_reason"] == "cancel_pending"
++    for side in ("left", "right"):
++        latest, _ = _execute_cancel(workers[side], NOW + 65_000_000)
++        workers[side].result_queue.put(latest[0])
++    runtime.step(NOW + 66_000_000)
++    feedback = runtime.state.feedback_packet(NOW + 66_000_000)
++    assert feedback["last_mode_seq"] == 3
+     assert all(hand["reject_reason"] == "" and hand["state"] == "disarmed" for hand in feedback["hands"].values())
+ 
+ 
+@@ -480,17 +486,18 @@ def test_pending_cancel_is_reissued_only_to_replacement_and_old_receipt_is_ignor
+     assert replacement.controls == [old_left.controls[-1]]
+     assert len(workers["right"].controls) == right_control_count
+     assert runtime.state.accepted_mode == "disarm"
+-    assert runtime.state.body_control_enabled is True
+     old_left.result_queue.put(old_receipt[0])
+     replacement.result_queue.put(old_receipt[0])
+     replacement.result_queue.put(_ready("left"))
+     replacement.result_queue.put(_measurement("left", NOW + 6_000_000))
+-    transport.command = _v3_command(4, "disarm", NOW + 6_000_000)
++    transport.command = _v3_command(2, "disarm", NOW + 6_000_000)
+     runtime.step(NOW + 6_000_000)
+     assert runtime.state.feedback_packet(NOW + 6_000_000)["hands"]["left"]["reject_reason"] == "cancel_pending"
+     current_receipt, hand = _execute_cancel(replacement, NOW + 7_000_000)
+     assert hand.stop_calls == 1
+     replacement.result_queue.put(current_receipt[0])
++    latest_right, _ = _execute_cancel(workers["right"], NOW + 7_000_000)
++    workers["right"].result_queue.put(latest_right[0])
+     runtime.step(NOW + 7_000_000)
+     feedback = runtime.state.feedback_packet(NOW + 7_000_000)
+     assert all(hand["reject_reason"] == "" for hand in feedback["hands"].values())
+@@ -530,8 +537,7 @@ def test_single_left_runtime_owns_one_worker_and_emits_v3_ready_and_feedback():
+         {
+             "schema": READY_SCHEMA_V3,
+             "run_id": "physical-run-01",
+-            "controller_id": "pico-revo2-physical-run-01",
+-            "agent_boot_id": runtime.state.agent_boot_id,
++                "agent_boot_id": runtime.state.agent_boot_id,
+             "hands_ready": {"left": True},
+             "tactile_persistence_ready": True,
+             "actuated_sides": ["left"],
+@@ -613,13 +619,8 @@ def test_single_left_preflight_packet_never_invents_a_right_adapter():
+ 
+ 
+ def _enable(runtime, transport):
+-    transport.body = _body(0)
+-    transport.command = _command(0, "arm")
++    transport.command = _command(0, "enable", NOW + 1_000_000)
+     runtime.step(NOW + 1_000_000)
+-    transport.command = _command(1, "enable", NOW + 2_000_000)
+-    runtime.step(NOW + 2_000_000)
+-    transport.command = _command(2, "enable", NOW + 3_000_000)
+-    runtime.step(NOW + 3_000_000)
+ 
+ 
+ def test_field_runtime_dispatches_exact_contract_target_without_profile_shaping():
+@@ -1172,7 +1173,7 @@ def test_field_duration_can_use_vendor_supported_50ms_without_changing_default()
+ def test_wrong_per_run_controller_policy_is_dropped_before_actuation():
+     runtime, workers, _sink, transport = _runtime()
+     transport.body = _body(0)
+-    transport.command = _command(0, "arm", controller_id="wrong-run-owner")
++    transport.command = _command(0, "arm", legacy_controller_id="wrong-run-owner")
+     runtime.step(NOW + 1)
+     assert all(not worker.moves for worker in workers.values())
+     assert runtime.state.accepted_mode == "disarm"
+@@ -1185,7 +1186,7 @@ def test_transport_decode_fatal_is_converted_to_disarm_and_cancel():
+     def fail_decode():
+         raise PhysicalAgentFatal("command msgpack decode failed")
+ 
+-    transport.drain_latest_command = fail_decode
++    transport.drain_commands = fail_decode
+     with pytest.raises(PhysicalAgentFatal, match="msgpack decode failed"):
+         runtime.step(NOW + 1)
+     assert runtime.state.accepted_mode == "disarm"
+@@ -1387,7 +1388,6 @@ def test_default_main_preflight_never_spawns_or_binds(monkeypatch):
+         identity,
+         right_identity,
+         {"left": "touch", "right": "touch"},
+-        checkout_commit="a" * 40,
+         remote_run_dir="/run/physical-run-01",
+         feedback_port_free=True,
+         tactile_port_free=True,
+@@ -1478,7 +1478,6 @@ def test_frozen_launcher_preflight_packet_has_exact_schema():
+         left,
+         right,
+         {"left": "touch", "right": "touch"},
+-        checkout_commit="a" * 40,
+         remote_run_dir="/run/physical-run-01",
+         feedback_port_free=True,
+         tactile_port_free=True,
+@@ -1488,11 +1487,7 @@ def test_frozen_launcher_preflight_packet_has_exact_schema():
+         "schema",
+         "run_id",
+         "healthy",
+-        "checkout_commit",
+-        "checkout_clean",
+         "agent_cli_ready",
+-        "body_control_lease_ms",
+-        "body_control_source",
+         "left",
+         "right",
+         "feedback_port_free",
+@@ -1517,7 +1512,6 @@ def test_ready_packet_keeps_legacy_v1_exact_without_profile_receipt():
+     assert set(packets[0]) == {
+         "schema",
+         "run_id",
+-        "controller_id",
+         "agent_boot_id",
+         "hands_ready",
+         "tactile_persistence_ready",
+@@ -1609,10 +1603,6 @@ def test_launcher_frozen_argv_parses_without_profile_dependency(tmp_path):
+         "physical-run-01",
+         "--run-dir",
+         str(run_dir),
+-        "--checkout-root",
+-        str(tmp_path),
+-        "--expected-checkout-commit",
+-        "a" * 40,
+         "--left-port",
+         "/dev/revo2-left",
+         "--left-adapter-serial",
+@@ -1643,22 +1633,10 @@ def test_launcher_frozen_argv_parses_without_profile_dependency(tmp_path):
+         "Revo2Touch",
+         "--command-endpoint",
+         "tcp://10.0.0.2:5560",
+-        "--controller-id",
+-        "pico-revo2-physical-run-01",
+         "--expected-command-lease-ms",
+         "200",
+-        "--expected-command-source",
+-        "glove",
+         "--feedback-bind-endpoint",
+         "tcp://0.0.0.0:5561",
+-        "--body-control-endpoint",
+-        "tcp://10.0.0.2:5557",
+-        "--body-control-topic",
+-        "sonic_body_control",
+-        "--expected-body-control-lease-ms",
+-        "200",
+-        "--expected-body-control-source",
+-        "sonic_deploy",
+         "--tactile-wal-dir",
+         str(run_dir / "tactile"),
+         "--tactile-pub-bind",
+@@ -1672,7 +1650,6 @@ def test_launcher_frozen_argv_parses_without_profile_dependency(tmp_path):
+     ]
+     args = build_arg_parser().parse_args(argv)
+     config = config_from_args(args)
+-    assert config.controller_id == "pico-revo2-physical-run-01"
+     assert not hasattr(config, "physical_motion_profile")
+     assert args.feedback_bind_endpoint == "tcp://0.0.0.0:5561"
+     assert args.left_hand_hardware_type == "Revo2Touch"
+@@ -1694,8 +1671,6 @@ def test_read_only_preflight_proves_future_paths_without_creating_them(
+     config = _config()
+     run_dir = tmp_path / "physical-run-01"
+     environment = PreflightEnvironment(
+-        checkout_root=str(tmp_path),
+-        expected_checkout_commit="a" * 40,
+         run_dir=str(run_dir),
+         tactile_wal_dir=str(run_dir / "tactile"),
+         feedback_bind_endpoint="tcp://0.0.0.0:5561",
+@@ -1728,10 +1703,6 @@ def test_read_only_preflight_proves_future_paths_without_creating_them(
+         assert require_stable_identity is True
+         return identities[expectation.side]
+ 
+-    monkeypatch.setattr(
+-        "revo2_control.sonic_physical_agent._verify_checkout",
+-        lambda _root, expected: expected,
+-    )
+     result = run_preflight(
+         config,
+         environment=environment,
+@@ -1752,8 +1723,6 @@ def test_runtime_directory_creation_does_not_require_chmod_nofollow(
+     monkeypatch.setattr(physical_agent.os, "chmod", unsupported_chmod)
+     run_dir = tmp_path / "physical-run-01"
+     environment = PreflightEnvironment(
+-        checkout_root=str(tmp_path),
+-        expected_checkout_commit="a" * 40,
+         run_dir=str(run_dir),
+         tactile_wal_dir=str(run_dir / "tactile"),
+         feedback_bind_endpoint="tcp://0.0.0.0:5561",
+diff --git a/tests/test_md_wla_unified.py b/tests/test_md_wla_unified.py
+new file mode 100644
+index 0000000..80154c7
+--- /dev/null
++++ b/tests/test_md_wla_unified.py
+@@ -0,0 +1,124 @@
++"""Hardware-free unified executor regressions."""
++from . import test_sonic_physical_agent as parent_tests
++from dataclasses import replace
++
++from revo2_control.physical_hand_worker import Cancelled
++from revo2_control.sonic_agent_state import DualHandAgentState
++
++NOW = parent_tests.NOW
++
++
++def _cancelled(request, side, now):
++    return Cancelled(request.generation, request.session_id, request.seq,
++                     request.control_frame_index, request.deadline_ns,
++                     side=side, cancelled_monotonic_ns=now)
++
++
++def test_new_session_enable_waits_for_cancelled_stop_barrier():
++    runtime, workers, _, transport = parent_tests._runtime()
++    transport.command = parent_tests._command(0, "enable", NOW + 1)
++    runtime.step(NOW + 1)
++    assert all(len(worker.moves) == 1 for worker in workers.values())
++
++    transport.command = parent_tests._command(
++        0, "enable", NOW + 2, session_id="new-session"
++    )
++    runtime.step(NOW + 2)
++    assert all(len(worker.moves) == 1 for worker in workers.values())
++    assert all(runtime.pending_cancel.values())
++
++    for side, worker in workers.items():
++        request = runtime.pending_cancel[side][0]
++        worker.result_queue.put(_cancelled(request, side, NOW + 3))
++    runtime.step(NOW + 3)
++    assert all(len(worker.moves) == 2 for worker in workers.values())
++    assert all(worker.moves[-1].session_id == "new-session" for worker in workers.values())
++
++
++def test_hands_not_ready_reject_does_not_advance_guard_or_lease():
++    state = DualHandAgentState(require_ready=True, expected_command_lease_ms=200)
++    packet = parent_tests._command(0, "enable", NOW)
++    state.ingest(packet, NOW)
++    assert state.guard.session_id is None
++    assert state.last_packet_ns == 0
++    assert state.mode_reject_reason == "hands_not_ready"
++
++
++def test_valid_then_trailing_replay_keeps_valid_command():
++    runtime, workers, _, transport = parent_tests._runtime()
++    valid = parent_tests._command(0, "enable", NOW + 1)
++    transport.command = [valid, dict(valid)]
++    runtime.step(NOW + 1)
++    assert all(len(worker.moves) == 1 for worker in workers.values())
++    assert runtime.state.guard.last_seq == 0
++    assert "sequence rollback/duplicate" in runtime.state.last_transport_reject
++
++
++def test_legacy_controller_id_is_rejected_not_relaxed():
++    state = DualHandAgentState()
++    packet = parent_tests._command(0, "enable", NOW)
++    packet["controller_id"] = "legacy"
++    try:
++        state.ingest(packet, NOW)
++    except ValueError as exc:
++        assert "controller_id" in str(exc)
++    else:
++        raise AssertionError("legacy controller_id was accepted")
++
++
++
++def test_lease_expiry_while_cancel_barrier_pending_never_dispatches_target():
++    runtime, workers, _, transport = parent_tests._runtime()
++    transport.command = parent_tests._command(0, "enable", NOW + 1)
++    runtime.step(NOW + 1)
++    transport.command = parent_tests._command(
++        0, "enable", NOW + 2, session_id="new-session"
++    )
++    runtime.step(NOW + 2)
++    before = {side: len(worker.moves) for side, worker in workers.items()}
++    runtime.step(NOW + 200_000_003)
++    assert {side: len(worker.moves) for side, worker in workers.items()} == before
++    assert runtime.state.accepted_mode == "disarm"
++
++
++def test_bad_cancel_ack_does_not_release_stop_barrier():
++    runtime, workers, _, transport = parent_tests._runtime()
++    transport.command = parent_tests._command(0, "enable", NOW + 1)
++    runtime.step(NOW + 1)
++    transport.command = parent_tests._command(
++        0, "enable", NOW + 2, session_id="new-session"
++    )
++    runtime.step(NOW + 2)
++    for side, worker in workers.items():
++        request = runtime.pending_cancel[side][0]
++        worker.result_queue.put(replace(
++            _cancelled(request, side, NOW + 3), session_id="wrong-session"
++        ))
++    runtime.step(NOW + 3)
++    assert all(runtime.pending_cancel.values())
++    assert all(len(worker.moves) == 1 for worker in workers.values())
++
++
++def test_feedback_strict_four_way_migration_grid():
++    state = DualHandAgentState()
++    new_feedback = state.feedback_packet(NOW)
++    capabilities = new_feedback.pop("capabilities")
++    old_feedback = dict(new_feedback)
++    new_feedback["capabilities"] = capabilities
++    from revo2_control.sonic_contract import ContractError, validate_feedback
++    validate_feedback(new_feedback)
++    try:
++        validate_feedback(old_feedback)
++    except ContractError as exc:
++        assert "capabilities" in str(exc)
++    else:
++        raise AssertionError("new validator accepted legacy observation feedback")
++
++    legacy_common = {"schema", "session_id", "agent_boot_id", "feedback_seq",
++        "agent_monotonic_ns", "accepted_mode", "last_mode_seq", "lease_valid",
++        "lease_remaining_ms", "mode_reject_reason", "global_fault", "left", "right"}
++    assert set(old_feedback) == legacy_common
++    assert set(new_feedback) != legacy_common
++    # This models the legacy exact-key validator: the independent observation
++    # publisher remains readable by its matching consumer, but cannot impersonate
++    # unified-executor health; conversely it rejects the new capability extension.
