@@ -7,13 +7,15 @@
 > - session 默认 `--hand-mode reuse`；`none` 是 deprecated 别名，`agent` 创建临时 executor child，`disabled` 为纯身体。reuse 通过 `tools/md_wla_hand_health.py` 要求严格的新 feedback `capabilities` 和连续新鲜实测。该 capabilities 是 strict v3 扩展，与旧 strict validator 双向不兼容，必须配套更新 G1 runtime 与 Thor `sonic_contract.py`。
 > - 显式 `--permit-hand-actuation` 后，每个新计划行单发一次；不要求 body permit、身体心跳、DDS write 或 `arm → enable`。200 ms 从 physical 在本机收到并出队有效命令后起算，到期启动 cancel 并等待有界 SDK move/stop 调用；它不是跨主机端到端年龄，也不保证 200 ms 内硬件已停止或保持。不发送零目标，不关闭串口；无同步时钟时不能用 `sender_monotonic_ns` 证明队列/网络年龄。
 > - `scripts/publish_hand_feedback_5561.py` 只是旧观测 producer，不能替代统一执行器或 health probe，且不得为其伪造 `direct_enable=true`。
-> - system/user unit 使用同一无参数入口、均 `Restart=no`，只能启动一个。tools 同步只提供 selector、health 与惰性 unit 模板，不安装或启动服务。
+> - system/user unit 使用同一无参数入口、均 `Restart=no`，只能启动一个。用户级单元带 `[Install] WantedBy=default.target`，可 `systemctl --user enable` 开机自启（需 `loginctl enable-linger`）；系统级模板仍为 `static`。tools 同步只提供 selector、health 与 unit 模板，不安装、不 enable、不启动服务。
 > - 新 feedback 字段是严格协议扩展，部署必须同时更新 G1 runtime 与 Thor 环境的 `sonic_contract.py`；仅同步 tools 不足。
 
-当前常驻执行器 + policy 会话：
+当前常驻执行器 + policy 会话。用户级单元已 `enable`，开机自启，正常流程无需手工 start；
+下面仅用于确认状态或维护时单次启动：
 
 ```bash
-systemctl --user start revo2-physical-agent.service
+systemctl --user status revo2-physical-agent.service --no-pager   # 确认 active，不要 restart
+systemctl --user start revo2-physical-agent.service               # 仅当未运行且已在维护中确认安全
 cd /home/unitree/lsy/md_wla_deploy
 python3 -B tools/md_wla_robot_session.py --enable-hands --hand-mode reuse \
   --thor-address '<Thor数据面IPv4>'
