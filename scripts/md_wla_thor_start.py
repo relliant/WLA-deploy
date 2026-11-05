@@ -282,7 +282,8 @@ def run(args, *, selection: ModelSelection | None = None):
     robot_ssh = args.robot_ssh or ('unitree@' + robot_address)
     code = 1
     try:
-        calibration_bytes = HAND_MAPPING.read_bytes()
+        hand_mapping = getattr(args, 'hand_mapping', HAND_MAPPING)
+        calibration_bytes = hand_mapping.read_bytes()
         mapping = ConfirmedIdentityMapping(json.loads(calibration_bytes))
         mapping_path = output/'md_wla_brainco_hand_mapping.json'
         with mapping_path.open('xb') as stream:
@@ -396,6 +397,8 @@ def run(args, *, selection: ModelSelection | None = None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--hand-mapping', type=Path, default=HAND_MAPPING,
+                        help='confirmed hand mapping JSON (default: beside this module)')
     parser.add_argument('--instruction', required=True)
     parser.add_argument('--duration-s', type=float, default=None,
                         help='0 runs continuously with measured clock renewal; positive values end normally')

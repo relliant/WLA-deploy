@@ -33,25 +33,65 @@ python scripts/run_entry.py gr00t_official_client.py \
   --policy-host 127.0.0.1 --policy-port 5550 --publish-steps 8
 ```
 
-Both entries require an environment that imports Isaac-GR00T and the modified SONIC
-repository (install its package or add that checkout to `PYTHONPATH`). For local recorded
-validation, activate Isaac-GR00T's `examples/g1_revo2/activate_local.sh` and set
-`PYTHONPATH=/home/sia_luo/Project/GROOT-WholeBodyControl:${PYTHONPATH}`.
+Thor uses an independent ordinary-wheel environment; it does not import either source
+checkout and does not use `PYTHONPATH`. Build a delivery directory on the build host with:
+
+```bash
+python3.12 src/md_wla_deploy_kit/gr00t_client_environment.py \
+  --isaac /path/to/Isaac-GR00T --sonic /path/to/GROOT-WholeBodyControl \
+  --mondo-wla /path/to/mondo_wla --output /new/empty/client-wheels
+```
+
+The installer verifies every wheel against `wheel-receipt.json`, passes those exact wheel paths
+to pip with forced reinstall, then runs `pip check`. On Thor, deliver the already built wheel
+directory plus this installer, change to the deployment root, and run the following without
+touching the old bridge environment or system Python. No source checkouts are needed for
+`--install-only`; third-party dependencies are downloaded by pip (the delivery directory is
+not a complete offline dependency mirror). Thor aarch64 installation, `pip check`,
+isolated imports, startup help, and real loopback transport validation passed on 2026-11-05
+with wheel version `1.0.0+58caa12d7336`. Evidence is in
+`artifacts/task17-thor-delivery-v2-20261105/thor-final-installation.json` and
+`thor-loopback-validation.json` in the same directory. The official PolicyServer/PolicyClient
+served a fixed fake policy on loopback; eight decoded body rows matched the corresponding
+hand rows, the prompt was preserved, and the server stopped normally. No robot subscriptions
+or action sockets were created. The launcher is installed, all pre-existing Thor tools and
+the site hand mapping remain unchanged, and no physical acceptance is implied.
+
+```bash
+python3.12 /path/to/gr00t_client_environment.py \
+  --output /path/to/client-wheels --venv "$PWD/.venv-gr00t" --install-only
+.venv-gr00t/bin/python -m pip check
+```
+
+The wheels contain the original Isaac PolicyClient modules, SONIC shared loop, camera wire
+schema, md_wla flat runtime modules, and Revo2 protocol modules. They intentionally exclude
+model weights, CUDA, FlashAttention, training dependencies, and another scheduler.
 
 Live use is opt-in through the existing Thor startup and its normal discovery, clock,
 identity, and actuation checks. The following is a deployment command, **not part of the
 non-actuating validation performed here**:
 
 ```bash
-python scripts/md_wla_thor_start.py \
-  --bundle /path/to/selected-bundle \
-  --instruction 'Pick up the white block and place it on the blue plate.' \
-  --accept-host-observed-diagnostic --permit-body-actuation \
-  --gr00t-policy-host 127.0.0.1 --gr00t-policy-port 5550
+export MD_WLA_BUNDLE='<absolute path to the confirmed observation-layout bundle>'
+bash tools/gr00t_thor_live.sh \
+  'Pick up the white block and place it on the blue plate.' 60
 ```
 
-Add `--permit-hand-actuation` and the existing Revo2 endpoint/options only when that same
-startup is intended to publish hand targets through the unique policy source. The live branch constructs one
+Replace the bundle placeholder before running. The wrapper defaults to `127.0.0.1:5550`;
+pass `--gr00t-policy-host` and `--gr00t-policy-port` only to override them.
+
+Environment installation and this manual live command are separate steps. Installing or
+checking `.venv-gr00t` never starts a controller, driver, service, model server, or robot
+connection. The live wrapper resolves the deployment root from its own location and directly
+executes `.venv-gr00t/bin/python -I -m md_wla_thor_start`; it does not activate or modify
+the old bridge. The installed module imports the installed adapter, not an older adapter
+in `tools/`. The wrapper passes the existing `tools/md_wla_brainco_hand_mapping.json`
+explicitly via `--hand-mapping`; this site-owned mapping is not copied into the wheel.
+
+The wrapper explicitly passes both `--permit-body-actuation` and `--permit-hand-actuation`;
+resuming publication therefore permits both body tokens and hand targets. When invoking the
+lower-level startup directly, supply only the actuation permissions intended for that run.
+The live branch constructs one
 observation source, one native-v4 body sink, and at most one `Revo2HandCommandSender`, then
 injects those objects into SONIC `main(..., runtime=runtime)`. It does not start a robot
 controller or the persistent hand executor. The robot console continues to own controller start/stop and

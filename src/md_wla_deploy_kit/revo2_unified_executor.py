@@ -29,6 +29,7 @@ DEPLOYED_G1_SHA256 = {
 }
 LIFECYCLE_PATCH = Path(__file__).with_name("revo2_agent_lifecycle.patch")
 UNIFIED_PATCH = Path(__file__).with_name("revo2_unified_executor.patch")
+IDENTITY_PATCH = Path(__file__).with_name("revo2_dual_channel_identity.patch")
 RECEIPT = "md_wla_revo2_unified_executor.json"
 CHANGED = {
     "src/revo2_control/physical_hand_worker.py",
@@ -39,6 +40,8 @@ CHANGED = {
     "tests/test_md_wla_lifecycle.py",
     "tests/test_md_wla_unified.py",
     "tests/test_sonic_physical_agent.py",
+    "src/revo2_control/sonic_hand_identity.py",
+    "tests/test_sonic_hand_identity.py",
 }
 
 
@@ -83,6 +86,8 @@ def generate(source_root: Path, output_root: Path) -> dict:
 
     _git(output_root, "apply", "--check", str(UNIFIED_PATCH.resolve()))
     _git(output_root, "apply", str(UNIFIED_PATCH.resolve()))
+    _git(output_root, "apply", "--check", str(IDENTITY_PATCH.resolve()))
+    _git(output_root, "apply", str(IDENTITY_PATCH.resolve()))
     changed = _git(output_root, "diff", "--name-only").splitlines()
     changed += _git(output_root, "ls-files", "--others", "--exclude-standard").splitlines()
     changed_paths = set(changed)
@@ -96,6 +101,7 @@ def generate(source_root: Path, output_root: Path) -> dict:
         "deployed_g1_sha256": DEPLOYED_G1_SHA256,
         "lifecycle_patch_sha256": _sha(LIFECYCLE_PATCH),
         "unified_patch_sha256": _sha(UNIFIED_PATCH),
+        "dual_channel_identity_patch_sha256": _sha(IDENTITY_PATCH),
         "files": files,
         "protocol_artifact": {
             "path": "src/revo2_control/sonic_contract.py",

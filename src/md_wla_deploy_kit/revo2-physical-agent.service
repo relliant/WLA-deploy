@@ -2,19 +2,24 @@
 Description=BrainCo Revo2 unified physical hand executor
 After=multi-user.target
 RequiresMountsFor=/home/unitree/lsy/md_wla_deploy
+# The by-path links only exist once udev has created them; the adapters are up
+# well before multi-user.target, but a Wants/After keeps a boot race explicit.
+Wants=dev-serial-by\x2dpath-platform\x2d3610000.xhci\x2dusb\x2d0:2.2:1.0.device dev-serial-by\x2dpath-platform\x2d3610000.xhci\x2dusb\x2d0:2.2:1.2.device
+After=dev-serial-by\x2dpath-platform\x2d3610000.xhci\x2dusb\x2d0:2.2:1.0.device dev-serial-by\x2dpath-platform\x2d3610000.xhci\x2dusb\x2d0:2.2:1.2.device
 
 [Service]
 Type=simple
 User=unitree
 Group=unitree
 WorkingDirectory=/home/unitree/lsy/md_wla_deploy
-# Same source-neutral entry as the user unit. Install/start only one manager.
-# Requires the unified runtime candidate, not just a tools-only synchronization.
-# The independently managed selector binds localhost:5560; no body dependency.
 ExecStart=/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python -I -B /home/unitree/lsy/md_wla_deploy/tools/revo2_physical_agent_launcher.py
-# Launcher writes shutdown to its owner channel; never repeatedly reconnect USB.
 KillMode=mixed
 TimeoutStopSec=60
 Restart=no
 UMask=0077
-# Start explicitly; no automatic boot enablement.
+# Fail loudly if the adapters are missing rather than opening a wrong tty.
+# Keep these paths identical to right_port/left_port in deploy/site.json.
+ExecStartPre=timeout 30 sh -c 'while [ ! -e /dev/serial/by-path/platform-3610000.xhci-usb-0:2.2:1.0 ] || [ ! -e /dev/serial/by-path/platform-3610000.xhci-usb-0:2.2:1.2 ]; do sleep 1; done'
+
+[Install]
+WantedBy=multi-user.target

@@ -66,12 +66,13 @@ def test_robot_sync_ships_neutral_units_as_inert_assets(tmp_path):
         assert command.endswith('/tools/revo2_physical_agent_launcher.py')
         assert '--command-source' not in text and '--body-control' not in text
         assert 'Restart=no' in text
-        # Only the user unit may be enabled: the system unit already orders itself
-        # After=multi-user.target, so WantedBy=multi-user.target would be a cycle.
-        if name.endswith('.user.service'):
-            assert 'WantedBy=default.target' in text
+        # The field installation enables the system unit; the user unit stays a
+        # static alternative. Both share the lifetime lock, so enabling both only
+        # makes the second manager report a refused start at every boot.
+        if name == 'revo2-physical-agent.service':
+            assert 'WantedBy=multi-user.target' in text
         else:
-            assert '[Install]' not in text
+            assert 'WantedBy=default.target' in text
     code, report, error = run_remote(tmp_path, files, receipt=receipt)
     assert code == 0, error
     assert set(path.name for path in tmp_path.iterdir()) == {'tools'}

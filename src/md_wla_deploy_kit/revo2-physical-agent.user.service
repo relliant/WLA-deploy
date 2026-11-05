@@ -15,9 +15,6 @@ TimeoutStopSec=60
 Restart=no
 UMask=0077
 # Wait up to 30 s for both by-path adapters, then fail instead of looping.
-# Keep these paths identical to right_port/left_port in deploy/site.json; a unit
-# cannot expand that file, so a mismatch fails here after 30 s while the launcher
-# would have used the site paths.
 ExecStartPre=timeout 30 sh -c 'while [ ! -e /dev/serial/by-path/platform-3610000.xhci-usb-0:2.3.1:1.0 ] || [ ! -e /dev/serial/by-path/platform-3610000.xhci-usb-0:2.3.2:1.0 ]; do sleep 1; done'
 
 [Install]

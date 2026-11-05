@@ -194,7 +194,6 @@ def run_recorded_official_loop(
     hand_sink=None,
     monotonic=time.monotonic,
     sleep=time.sleep,
-    sonic_root=Path("/home/sia_luo/Project/GROOT-WholeBodyControl"),
     timeout_s=30.0,
 ):
     """Run one sample through the actual SONIC loop with memory transports.
@@ -203,8 +202,6 @@ def run_recorded_official_loop(
     ``video.ego_view``, four ``state.*`` arrays, and ``prompt``. ``policy`` is an
     official ``PolicyClient`` or compatible wrapper. No command socket is opened.
     """
-    if str(sonic_root) not in sys.path:
-        sys.path.insert(0, str(sonic_root))
     from gear_sonic.scripts.run_vla_inference import InferenceConfig, run_inference_loop
 
     runtime = OfficialRevo2Runtime(
@@ -495,7 +492,6 @@ def main(argv=None):
     parser.add_argument("--policy-host", default="127.0.0.1")
     parser.add_argument("--policy-port", type=int, default=5550)
     parser.add_argument("--publish-steps", type=int, default=8)
-    parser.add_argument("--sonic-root", type=Path, default=Path("/home/sia_luo/Project/GROOT-WholeBodyControl"))
     args = parser.parse_args(argv)
     from gr00t.policy.server_client import PolicyClient
 
@@ -508,12 +504,9 @@ def main(argv=None):
                 load_recorded_sample(args.recorded_sample, args.prompt),
                 policy,
                 publish_steps=args.publish_steps,
-                sonic_root=args.sonic_root,
             )
             print({key: value for key, value in result.items() if key != "body_packets"})
         else:
-            if str(args.sonic_root) not in sys.path:
-                sys.path.insert(0, str(args.sonic_root))
             from gear_sonic.scripts.run_vla_inference import InferenceConfig, main as sonic_main
 
             runtime = _load_factory(args.live_runtime_factory)(policy=policy, prompt=args.prompt)

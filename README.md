@@ -93,7 +93,7 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 **发送脚本默认同时许可身体和手部动作。新鲜模型目标到达后，手部可能在按 `[` 之前动作；
 `]` / `[` 不是手部动作开关，`p` 也不暂停手部。启动发送器前必须确认双手及周围环境安全。**
 
-现场当前启用的是用户级 `revo2-physical-agent.service`（`systemctl --user`，已 `enable`，开机自启）；日常复用，不再启动系统级第二份服务。
+现场当前启用的是系统级 `revo2-physical-agent.service`（已 `enable`，开机自启）；日常复用，不再启动用户级第二份服务。
 本页命令以配套统一 runtime 和 tools 为前提；仓库修改不等于板端已同步，升级后应核对部署回执与代码身份，
 不能把本地文档更新当作板端功能或动作验收。
 
@@ -283,22 +283,24 @@ python3 -B tools/md_wla_robot_session.py --enable-hands --hand-mode reuse \
 2026-11-03 的无动作对照中，保持底层串口打开时连续三次读取均成功，完全关闭后再打开
 则再次无应答。因此当前 G1 建议使用本节方式；这是避免触发重连故障的运行方式，
 并不表示 USB/驱动问题已修复。临时厂商驱动没有通过重连验证，已随重启恢复为 `cdc_acm`。
-**当前现场使用用户级服务 `systemctl --user`，不启动系统级第二份服务。** 仓库保留系统级和用户级两个模板，
+**当前现场使用系统级服务，不使用 `systemctl --user`。** 仓库保留系统级和用户级两个模板，
 但它们只是不同安装方式，不是两份应同时启动的服务；均使用无模式入口和 `Restart=no`。
-用户级单元已启用开机自启（`Linger=yes` 由 `loginctl enable-linger unitree` 保证，开机时 user manager 自动启动），
-`ExecStartPre` 最多等 30 s 等两个 by-path 适配器就绪，超时则直接失败而不是循环重试。
+系统级单元已启用开机自启（`WantedBy=multi-user.target`），`ExecStartPre` 最多等 30 s 等两个
+by-path 适配器就绪，超时则直接失败而不是循环重试；失败后不会自动重启。
 日常运行执行第 2 节健康检查和第 2.1 节会话即可，无需执行服务 start/restart。
 执行器 launcher 已移除 `--command-source`、`--body-control-run-id` 与 `--thor-address`。
 `serial-keeper` 仅占用串口，不能代替执行器，也不能与执行器同时启动。
 
-仅在维护时确认执行器已停止、没有系统级或临时执行器占用设备、机器人和双手处于安全状态后，
-才在 G1 单次启动用户级服务：
+仅在维护时确认执行器已停止、没有用户级或临时执行器占用设备、机器人和双手处于安全状态后，
+才在 G1 单次启动系统级服务：
 
 ```bash
-systemctl --user start revo2-physical-agent.service
+sudo systemctl start revo2-physical-agent.service
 ```
 
-随后重新执行第 2 节健康检查；不要把 `start` 成功当成设备就绪，也不要启动第二份系统级服务。
+随后重新执行第 2 节健康检查；不要把 `start` 成功当成设备就绪，也不要启动第二份用户级服务。
+若误启另一份，launcher 会因 `service/.revo2-physical-agent.lock` 立即拒绝并留下
+`launcher refused: another hand executor owns …`；这是单实例保护，不是串口故障。
 从临时 `--hand-mode agent` 切回常驻方式时，必须先结束临时会话并确认其执行器已退出。
 
 `reuse` 是默认模式：会话先用 `tools/md_wla_hand_health.py` 检查运行中的执行器具备新
@@ -316,19 +318,19 @@ runtime/hand/venv/bin/python -I -B tools/md_wla_hand_source.py \
 ```
 
 手套来源只把 `--source` 改为 `glove`、输入端点改为 `tcp://<AGX数据面IPv4>:5560`；不要同时运行两者。
-当前用户级服务的状态与日志使用：
+当前系统级服务的状态与日志使用：
 
 ```bash
-systemctl --user status revo2-physical-agent.service --no-pager
-journalctl --user -u revo2-physical-agent.service -b -n 30 -f
+systemctl status revo2-physical-agent.service --no-pager
+sudo journalctl -u revo2-physical-agent.service -b -n 30 -f
 ```
 
-按 `Ctrl+C` 仅退出日志查看，不会停止执行器。不要用系统级 manager 的状态或日志判断这份服务。
+按 `Ctrl+C` 仅退出日志查看，不会停止执行器。不要用用户级 manager 的状态或日志判断这份系统服务。
 只看到 `active` 或历史 ready 日志仍不能代替第 2 节的新鲜双手反馈健康检查。
 退出身体会话时，其 policy source 子进程停止并清除命令缓存；常驻执行器继续发布反馈且保持 USB
 打开。执行器不再通过身体心跳联锁，恢复动作只取决于新的 source session、显式
 `--permit-hand-actuation` 与该 session 的有效命令。若重启身体控制器，仍应重新启动 Thor 动作发送器以重新绑定观测身份。
-用户级执行器仅在维护确需关闭时由 `systemctl --user stop revo2-physical-agent.service` 单独停止；
+系统级执行器仅在维护确需关闭时由 `sudo systemctl stop revo2-physical-agent.service` 单独停止；
 不要用停服务代替日常暂停或切源。`enable` 只控制开机是否自动启动，不代表当前运行状态，实际状态以 `is-active` 和健康检查为准。
 `Restart=no` 表示故障后不会自动反复关闭、重开串口；开机自启只在 boot 时启动一次，失败不会循环重试。
 若已出现身份读取无应答，应停止动作来源、使机器人安全并确认执行器停止，再由现场操作人员
