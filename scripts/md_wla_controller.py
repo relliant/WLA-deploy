@@ -2,8 +2,8 @@
 
 The body wire is the vendor's own ZeroMQ protocol-v4 token stream. This profile
 carries no lease, session identity, anti-replay or remote STOP: the receiver
-decides token freshness from its own receipt time and falls back to the local
-encoder reference when no token is current. Provenance is therefore a structural
+records token receipt age for diagnostics and holds the last accepted token until
+an explicit operator pause. Provenance is therefore a structural
 and capability check, not a digest check.
 """
 import json
@@ -12,8 +12,8 @@ import subprocess
 
 from md_wla_site import ROOT, settings
 
-# Kept identical to prepare_native_v4.DEFAULT_TOKEN_MAX_AGE_MS: the receiver
-# ignores a token older than this and keeps standing on the local reference.
+# Launcher compatibility for older installed binaries, where omitting this argv
+# would restore their shorter 500 ms default. New binaries warn and ignore it.
 DEFAULT_TOKEN_MAX_AGE_MS = 500
 # Fixed-endpoint flags the lease-guard candidates accepted. The protocol-v4
 # profile has no session key and no observation bootstrap, so they are removed
@@ -216,7 +216,9 @@ def configure(enable_hands=False, *, target_entry=None):
         '] starts continuous local SONIC v1.1 standing on the stationary reference.\n'
         '   Confirm standing, then [ hands the decoder the Thor protocol-v4 token.\n'
         '   p/P pauses: hold measured arms and finger targets; legs keep standing. [ resumes.\n'
-        '   No token (or an expired one) is ignored: the local reference keeps standing.\n'
+        '   New native binary: token age is diagnostic; the last token remains active until p/P.\n'
+        '   [ clears the old token and requires a token received after the key.\n'
+        '   Legacy --token-max-age-ms remains in argv for old installed binaries; new binaries ignore it.\n'
         '   No total duration limit. o/O stops motion; Ctrl+C exits.\n'
         '   Hands: ' + ('opted in; the enabled heartbeat follows a fresh successful DDS write, '
                         'so arm then enable once the body is standing.' if enable_hands

@@ -41,6 +41,13 @@ bash tools/md_wla_thor_live.sh '<本次任务指令>'
 
 ## 运行及停止语义
 
+> **版本边界：下表保留旧存档语义。** 新源码生成的 native_v4 已取消身体 token 年龄自动回退：
+> `[` 后收到新 token，即使 Thor 停发也继续使用最后 token；这不是固定关节姿态。
+> `p/P` 仍禁止 Thor token、保持实测手臂、腿腰使用本地策略；再次 `[` 必须等待按键后的新 token。
+> 新构建报告 `token_timeout_supported=false`；旧 `--token-max-age-ms` 仅兼容解析并提示忽略。
+> 旧二进制仍使用原超时，单独更新 Python 或本文不会改变其行为。手部 200 ms 租约不变。
+> 本存档二进制没有随此次源码修改重新构建或部署，当前设计见[控制器说明](../../docs/md_wla_native_v4_controller.md)。
+
 | 条件 | 身体 | 双手 |
 | --- | --- | --- |
 | 尚未按 `[` | 本地静止参考闭环（encoder + decoder） | 可接收显式 permit 下的新鲜目标 |

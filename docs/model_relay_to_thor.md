@@ -12,7 +12,6 @@
 cd /home/sia_luo/Project/md_wla_brainco
 python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
   --checkpoint /data/nas_ray/home/allen.he/md_wla_revo2_runs/<run>/checkpoints/step-540 \
-  --backbone-config /absolute/path/on/h100/to/matching/config.json \
   --release-name md_wla-revo2-job76639-step540 \
   --thor-root /home/nvidia/lsy/md_wla_depoly/g1_brainco
 ```
@@ -22,7 +21,8 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
   （`<run>/checkpoints/step-540` → `md_wla-revo2-<run>-step540`）。**同一个模型请始终用同一个名字**，
   release 目录不可覆盖。
 - `--thor-root` 是 Thor 部署根。
-- `--backbone-config` 是 **h100 上**与该训练 revision 匹配的 HF `config.json`，仅在实际新导出或把 v1 缓存迁移为 v2 时必需；已有 v2 缓存、`--verify-only`、`--repair-release` 不需要。
+- `--backbone-config` 默认是 **h100 上**的 `/data/nas_ray/home/sia.luo/mondo_wla/configs/deploy/export_model/config.json`，对应 Qwen3.5-4B revision `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`。其他配置可显式传入匹配 revision 的远端绝对路径。仅新导出/v1 迁移读取配置；已有 v2 缓存、`--verify-only`、`--repair-release` 不读取。
+- 本地训练仓库 `configs/deploy/export_model/` 保存同一配置及 `.cache/huggingface/trees/` 下的 revision 回执，随源码同步保留在 H100。更换训练源码根目录时，按需显式覆盖配置路径。
 - checkpoint 声明 `source_dirty` 时，工具保留并透传其资产身份。
 
 跑完在终端打印一份 JSON 摘要和成功横幅；权威回执在 Thor
@@ -51,11 +51,11 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | 模型进程已经在跑，想复核这个 release | 加 `--verify-only --smoke`（仍要传同一个 `--checkpoint` 与 `--thor-root`，release 名由它派生）：重读 Thor 上的 release 并跑 recorded-smoke，不重跑 22G |
 | 拉取成功但缺文件 / 校验不过 | 加 `--repair-release`：先补齐 OSS（上传器幂等），再逐个文件核对，只补缺失或损坏的那些 |
 | 中途断了 | **原命令重跑**：源码同步幂等、已导出的 bundle 跳过、已传对象跳过、下载从 `.relay-partial/<release>/` 续传 |
-| 旧 v1 缓存升级为独立 v2 | 原命令加匹配 revision 的 `--backbone-config`；工具调用现有 `md_wla.cli.migrate_revo2_bundle` 普通复制到本次 work 目录的独立输出，原 v1 不改、不硬链接，上传迁移后的 v2 |
+| 旧 v1 缓存升级为独立 v2 | 默认使用上述配置，其他 revision 显式传入 `--backbone-config`；工具调用现有 `md_wla.cli.migrate_revo2_bundle` 普通复制到本次 work 目录的独立输出，原 v1 不改、不硬链接，上传迁移后的 v2 |
 | 新 release 复用旧缓存 | 加 `--cached-bundle /h100/absolute/old/bundle`；缓存路径与 `--release-name` 解耦。显式源永不被本次 cleanup 删除 |
 | 切回旧模型 | Ctrl+C 停当前进程，再用旧 release 的 `service.start`（回执或 `--verify-only`)起一次 |
 | 本地导出代码有未提交改动 | 默认拒绝；确要用就加 `--allow-dirty-exporter`（bundle 会记 `adapter_dirty=true`，Thor 随后会拒绝，只适合先看导出结果） |
-| 新 v2 导出使用匹配 backbone 结构 | `--backbone-config <h100 上匹配训练 revision 的 config.json>`；配置会进入 bundle |
+| 新 v2 导出使用匹配 backbone 结构 | 默认使用上述配置，也可用 `--backbone-config` 覆盖；配置会进入 bundle |
 | 启动旧 v1 release | 显式 `--model-path <Thor 上的绝对路径>`；没有共享默认值 |
 | 想先看它要做什么 | `--dry-run`，不连任何主机 |
 
@@ -73,7 +73,7 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | `--stage-only` | 关 | 兼容保留；工具本来就不碰服务 |
 | `--allow-missing-episodes` | 无 | 旧式 normalization 缺 episode 列表时的 statistics hash |
 | `--smoke` | 关 | 对**已经在跑**的模型进程跑 recorded-smoke |
-| `--backbone-config` | 仅新导出/v1迁移必填 | h100 上匹配训练 revision 的 HF `config.json`；复制进 v2 bundle |
+| `--backbone-config` | `/data/nas_ray/home/sia.luo/mondo_wla/configs/deploy/export_model/config.json` | h100 上匹配训练 revision 的 HF `config.json`；复制进 v2 bundle |
 | `--cached-bundle` | 无 | h100 上已有 bundle 的绝对路径；仅普通 deploy 可用，可用新 release 名复用旧缓存 |
 | `--model-path` | 无 | 仅 legacy v1 的显式外部 backbone；v2 会拒绝 |
 | `--keep-work` | 关 | 保留 h100 上的导出中间产物（默认成功后删除） |
@@ -82,7 +82,7 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | `--transfer-timeout` | 7200s | 导出/上传/下载单段超时 |
 | `--thor-host` / `--h100-host` | `mondo-thor` / `mondo-aliyun-h100` | ssh 别名；换机时显式传 |
 | `--local-training-repo` / `--training-source` | 工作站 `~/Project/mondo_wla` / h100 上 `/data/nas_ray/home/sia.luo/mondo_wla` | 源码同步的两端 |
-| `--export-python` / `--work-root` | h100 上的 isaacray python / `/root/md_wla_relay` | 导出解释器与 h100 scratch 目录 |
+| `--export-python` / `--work-root` | `/data/nas_ray/home/sia.luo/mondo_wla/.venv-export/bin/python` / `/root/md_wla_relay` | 导出解释器与 h100 scratch 目录 |
 | `--adapter-source` | 本地 `git rev-parse HEAD` | 写进 `bundle.json` 的导出代码版本 |
 
 ## 5. 它到底做了什么

@@ -1193,7 +1193,8 @@ def parse_arguments(argv=None):
                         help='keep the exported bundle on the exporting host')
     parser.add_argument('--model-config', help='model config yaml; default from the checkpoint')
     parser.add_argument('--backbone-config',
-                        help='absolute matching HF config.json on h100; required only for new export or v1 migration')
+                        default=DEFAULT_TRAINING_SOURCE + '/configs/deploy/export_model/config.json',
+                        help='absolute matching HF config.json on h100; default: %(default)s; used only for new export or v1 migration')
     parser.add_argument('--cached-bundle',
                         help='absolute existing bundle on h100; decouples cache identity from release name')
     parser.add_argument('--repair-source',

@@ -272,7 +272,7 @@ def service_live_hands(source, hands, pause_hands, command, entry_args, now):
 def run_existing_session_live(
     entry_args,
     *,
-    selection,
+    observation_config,
     policy_host,
     policy_port,
     prompt,
@@ -327,7 +327,7 @@ def run_existing_session_live(
             ).start()
         source = ShadowSource(
             entry_args.site,
-            selection=selection,
+            observation_config=observation_config,
             observation_binding=read_json(entry_args.observation_binding),
             clock=clock,
             hand_command_session=session if hands else None,
@@ -374,7 +374,7 @@ def run_existing_session_live(
                     warming = (
                         ShadowSource(
                             renewed_site,
-                            selection=selection,
+                            observation_config=observation_config,
                             observation_binding=read_json(renewed_binding),
                             clock=renewed_clock,
                             hand_command_session=session if hands else None,
@@ -388,14 +388,11 @@ def run_existing_session_live(
                     replacement, renewed_clock = warming
                     replacement.poll()
                     try:
-                        replacement.frozen_prepare(now)
-                    except Exception as error:
-                        # Only history-not-ready keeps warming. Any other source
-                        # failure is not hidden by extending the old clock.
-                        from md_wla_stream_runtime import history_not_ready_types
-
-                        if not isinstance(error, history_not_ready_types(selection)):
-                            raise
+                        live_state44_sample(replacement.sensors, prompt)
+                    except (AttributeError, KeyError, TypeError):
+                        # The replacement shares the normal GR00T observation path;
+                        # keep warming until its measured four-frame history is ready.
+                        pass
                     else:
                         previous = source
                         source = replacement

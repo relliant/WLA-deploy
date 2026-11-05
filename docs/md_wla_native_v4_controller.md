@@ -9,6 +9,12 @@ protocol v4 token 输入；Thor 只负责推理并发布 token，不再有任何
 > hand permit 后新行单发，无 arm/body interlock，200 ms 超时 cancel + SDK stop。当前手部说明见
 > [Revo2 手部命令链](md_wla_revo2_hand_control.md)；下方旧段落只保留作控制器历史背景。
 
+> **身体 token 策略更新（2026-11-05，源码能力，尚未部署）：** 新 native_v4 不再因 token
+> 年龄自动回退。交权并收到新 token 后，断流仍使用最后 token；`p/P` 仍禁止 Thor token，
+> 手臂保持实测姿态、腿腰本地平衡，`[` 恢复必须收到按键后的新 token。
+> 保持 token 不是保持关节位置。旧二进制仍使用原超时，必须重新构建安装才生效。
+> 手部 200 ms 租约、Thor 的 1 秒计划窗及观测/时钟检查均不变。
+
 ## 0.1 SONIC 版本：v1.1
 
 2026-10-29 起控制器载荷切到 **SONIC v1.1**（`assets/sonic-v1_1/`），v1.0 载荷
@@ -59,13 +65,16 @@ encoder 与 decoder 宽度不同，旧配置喂给新 encoder 会静默错位，
 增益属于**这具机器人**的硬件属性，不随模型变化，所以放在站点配置而不是命令行历史里。
 改完必须重启机器人会话才生效。
 
-`token_max_age_ms` 同理放在站点配置里（控制器参数 `--token-max-age-ms`，内置缺省 500）。
-本部署设为 **1000**。2026-10-30 的现场记录显示，旧发送端在时钟续期时关闭旧观测源、
+`token_max_age_ms` 是**旧二进制兼容项**（控制器参数 `--token-max-age-ms`，旧内置缺省 500，
+现有站点值 **1000**）。启动器仍传递该值，避免旧二进制意外退回 500 ms；新版只解析并提示
+deprecated/ignored，不以它触发本地回退。`token_age_ms` 仍报告真实接收年龄。
+2026-10-30 的现场记录显示，旧发送端在时钟续期时关闭旧观测源、
 重建推理流，出现过 **2.70 s** 的发送空档，超过这个阈值，会触发本地参考回退和恢复时的
 3 秒混合。这是“软一下再继续”的可能原因，不代表已经证明电机失去力矩。
 现发送端让旧源继续服务，后台预热新源，待历史完整后再切换；保留正在执行的计划、
 未完成推理和发送节拍。已经发送过的计划保留原时钟映射，既不重播也不延长计划。
-没有继续增大 token 超时；旧映射真正到期且新源仍未就绪时仍停止发送。
+上述历史修复没有继续增大 token 超时。当前 Thor 仍在旧映射真正到期且新源未就绪时停止发送；
+新版 G1 会继续使用最后 token，不因这一断流自动切源，显式暂停和其他故障停止门不变。
 
 **v1.1 模型尚未物理验收。** 交权、断流回退、双手、`o`/`O` 与长时间运行仍需单独验收。
 
@@ -130,7 +139,8 @@ MD_WLA_LOOP_TIMING=1 python3 -B tools/md_wla_robot_session.py --enable-hands \
 本地生成代码回归通过不代表实机摆动已消除；安装后还需核对重置日志、控制周期及关节目标/实测轨迹。
 
 - `latched=0` → `[` 没生效（终端焦点或按键未被读到）
-- `token_intake=1` 但 `token_age_ms` 很大或为 `-1` → 没有新 token 到达
+- `token_intake=1` 且 `token_age_ms` 很大 → 正在使用较旧 token；新版不会仅因此切源
+- `token_age_ms=-1` → 尚未收到当前交权所需的新 token，正常情况下 `token_intake=0`
 - `motor_started=0` → 身体还没授权，`]` 未生效或启动序列未完成
 - `source=local_reference` → 正在用本地静止参考闭环，没有消费 Thor token
 
@@ -153,8 +163,8 @@ flowchart TD
   Key1["操作者按 ]"] --> Ramp["默认站姿 ramp，进入 CONTROL"]
   Ramp --> Local["本地静止参考闭环 (encoder + decoder)"]
   Key2["操作者按 ["] --> Token["消费 protocol v4 token"]
-  Token -->|"token 超过 --token-max-age-ms"| Local
-  Local -->|"新的有效 token"| Token
+  Token -->|"无新 token，继续使用最后 token"| Token
+  Local -->|"已按 [ 且收到按键后的 token"| Token
   Token -->|"p/P"| Pause["保持实测手臂姿态；腿部本地站立"]
   Local -->|"p/P"| Pause
   Pause -->|"[ 且收到新的有效 token"| Token
@@ -163,10 +173,11 @@ flowchart TD
 
 - **没有总时长限制。** 控制器不会因为运行时间、缺 token 或缺流而退出。
 - **没有 60 秒验证窗口。** 该窗口只存在于冻结的 r17d/r18 候选。
-- **过期 token 只丢弃。** 发送端不再钉住第 29 行、不再延长计划；控制器在
-  `--token-max-age-ms`（默认 500 ms）内没收到新 token 就回到本地静止参考闭环。
-- **源切换有 3 秒混合。** 起点优先取最近实际写入的目标，其次取新鲜实测关节位置；
-  绝不续用旧 token 的目标。
+- **发送端不重播过期行，接收端保留最后 token。** Thor 不钉住第 29 行、不延长计划；
+  新版 G1 在接管后不因 token 年龄切回本地，直到新包覆盖、显式暂停或其他既有停止条件。
+  这不是固定关节姿态：decoder 仍结合实时反馈输出目标。
+- **源切换有 3 秒手臂混合。** 起点优先取最近实际写入的目标，其次取新鲜实测关节位置；
+  腿腰保留当前周期的实时策略输出。仅 token 变旧不会再触发该切换。
 - **身体侧不看跨机时间戳。** Thor 仍用时钟映射配对观测；续期处理阻塞会间接造成断流。
 
 ### 暂停和恢复
@@ -261,7 +272,8 @@ bash tools/md_wla_thor_live.sh '<本次任务指令>' 0 \
 - **没有远端 STOP。** protocol v4 头里没有停止字段；发送一个"停止包"会被解码成动作。
   Thor 终端的 `STOP` 只停止发布，不会停机器人。停止只有机器人本地 `o/O` 与硬件急停。
 - **没有会话身份与反重放。** 任何能连上 5556 并按 v4 发包的进程都能驱动身体。
-- **没有跨机时钟映射。** 身体只用本地接收时间判断 token 是否过期。
+- **没有跨机时钟映射，也没有身体 token 年龄自动回退。** 本地接收时间只用于诊断及
+  `[ 后必须收到新 token` 的门控；Thor 观测侧时钟检查仍保留。
 - **没有运行期摘要或 Git 校验。** 入口只做结构检查（存在、非符号链接、在部署根内、
   可执行位）与 build-info/argv 能力检查。这不提供字节级防篡改证明。
 - **"保持"是闭环跟踪静止参考姿态**，不是冻结关节。参考是默认站姿，从大幅伸手姿态回退会主动动作。
@@ -284,9 +296,11 @@ assets/native-controller/g1_deploy_onnx_ref --local-policy-contract-check \
 assets/native-controller/g1_deploy_onnx_ref --md-wla-build-info
 ```
 
-`--md-wla-build-info` 应返回 `controller_profile=native_v4`、`remote_stop_supported=false`、
-`token_max_age_ms=500`（编译期缺省；本部署由站点配置覆盖为 1000）、
-`total_duration_limit_seconds=0`。
+新版 `--md-wla-build-info` 应返回 `controller_profile=native_v4`、`remote_stop_supported=false`、
+`token_timeout_supported=false`、`token_retention=hold_last_until_operator_pause`、
+`resume_requires_token_after_operator_key=true`、`total_duration_limit_seconds=0`。
+仍报告 `token_max_age_ms=500` 的旧二进制没有本次能力，不能仅同步 Python 工具来取消其超时。
+新版兼容解析 `--token-max-age-ms`，但会明确提示该参数被忽略。
 本次遥测构建还返回 `body_targets_telemetry=true`、
 `body_targets_schema=md_wla.body_targets.v1`。蓝色目标在转换到硬件顺序绝对弧度之后、
 混合之前取样；琥珀色目标在最终 DDS payload 写入成功后取样，不是执行器确认。

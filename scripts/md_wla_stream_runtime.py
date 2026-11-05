@@ -418,27 +418,40 @@ class RecordedSource:
 class ShadowSource:
     """Reuse installed training-history and measured-state helpers, SUB only.
 
-    Both supported contracts read the same robot wires. The hand values are the
-    confirmed SDK-normalized identity for either one; they differ only in the
-    measured-state layout, so the Revo2 path stages the same measured rows and
-    converts the twelve hand slots into its own raw_state41 before encoding.
+    Legacy WLA callers select a model contract. The official GR00T caller instead
+    supplies an independently validated observation configuration; it uses the same
+    measured source lifecycle without claiming a legacy model bundle or contract.
     """
-    def __init__(self, path, *, selection: ModelSelection, observation_binding=None, clock=None,
+    def __init__(self, path, *, selection: ModelSelection | None = None,
+                 observation_config=None, observation_binding=None, clock=None,
                  hand_command_session=None, observation_lease_ms=None, hand_state_hold_ms=None):
+        if (selection is None) == (observation_config is None):
+            raise BridgeError('select exactly one source mode: WLA selection or GR00T observations')
         self.selection = selection
-        self.contract = selection.contract
-        self.calibrated_hand_mapping = selection.contract.hand_mapping_module is not None
-        from md_wla.deploy.brainco.site import validate_site_profile
+        self.contract = selection.contract if selection is not None else None
+        self.calibrated_hand_mapping = (
+            selection is not None and selection.contract.hand_mapping_module is not None
+        )
         from md_wla.deploy.brainco.hand_mapping import HandMapping
         from md_wla.deploy.brainco.live import LiveSensors
         self.profile = read_json(path)
-        validate_site_profile(self.profile, permit_actuation=False)
+        if selection is not None:
+            from md_wla.deploy.brainco.site import validate_site_profile
+            validate_site_profile(self.profile, permit_actuation=False)
         if self.profile['mode'] != 'live_shadow':
             raise BridgeError('this CLI accepts only a live_shadow site')
         if self.profile['policy']['url'] != MODEL_URL or self.profile['policy']['argv'] is not None:
             raise BridgeError('use the existing pinned loopback service without launching a model')
-        if Path(self.profile['bundle']).resolve() != selection.bundle_path:
+        if selection is not None and Path(self.profile['bundle']).resolve() != selection.bundle_path:
             raise BridgeError('site bundle differs from the immutable model selection')
+        if observation_config is not None:
+            if self.profile.get('observation_config') != observation_config:
+                raise BridgeError('site observations differ from the GR00T observation configuration')
+            observed = self.profile.get('observations', {})
+            if observed.get('camera_key') != observation_config['camera_key']:
+                raise BridgeError('site camera key differs from the GR00T observation configuration')
+            if observed.get('body_joint_names') != observation_config['body_joint_names']:
+                raise BridgeError('site body layout differs from the GR00T observation configuration')
         calibration = read_json(self.profile['calibration'])
         if calibration.get('schema') == 'md_wla_brainco.user_confirmed_hand_mapping.v1':
             if observation_binding is None:

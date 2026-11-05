@@ -1233,14 +1233,15 @@ def main() -> None:
         manifest['wla_fixed_endpoint']['handover_joint_slew_rad_s'] = None
         manifest['wla_fixed_endpoint']['hand_enable_gate'] = 'explicit_flag_and_fresh_written_current_model_row'
     if args.native_v4:
-        from prepare_native_v4 import DEFAULT_TOKEN_MAX_AGE_MS
         manifest["native_v4_profile"] = {
             "body_wire": "sonic.zmq.packed.v4",
             "topic": "wla_pose",
             "intake": "vendor ZMQEndpointInterface (no strict parser, no lease guard)",
             "handover_key": "[",
-            "token_max_age_ms": DEFAULT_TOKEN_MAX_AGE_MS,
-            "token_expiry_action": "ignore_expired_token_use_local_encoder_reference",
+            "token_timeout_supported": False,
+            "token_retention": "hold_last_until_operator_pause",
+            "resume_requires_token_after_operator_key": True,
+            "legacy_token_max_age_argument": "parsed_positive_integer_warned_and_ignored",
             "local_standing": "stationary default-angle reference, encoder+decoder, live feedback",
             "source_switch_blend_seconds": 3,
             "source_switch_blend_scope": "arms_only",

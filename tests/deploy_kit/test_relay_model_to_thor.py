@@ -323,13 +323,31 @@ def test_arguments_require_absolute_paths():
                                "--allow-dirty-training-source", "not-a-hash"])
 
 
-def test_backbone_config_is_only_syntactically_required_for_actual_conversion():
-    reused = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
-                                   "--thor-root", ROOT])
-    assert reused.backbone_config is None
-    verified = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
-                                     "--thor-root", ROOT, "--verify-only"])
-    assert verified.backbone_config is None
+@pytest.mark.parametrize("mode", [[], ["--verify-only"], ["--repair-release"]])
+def test_backbone_config_defaults_to_fixed_export_config(mode):
+    args = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
+                                  "--thor-root", ROOT, *mode])
+    assert args.backbone_config == (
+        "/data/nas_ray/home/sia.luo/mondo_wla/configs/deploy/export_model/config.json")
+
+
+def test_backbone_config_explicit_override():
+    args = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
+                                  "--thor-root", ROOT,
+                                  "--backbone-config", "/other/config.json"])
+    assert args.backbone_config == "/other/config.json"
+
+
+def test_source_manifest_includes_export_config_and_hidden_receipt(tmp_path):
+    (tmp_path / "src").mkdir()
+    config = tmp_path / "configs/deploy/export_model/config.json"
+    receipt = config.parent / ".cache/huggingface/trees/revision.json"
+    receipt.parent.mkdir(parents=True)
+    config.write_text('{}')
+    receipt.write_text('{}')
+    manifest = relay.tree_manifest(tmp_path)
+    assert config.relative_to(tmp_path).as_posix() in manifest
+    assert receipt.relative_to(tmp_path).as_posix() in manifest
 
 
 def test_explicit_cache_is_absolute_and_only_for_deploy():

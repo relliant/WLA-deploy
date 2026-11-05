@@ -39,7 +39,9 @@
 
 新模型流程：H100 导出或缓存迁移为独立 v2 包 → OSS 中转 → Thor 拉取校验 → 打印启动命令。
 已有 v2 缓存直接复用；已有 v1 缓存自动复制迁移，不改写原包、不重新导出权重。
-`--backbone-config` 仅在新导出或 v1 迁移时需要，必须是 H100 上匹配训练 revision、带来源回执的配置路径；
+`--backbone-config` 默认使用 H100 上 `/data/nas_ray/home/sia.luo/mondo_wla/configs/deploy/export_model/config.json`，无需手动传入。
+该配置对应 Qwen3.5-4B revision `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`；其他配置可显式传参覆盖。
+配置及 revision 回执在本地训练仓库的对应目录保留，随 `configs/` 一起同步到 H100；
 它只在生成包时使用，服务启动不再依赖这个外部路径。
 工具不启动、重启或停止模型进程，不配置 systemd。回执位于 Thor
 `experiments/relay-<stamp>/deployment.json`，包含 `service.start` / `service.stop`。
@@ -50,7 +52,6 @@
 cd '<工作站部署仓库>' &&
 python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
   --checkpoint '<H100上的checkpoint绝对路径>' \
-  --backbone-config '<H100上匹配训练revision的config.json绝对路径>' \
   --release-name '<release名称>' \
   --h100-host '<H100的SSH别名>' --thor-host '<Thor的SSH别名>' \
   --thor-root '<Thor部署根>'
@@ -76,7 +77,7 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | 只查看计划 | `--dry-run` |
 | 模型已部署 | `--verify-only`；同一 release 名始终对应同一模型 |
 | 已运行的模型做录制推理检查 | `--verify-only --smoke` |
-| 新发布复用旧缓存 | `--cached-bundle <H100上的bundle绝对路径>`；v1 迁移还需 `--backbone-config`，已发布的旧包须使用新 release 名 |
+| 新发布复用旧缓存 | `--cached-bundle <H100上的bundle绝对路径>`；v1 迁移默认使用上述配置，其他 revision 用 `--backbone-config` 覆盖，已发布的旧包须使用新 release 名 |
 | release 缺失或损坏文件 | `--repair-release`，保持原发布身份；迁移发布可用 `--repair-source <H100上的实际v2上传源>` 指定修复源 |
 | 传输中断 | 保留原发布身份续跑；Thor release 已存在时使用 `--verify-only` 或 `--repair-release`，不覆盖已有发布 |
 | checkpoint 声明 dirty 训练源码 | 自动携带并记录来源身份，不因 dirty 标记阻断 |
@@ -654,10 +655,15 @@ python3 -B scripts/md_wla_hand_health.py --help
 | 远端 STOP | Thor 只停止发布，机器人停止由本地入口或硬件急停处理 |
 | 身体发送端身份 | 原生 v4 token 没有 session key；交权后不校验发送端身份 |
 | 身体反重放 | 不按报文序号或跨机时间戳防重放 |
-| 身体 token 新鲜度 | 用本地接收时间，内置默认 500 ms；当前站点配置为 1000 ms |
+| 身体 token 年龄 | 新 native 构建不按年龄自动回退；接管后使用最后 token，直到新 token 覆盖、显式暂停或其他停止条件 |
 | 跨机时钟 | 身体接收端不使用；Thor 仍需要映射来配对观测，续期故障可间接导致断流 |
 
-token 过期回退到默认站立参考，可能主动改变手臂姿态；这与按 `p` 保持实测手臂位置不同。
+上述 hold-last 行为需要重新构建、安装新版 native 二进制；本次源码更新不代表现场已部署。
+旧版仍按本地接收年龄回退（内置默认 500 ms，现有站点配置 1000 ms）。启动器保留该参数以兼容
+旧版；新版对 `--token-max-age-ms` 仅解析并提示忽略，build-info 报告 `token_timeout_supported=false`。
+新版本中 Thor 断流或退出不会仅因 token 变旧而切回本地；沿用 token 不等于固定关节姿态。
+`p/P` 仍禁止 Thor token、保持实测手臂位置并让腿腰走本地策略；`[` 后必须收到新 token 才恢复。
+`token_age_ms` 继续显示真实接收年龄，只作诊断；手部租约与独立故障停止处理不变。
 身体侧入口检查结构与编译能力，不做运行期全量文件哈希验证；模型加载仍执行 bundle 完整性校验。
 
 ## 契约边界

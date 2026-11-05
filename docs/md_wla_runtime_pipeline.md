@@ -6,6 +6,10 @@
 不讲仓库目录结构（那是 [部署链路分析](md_wla_deployment_chain.md)），也不讲怎么启动
 （那是 [双机启动说明](md_wla_thor_robot_startup.md)）。
 
+> **版本边界（2026-11-05）：** 下文身体接收端的 hold-last 语义需要重新构建并安装新版
+> native_v4；本次仅修改源码，不代表 G1 已更新。旧二进制仍执行原 token 超时回退。
+> 新版取消的只是身体 token 年龄自动回退，Thor 计划/时钟校验及手部 200 ms 租约不变。
+
 ---
 
 ## 1. 全景
@@ -261,9 +265,10 @@ hands  = clip((source[:30, 64:] + 1) / 2, 0, 1)    # [-1,1] → [0,1]
 | `index` 序号 | ❌ 不做防重放 |
 | `stop=true` | ❌ 不读 |
 
-所以真正生效的只有**机器人本地**的 `--token-max-age-ms`（默认 500 ms）：
-它比较 token 到达的 steady clock 时间与当前时间，超龄就拒绝取用。
-这也解释了为什么「Thor 的 STOP 不停机器人」——那个信息根本没有被读取。
+新版身体接收端也不再按本地接收年龄自动回退：接管后保持最后一个 token，直到新包覆盖、
+显式暂停或其他既有停止条件。`token_age_ms` 仍用于诊断，`--token-max-age-ms` 只兼容解析并提示忽略。
+旧二进制仍按原参数判断年龄；启动器继续传递旧站点值，避免其意外退回默认 500 ms。
+Thor 的 `STOP` 不停止机器人——停止信息没有被读取，停发也不会让新版 G1 因年龄而回退。
 
 ### 6.3 节拍：30 Hz 行，50 Hz 发
 
@@ -279,7 +284,7 @@ hands  = clip((source[:30, 64:] + 1) / 2, 0, 1)    # [-1,1] → [0,1]
 
 ---
 
-## 7. 阶段 5：机器人接收与两道门
+## 7. 阶段 5：机器人接收与暂停/交权门控
 
 `ZMQEndpointInterface` 收到包后：
 
@@ -287,25 +292,28 @@ hands  = clip((source[:30, 64:] + 1) / 2, 0, 1)    # [-1,1] → [0,1]
 2. 记下接收时刻 `token_accepted_ns_`。
 3. 把 token 存进 `external_token_state_`。
 
-但**取用**还过两道门（`prepare_native_v4` 注入）：
+但**取用**仍受暂停和交权门控（`prepare_native_v4` 注入），以下为省略原子读取细节的伪代码：
 
 ```cpp
 bool TokenIntakeAllowed() const {
-  if (!token_handover_latched_) return false;        // 门 1：操作者按过 [
-  if (token_max_age_ms_ <= 0) return false;
+  if (TokenOperatorPaused()) return false;
+  if (!token_handover_latched_) return false;
   const auto accepted = token_accepted_ns_;
-  if (accepted <= 0) return false;                    // 从没收到过
-  return now - accepted <= token_max_age_ms * 1e6;    // 门 2：未超龄
+  if (accepted <= 0) return false;
+  return TokenSteadyNs() >= accepted;  // 保留时间顺序检查，不再限制年龄上限
 }
 ```
 
 | 门 | 条件 | 不满足时 |
 | --- | --- | --- |
-| 交权 | 操作者在机器人终端按过 `[` | 用本地 encoder 出 token，身体照常站立 |
-| 新鲜 | token 到达 ≤ 500 ms | 同左，并触发 3 s 混合回本地参考 |
+| 暂停 | 未处于 `p/P` 暂停 | 禁止 Thor token，手臂保持暂停时实测姿态、腿腰本地平衡 |
+| 交权 | 操作者在机器人终端按过 `[` | 使用本地 encoder |
+| 新包 | `[` 之后至少收到一个 token | 等待新包，不复活按键前缓存 |
+| 时间顺序 | 接收时刻不晚于当前单调时钟 | 拒绝取用 |
 
-`[` 是**粘滞**的：按一次之后一直允许 token 接管，直到进程退出。过早按（Thor 还没发）
-不会排队，但也不会报错——只是保持本地参考，等 token 到了自然生效。
+`[` 会清空上次接收时间并解除暂停；按键之后收到新 token 才能接管。此后无需持续收到包，
+也不会因 token 变旧自动切源。`p/P` 是暂停而非切换键，再次按 `p/P` 不会恢复。
+本机状态异常、DDS 写入失败及其他既有故障停止门仍然有效。
 
 ---
 
@@ -316,7 +324,7 @@ token 进入 decoder 的输入缓冲后，decoder 每次推理组一份**994 维
 
 | 项 | 维度 | 含义 |
 | --- | --- | --- |
-| `token_state` | 64 | 刚收到的 token（或本地 encoder 输出） |
+| `token_state` | 64 | 最后收到且门控允许的 token（或本地 encoder 输出） |
 | `his_body_joint_positions_10frame_step1` | 290 | 10 帧 × 29 实测关节角 |
 | `his_body_joint_velocities_10frame_step1` | 290 | 10 帧 × 29 实测关节速度 |
 | `his_last_actions_10frame_step1` | 290 | 10 帧 × 29 上一轮 action |
@@ -371,13 +379,15 @@ kd[i]        = kds[i];
 | 事件 | 身体 | 手部 |
 | --- | --- | --- |
 | 未按 `[` | 本地 encoder + decoder 闭环站立 | hand permit 独立；不要求身体交权或 arm |
-| token 新鲜（≤500 ms） | 用 token 驱动 decoder | 新计划行由 policy source 单发 |
-| token 超龄 | **3 s 混合**回本地静止参考 | 不由身体状态隐式续发或保持 |
-| Thor 停止发布 | 同「超龄」 | 200 ms 后 cancel + SDK stop |
+| 已交权且收到按键后的 token | 用 token 驱动 decoder | 新计划行由 policy source 单发 |
+| 无新 token，年龄持续增长 | 继续使用最后 token，不因年龄切源 | 不由身体状态隐式续发或保持 |
+| Thor 停止发布 | 继续使用最后 token；不是保持关节姿态 | 200 ms 后 cancel + SDK stop |
+| 机器人 `p/P` | 禁止 Thor token，手臂保持实测姿态，腿腰本地平衡 | 身体暂停不改变独立手部租约 |
 | 机器人 `o`/`O` | 粘滞软件停止 | 不替代手部/硬件停止流程 |
 
 「混合」是 `RepeatableSourceBlend`：起点取**最后一次成功写入的 `q_target`**（150 ms 内），
-否则取最新实测 `q`，在 3 s 内插值到静止参考。所以回退是**主动动作**，不是冻结关节。
+否则取最新实测 `q`，对手臂做 3 s 来源切换混合，腿腰使用当前周期实时策略输出。
+暂停时手臂最终目标另由实测 hold 覆盖。token 年龄增长不再触发来源切换。
 
 「本地静止参考」不是常量：`default_angles` + 零速度 + 直立朝向 + encoder mode 0，
 encoder 仍在接收真实反馈，所以是**闭环站立**，能抗小幅扰动。
@@ -395,9 +405,9 @@ permit、身体心跳、DDS write 或交权状态为前置。G1 上的独立 sou
 | 端口 | 5556 | 上游 Thor/AGX `:5560` → G1 `tcp://127.0.0.1:5560` |
 | 协议 | ZMQ + protocol v4 裸字节 | msgpack `revo2.command.v3` |
 | 频率 | 50 Hz | 每个新目标行单发，无 heartbeat 重发 |
-| 超时 | 500 ms（本地判龄） | **200 ms** 后 cancel + SDK stop |
+| 超时 | 新 native 无身体 token 年龄上限 | **200 ms** 后 cancel + SDK stop |
 | 目标形状 | 64 维 token | 6+6 归一化通道 |
-| 失效行为 | 回本地参考 | 不保证保持、不发零目标、不关闭串口 |
+| 断流行为 | 保留最后 token；显式暂停与其他故障停止仍有效 | 不保证保持、不发零目标、不关闭串口 |
 
 手部命令包的关键字段：
 
@@ -436,16 +446,17 @@ Thor 只负责把 `[0,1]` 六通道送到。所以手部动作的精确性取决
 | 相机帧间隔 | 33 ms（30 Hz） | `history_valid` 不全，请求被拒 |
 | 观测租约 | 500 ms（可调） | 快照过期，`frozen_prepare` 抛 `HistoryNotReady` |
 | 推理往返 | 442 ms（我实测） | 超过 1 s 则计划过期，`late_responses += 1` |
-| 身体发送间隙 | 20 ms | 超过 500 ms 则接收端判龄超时 |
-| token 年龄 | ≤ 500 ms | 回本地参考 |
+| 身体发送间隙 | 20 ms | 新 native 保留最后 token；间隙仍应记录和排查 |
+| token 年龄 | 无自动回退上限 | `token_age_ms` 只作诊断，p/P 暂停仍禁止 token |
 | 手部新目标 | 新计划行到达时单发 | 200 ms 本地租约到期则启动 cancel + 有界 SDK stop¹ |
 | 手部旧目标 | 不续租、不缓存重放 | 无保持、零目标或串口关闭保证 |
 
 ¹ 从 physical 本机收到/出队有效命令起算；不是端到端年龄或 200 ms 内硬件已停止保证。
 
-**推理延迟 442 ms 而计划窗 1 s**：只要推理稳定在 1 s 内，行网格就能连续覆盖。
-一旦超过 1 s，计划在到达时就已过期，`plans late` 会增长，身体开始反复回退——这正是
-观察「顿挫」的判据。
+**推理往返小于 1 s 不保证计划覆盖连续**：观测已有年龄、准备和相邻请求延迟都会消耗窗口。
+响应到达时超过 `anchor + 1 s` 会被丢弃，`plans late` 增长，可能造成发送空档。
+新版 G1 不再因此按年龄反复回退，而是使用最后 token；空档和旧动作持续时间仍需监控，
+不能把「没有切源」等同于「模型持续提供了新动作」。
 
 ---
 

@@ -6,11 +6,11 @@ This profile is deliberately separate from the lease-guard candidates:
   side uses `ZMQEndpointInterface` instead of the strict `wla_pose` parser;
 * no session identity, anti-replay, cross-host clock mapping or remote STOP
   travels with a token, because protocol v4 has no field for any of them;
-* a token is only consumed after the operator's one-shot `[` and only while it
-  is younger than the configured window. Otherwise the endpoint reports no
-  external token and the vendor's own `!has_ext_token_data && !is_using_encoder_`
-  branch turns the local encoder back on, which is the standing loop that was
-  physically accepted as r17d;
+* a token is only consumed after the operator's one-shot `[`. It remains the
+  selected input until an explicit operator pause; token age is diagnostic only.
+  Before handover and while paused, the vendor's own
+  `!has_ext_token_data && !is_using_encoder_` branch uses the local encoder,
+  which is the standing loop that was physically accepted as r17d;
 * the body-control heartbeat reports `enabled` from a fresh successful DDS
   write, either from a Thor token or from the local standing loop, so the hands
   can be exercised without a Thor action. It never claims the write was
@@ -31,9 +31,9 @@ BODY_STATUS = "include/body_control_status.hpp"
 MAIN = "src/g1_deploy_onnx_ref.cpp"
 OUTPUT = "include/output_interface/zmq_output_handler.hpp"
 
-# Milliseconds a received token stays usable. Not a session or run lifetime: the
-# controller keeps standing on the local reference indefinitely and simply
-# ignores expired tokens.
+# Legacy launcher compatibility only. New native binaries parse this positive
+# value and warn that it is ignored; retaining it protects old deployed binaries
+# from silently reverting to their shorter 500 ms default.
 DEFAULT_TOKEN_MAX_AGE_MS = 500
 _PATCH = {'stream_gate_before': '        if (use_zmq_stream) {\n            ConsumeStreamedInput(motion_reader,current_motion,current_frame,operator_state,\n                reinitialize_heading,heading_state_buffer,planner_state,current_motion_mutex);\n            return;\n        }\n', 'stream_gate_after': "        {\n            // The protocol-v4 token stream is this profile's only policy source.\n            // Consume it on every tick; use_zmq_stream stays a diagnostic flag\n            // that a stray ENTER may flip without disabling intake.\n            use_zmq_stream = true;\n            ConsumeStreamedInput(motion_reader,current_motion,current_frame,operator_state,\n                reinitialize_heading,heading_state_buffer,planner_state,current_motion_mutex);\n            return;\n        }\n", 'packet_log_before': '        // Print message received info\n        std::cout << "[ZMQEndpointInterface] Received ZMQ message - topic: \'" << topic \n                  << "\', protocol_version: " << hdr.version \n                  << ", num_fields: " << hdr.fields.size() \n                  << ", total_size: " << bufs.size() << " buffers" << std::endl;\n', 'packet_log_after': '        // Logging every packet at the token rate drowns the operator\'s own keys\n        // and the controller\'s state lines, so keep it behind verbose.\n        if (verbose_) {\n          std::cout << "[v4 rx] topic=\'" << topic << "\' v=" << hdr.version\n                    << " fields=" << hdr.fields.size() << std::endl;\n        }\n'}
 
@@ -112,14 +112,8 @@ def specialize(texts):
             "                            token_accepted_ns_.store(TokenSteadyNs(), std::memory_order_release);")
 
     intake_api = '''    // ---- continuous protocol-v4 intake ---------------------------------
-    // A token is consumable only after the operator's one-shot `[` and only
-    // while it is younger than token_max_age_ms_. Expiry is not a fault: the
-    // caller falls back to the local encoder reference and keeps standing.
-    void SetTokenMaxAgeMs(int milliseconds) {
-      if (milliseconds <= 0)
-        throw std::invalid_argument("token_max_age_ms must be positive");
-      token_max_age_ms_ = milliseconds;
-    }
+    // A token is consumable only after the operator's one-shot `[`. Its receipt
+    // age remains observable but does not automatically change the source.
     bool TokenHandoverLatched() const {
       return token_handover_latched_.load(std::memory_order_acquire);
     }
@@ -138,12 +132,9 @@ def specialize(texts):
     bool TokenIntakeAllowed() const {
       if (TokenOperatorPaused()) return false;
       if (!token_handover_latched_.load(std::memory_order_acquire)) return false;
-      if (token_max_age_ms_ <= 0) return false;
       const auto accepted = token_accepted_ns_.load(std::memory_order_acquire);
       if (accepted <= 0) return false;
-      const auto now = TokenSteadyNs();
-      return now >= accepted &&
-          now - accepted <= static_cast<std::int64_t>(token_max_age_ms_) * 1000000;
+      return TokenSteadyNs() >= accepted;
     }
     // Steady-clock time of the last decoded protocol-v4 token, or 0 if none.
     std::int64_t TokenAcceptedNs() const {
@@ -167,8 +158,7 @@ def specialize(texts):
             "    }\n"
             "    std::atomic<bool> token_handover_latched_{false};\n"
             "    std::atomic<bool> token_operator_paused_{false};\n"
-            "    std::atomic<std::int64_t> token_accepted_ns_{0};\n"
-            "    int token_max_age_ms_ = 0;")
+            "    std::atomic<std::int64_t> token_accepted_ns_{0};")
 
     # -------------------------------------------------------- body heartbeat
     # The vendor interlock only accepts a scoped ZMQManager planner session. This
@@ -569,7 +559,7 @@ def specialize(texts):
     replace(MAIN, "int main(int argc, char const* argv[]) {",
             '''int main(int argc, char const* argv[]) {
   if (argc == 2 && std::string(argv[1]) == "--md-wla-build-info") {
-    std::cout << R"({"schema":"md_wla.native_build_info.v1","controller_profile":"native_v4","sonic_contract":"sonic_v1.1","encoder_input_dimensions":1751,"decoder_input_dimensions":994,"wire_schema":"sonic.zmq.packed.v4","topic":"wla_pose","body_token_dimensions":64,"body_targets_telemetry":true,"body_targets_schema":"md_wla.body_targets.v1","motor_gain_scaling":"per_joint_factor","motor_gain_scale_max":4,"planner_required":false,"encoder_required":true,"hand_backend_required":"none","hand_actuation_opt_in":true,"token_max_age_ms":''' + str(DEFAULT_TOKEN_MAX_AGE_MS) + ''',"local_standing_fallback":"direct_encoder_decoder","source_blend_seconds":3,"remote_stop_supported":false,"session_identity_supported":false,"clock_mapping_supported":false,"total_duration_limit_seconds":0,"controller_constructed":false,"hardware_io":false,"physical_control_ready":false})" << std::endl;
+    std::cout << R"({"schema":"md_wla.native_build_info.v1","controller_profile":"native_v4","sonic_contract":"sonic_v1.1","encoder_input_dimensions":1751,"decoder_input_dimensions":994,"wire_schema":"sonic.zmq.packed.v4","topic":"wla_pose","body_token_dimensions":64,"body_targets_telemetry":true,"body_targets_schema":"md_wla.body_targets.v1","motor_gain_scaling":"per_joint_factor","motor_gain_scale_max":4,"planner_required":false,"encoder_required":true,"hand_backend_required":"none","hand_actuation_opt_in":true,"token_timeout_supported":false,"token_retention":"hold_last_until_operator_pause","resume_requires_token_after_operator_key":true,"local_standing_fallback":"direct_encoder_decoder","source_blend_seconds":3,"remote_stop_supported":false,"session_identity_supported":false,"clock_mapping_supported":false,"total_duration_limit_seconds":0,"controller_constructed":false,"hardware_io":false,"physical_control_ready":false})" << std::endl;
     return 0;
   }''')
 
@@ -635,9 +625,16 @@ def specialize(texts):
       if (!md_wla::AddMotorGainScale(argv[++i], scales, gain_error))
         throw std::invalid_argument(flag + ": " + gain_error);
     } else if (std::string(argv[i]) == "--token-max-age-ms") {
-      native_v4_token_max_age_ms = std::stoi(argv[++i]);
-      if (native_v4_token_max_age_ms <= 0)
-        throw std::invalid_argument("--token-max-age-ms must be positive");
+      if (i + 1 >= argc)
+        throw std::invalid_argument("--token-max-age-ms requires a positive integer");
+      const std::string legacy_token_max_age = argv[++i];
+      if (legacy_token_max_age.empty() || !std::all_of(
+              legacy_token_max_age.begin(), legacy_token_max_age.end(),
+              [](char c) { return c >= '0' && c <= '9'; }) ||
+          std::stoll(legacy_token_max_age) <= 0)
+        throw std::invalid_argument("--token-max-age-ms must be a positive integer");
+      std::cerr << "Warning: --token-max-age-ms is deprecated and ignored; "
+                   "native_v4 holds the last token until operator pause" << std::endl;
     } else if (std::string(argv[i]) == "--local-policy-validate-argv") {
       native_v4_validate_argv = true;
     } else if (std::string(argv[i]) == "--input-type") {''')
@@ -654,8 +651,6 @@ def specialize(texts):
         input_interface_ = std::make_unique<ZMQEndpointInterface>(
           zmq_host, zmq_port, zmq_topic, zmq_conflate, zmq_verbose
         );
-        static_cast<ZMQEndpointInterface*>(input_interface_.get())
-            ->SetTokenMaxAgeMs(native_v4_token_max_age_ms);
         native_v4_observation_only = true;
         PrepareLocalStationaryReference();''')
 
@@ -664,8 +659,6 @@ def specialize(texts):
             '#include "../include/md_wla/stationary_reference.hpp"\n\n'
             '// Set once by the argument parser, before any controller or thread exists.\n'
             'static bool native_v4_enable_hands = false;\n'
-            '// Token freshness window; parse-time configuration read by the endpoint.\n'
-            'static int native_v4_token_max_age_ms = ' + str(DEFAULT_TOKEN_MAX_AGE_MS) + ';\n'
             '// True while this profile owns the debug topic; set once at construction.\n'
             'static bool native_v4_observation_only = false;\n'
             '// Per-joint hardware gain factors, matched to the vendor motor ordering.\n'

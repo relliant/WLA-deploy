@@ -8,6 +8,7 @@ that refusal is the property worth keeping, not the two addresses themselves.
 """
 import argparse
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import types
@@ -219,3 +220,75 @@ def test_thor_site_moves_all_wires_and_explicit_flags_override(monkeypatch, tmp_
     args.robot_address = None
     with pytest.raises(ValueError):
         thor_start.resolve_data_addresses(args)
+
+
+def test_gr00t_config_only_startup_never_loads_legacy_selection_or_network(monkeypatch, tmp_path):
+    thor_start = load("md_wla_thor_start")
+    config = tmp_path / "observations.json"
+    joints = [f"joint_{index}" for index in range(29)]
+    config.write_text(json.dumps({
+        "schema": "gr00t.g1.observations.v1",
+        "camera_key": "ego_view",
+        "body_joint_names": joints,
+    }))
+    monkeypatch.setattr(thor_start, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        thor_start,
+        "load_selection",
+        lambda *_args, **_kwargs: pytest.fail("legacy load_selection called for GR00T"),
+    )
+    monkeypatch.setattr(
+        thor_start,
+        "discover_sources",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("network tripwire")),
+    )
+    args = argparse.Namespace(
+        accept_host_observed_diagnostic=True, instruction="task", duration_s=0.0,
+        permit_body_actuation=True, permit_hand_actuation=True, hand_state_hold_ms=0,
+        observation_lease_ms=thor_start.DEFAULT_OBSERVATION_LEASE_MS, viewer=False,
+        viewer_port=None, viewer_bind="0.0.0.0", robot_address="127.0.0.1",
+        thor_address="127.0.0.1", robot_ssh=None, hand_command_endpoint=None,
+        hand_mapping=ROOT / "deploy" / "md_wla_brainco_hand_mapping.json",
+        gr00t_policy_host="127.0.0.1", gr00t_policy_port=5550,
+        gr00t_observation_config=config, bundle=None, enable_at_measured_hold=False,
+        viewer_assets=None,
+    )
+    assert thor_start.run(args) == 1
+    report_path = next((tmp_path / "experiments").glob("*/launcher_report.json"))
+    report = json.loads(report_path.read_text())
+    assert report["gr00t_observation_config"]["body_joint_names"] == joints
+    assert "model_selection" not in report and "bundle_id" not in report
+    assert report["error"] == "RuntimeError: network tripwire"
+
+
+def test_gr00t_parser_and_launcher_use_observation_config(monkeypatch, tmp_path):
+    thor_start = load("md_wla_thor_start")
+    captured = {}
+    monkeypatch.setattr(thor_start, "run", lambda args, **_kwargs: captured.update(vars(args)) or 0)
+    common = ["--instruction", "task", "--accept-host-observed-diagnostic"]
+    config = tmp_path / "observations.json"
+    assert thor_start.main(common + ["--bundle", "/legacy/bundle"]) == 0
+    assert captured["gr00t_observation_config"] is None
+    captured.clear()
+    assert thor_start.main(common + ["--gr00t-policy-host", "127.0.0.1",
+                                     "--gr00t-observation-config", str(config)]) == 0
+    assert captured["bundle"] is None and captured["gr00t_observation_config"] == config
+    with pytest.raises(SystemExit):
+        thor_start.main(common + ["--gr00t-policy-host", "127.0.0.1"])
+
+    launcher = (ROOT / "scripts" / "gr00t_thor_live.sh").read_text()
+    assert "GR00T_OBSERVATION_CONFIG" in launcher
+    assert '--gr00t-observation-config "$observation_config"' in launcher
+    assert "MD_WLA_BUNDLE" not in launcher and "--bundle" not in launcher
+
+
+def test_gr00t_config_refuses_model_normalization(tmp_path):
+    thor_start = load("md_wla_thor_start")
+    config = tmp_path / "observations.json"
+    config.write_text(json.dumps({
+        "schema": "gr00t.g1.observations.v1", "camera_key": "ego_view",
+        "body_joint_names": [f"joint_{index}" for index in range(29)],
+        "normalization": {"mean": [0.0]},
+    }))
+    with pytest.raises(thor_start.BridgeError, match="must contain only"):
+        thor_start.load_gr00t_observation_config(config)

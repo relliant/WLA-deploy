@@ -67,6 +67,7 @@ from wla_model_selection import ModelSelection, load_selection
 
 
 ROOT = Path('/home/nvidia/lsy/md_wla_depoly/g1_brainco')
+GR00T_OBSERVATION_SCHEMA = 'gr00t.g1.observations.v1'
 HAND_MAPPING = Path(__file__).with_name('md_wla_brainco_hand_mapping.json')
 def sources(robot_address=ROBOT_ADDRESS):
     """The three robot wires this host reads, at the operator's address.
@@ -111,28 +112,29 @@ def checked_hands(raw):
     return dict(hand_session_id=packet.session_id, hand_agent_boot_id=packet.agent_boot_id)
 
 
-def camera_identity(raw, endpoint):
-    """Name the camera wire when its identity is missing, before clock probing."""
+def camera_identity(raw, endpoint, camera_key='ego_view'):
+    """Name the configured camera wire when its identity is missing, before clock probing."""
     frames = raw.get('frame_metadata')
-    metadata = frames.get('ego_view') if isinstance(frames, dict) else None
+    metadata = frames.get(camera_key) if isinstance(frames, dict) else None
     if not isinstance(metadata, dict):
-        raise BridgeError('camera on ' + endpoint + ' has no frame_metadata.ego_view; '
+        raise BridgeError('camera on ' + endpoint + f' has no frame_metadata.{camera_key}; '
                           'verify --robot-address reaches the intended G1 and its '
                           'camera publisher includes identity metadata')
     try:
         robot_boot = probe.boot_id(metadata.get('host_boot_id'))
     except probe.ProbeError as error:
         raise BridgeError('camera on ' + endpoint + ' has missing or invalid '
-                          'frame_metadata.ego_view.host_boot_id; verify the G1 '
+                          f'frame_metadata.{camera_key}.host_boot_id; verify the G1 '
                           'address and camera publisher') from error
     stream_id = metadata.get('stream_id')
     if not isinstance(stream_id, str) or not stream_id:
         raise BridgeError('camera on ' + endpoint + ' has missing or invalid '
-                          'frame_metadata.ego_view.stream_id')
+                          f'frame_metadata.{camera_key}.stream_id')
     return dict(robot_boot_id=robot_boot, camera_stream_id=stream_id)
 
 
-def discover_sources(robot_address=ROBOT_ADDRESS, freshness_ns=MAX_AGE_NS):
+def discover_sources(robot_address=ROBOT_ADDRESS, freshness_ns=MAX_AGE_NS,
+                     camera_key='ego_view'):
     """Read-only bounded SUB discovery; pin source instances, never model sessions."""
     from md_wla.deploy.brainco.clients import Subscriber
     sources_by_name = sources(robot_address)
@@ -150,8 +152,8 @@ def discover_sources(robot_address=ROBOT_ADDRESS, freshness_ns=MAX_AGE_NS):
                 if raw is None:
                     continue
                 if name == 'camera':
-                    identity = camera_identity(raw, sources_by_name[name][0])
-                    camera_snapshot(raw, identity, 'ego_view')
+                    identity = camera_identity(raw, sources_by_name[name][0], camera_key)
+                    camera_snapshot(raw, identity, camera_key)
                 elif name == 'body':
                     identity = dict(controller_boot_id=raw.get('controller_boot_id'),
                                     body_joint_names=raw.get('body_joint_names'))
@@ -191,20 +193,50 @@ def discover_sources(robot_address=ROBOT_ADDRESS, freshness_ns=MAX_AGE_NS):
             sub.close()
 
 
-def site_profile(instruction, mapping_path, identities, clock, evidence_sha256, *, selection: ModelSelection,
+def load_gr00t_observation_config(path):
+    """Load only the measured layout needed by the official GR00T live client."""
+    value = read_json(path)
+    if set(value) != {'schema', 'camera_key', 'body_joint_names'}:
+        raise BridgeError('GR00T observation config must contain only schema, camera_key, and body_joint_names')
+    if value['schema'] != GR00T_OBSERVATION_SCHEMA:
+        raise BridgeError('unsupported GR00T observation config schema')
+    if not isinstance(value['camera_key'], str) or not value['camera_key']:
+        raise BridgeError('GR00T observation camera_key must be nonempty text')
+    names = value['body_joint_names']
+    if (not isinstance(names, list) or len(names) != 29
+            or any(not isinstance(name, str) or not name for name in names)
+            or len(set(names)) != 29):
+        raise BridgeError('GR00T observation body_joint_names must be 29 unique names in source order')
+    return value
+
+
+def site_profile(instruction, mapping_path, identities, clock, evidence_sha256, *,
+                 selection: ModelSelection | None = None, observation_config=None,
                  robot_address=ROBOT_ADDRESS):
-    return dict(schema='brainco.g1.site.v1', mode='live_shadow', bundle=str(selection.bundle_path),
-                description=instruction, calibration=str(mapping_path),
-                policy=dict(url=MODEL_URL, timeout_s=5.0, argv=None, startup_timeout_s=5.0),
-                observations=dict(camera_endpoint=sources(robot_address)['camera'][0], camera_key='ego_view',
-                    body_endpoint=sources(robot_address)['body'][0], body_joint_names=identities['body_joint_names'],
-                    feedback_endpoint=sources(robot_address)['hands'][0],
-                    body_status_endpoint=sources(robot_address)['body'][0],
-                    body_status_topic='sonic_body_control', clock=dict(mode='mapped_source',
-                        evidence_sha256=evidence_sha256, **{key: -clock.offset_ns-clock.uncertainty_ns
-                        for key in ('camera_offset_ns', 'body_offset_ns', 'hand_offset_ns')})),
-                commands=dict(body_bind=None, hand_bind=None),
-                roles=dict(body_argv=None, hand_argv=None), agent={})
+    if (selection is None) == (observation_config is None):
+        raise BridgeError('site profile requires exactly one WLA selection or GR00T observation config')
+    camera_key = observation_config['camera_key'] if observation_config else 'ego_view'
+    body_joint_names = identities['body_joint_names']
+    if observation_config and body_joint_names != observation_config['body_joint_names']:
+        raise BridgeError('live body joint layout differs from the GR00T observation configuration')
+    profile = dict(schema='brainco.g1.site.v1', mode='live_shadow',
+                   description=instruction, calibration=str(mapping_path),
+                   policy=dict(url=MODEL_URL, timeout_s=5.0, argv=None, startup_timeout_s=5.0),
+                   observations=dict(camera_endpoint=sources(robot_address)['camera'][0],
+                       camera_key=camera_key, body_endpoint=sources(robot_address)['body'][0],
+                       body_joint_names=body_joint_names,
+                       feedback_endpoint=sources(robot_address)['hands'][0],
+                       body_status_endpoint=sources(robot_address)['body'][0],
+                       body_status_topic='sonic_body_control', clock=dict(mode='mapped_source',
+                           evidence_sha256=evidence_sha256, **{key: -clock.offset_ns-clock.uncertainty_ns
+                           for key in ('camera_offset_ns', 'body_offset_ns', 'hand_offset_ns')})),
+                   commands=dict(body_bind=None, hand_bind=None),
+                   roles=dict(body_argv=None, hand_argv=None), agent={})
+    if selection is not None:
+        profile['bundle'] = str(selection.bundle_path)
+    else:
+        profile['observation_config'] = observation_config
+    return profile
 
 
 def resolve_hand_command_endpoint(args):
@@ -262,13 +294,19 @@ def resolve_data_addresses(args):
 def run(args, *, selection: ModelSelection | None = None):
     check_options(args)  # even direct Namespace callers must acknowledge before any connection
     resolve_data_addresses(args)
-    selection = selection if selection is not None else load_selection(args.bundle)
+    gr00t_mode = bool(getattr(args, 'gr00t_policy_host', None))
+    if gr00t_mode:
+        if selection is not None:
+            raise BridgeError('GR00T startup accepts observation config, not a legacy model selection')
+        observation_config = load_gr00t_observation_config(args.gr00t_observation_config)
+    else:
+        observation_config = None
+        selection = selection if selection is not None else load_selection(args.bundle)
     run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')+'-'+uuid.uuid4().hex[:8]
     output = ROOT/'experiments'/('md_wla-thor-fixed-'+run_id)
     output.mkdir(parents=True, exist_ok=False)
     report = dict(schema='md_wla.thor_start.v1', completed=False,
                   mode='body_only' if args.permit_body_actuation else 'SHADOW',
-                  model_selection=selection.as_record(), bundle_id=selection.bundle_id,
                   instruction=args.instruction, duration_s=args.duration_s,
                   body_transport_mode='fixed_endpoint', action_session_matching=False,
                   hand_commands_sent=0, controllers_started=0, model_workers_started=0,
@@ -276,6 +314,10 @@ def run(args, *, selection: ModelSelection | None = None):
                   physical_control_ready=False, physical_stop_verified=False,
                   strict_numerical_parity_passed=False, sensor_capture_time_verified=False,
                   drift_bound_is_conditional=True, independent_oscillator_proof=False)
+    if gr00t_mode:
+        report['gr00t_observation_config'] = observation_config
+    else:
+        report.update(model_selection=selection.as_record(), bundle_id=selection.bundle_id)
     args.hand_command_endpoint = resolve_hand_command_endpoint(args)
     robot_address = args.robot_address or ROBOT_ADDRESS
     thor_address = args.thor_address or THOR_ADDRESS
@@ -292,7 +334,9 @@ def run(args, *, selection: ModelSelection | None = None):
         if not getattr(args, 'gr00t_policy_host', None):
             validate_receipt(http_call('/receipt'), selection)
         freshness_ns = args.observation_lease_ms * 1_000_000
-        identities = discover_sources(robot_address, freshness_ns)
+        identities = discover_sources(
+            robot_address, freshness_ns,
+            camera_key=observation_config['camera_key'] if observation_config else 'ego_view')
         save_json(output/'source_identities.json', identities)
         thor_boot = probe.boot_id(probe.BOOT_PATH.read_text().strip())
         basis = output/'diagnostic-drift-basis.txt'
@@ -311,9 +355,10 @@ def run(args, *, selection: ModelSelection | None = None):
                            thor_boot_id=thor_boot, now_ns=time.monotonic_ns())
         evidence_sha256 = read_json(clock_path)['evidence_sha256']
         profile = site_profile(args.instruction, mapping_path, identities, clock, evidence_sha256,
-                               selection=selection, robot_address=robot_address)
-        from md_wla.deploy.brainco.site import validate_site_profile
-        validate_site_profile(profile, permit_actuation=False)
+                               selection=selection, observation_config=observation_config, robot_address=robot_address)
+        if not gr00t_mode:
+            from md_wla.deploy.brainco.site import validate_site_profile
+            validate_site_profile(profile, permit_actuation=False)
         binding = dict(schema=FIXED_BINDING_SCHEMA, body_transport_mode='fixed_endpoint',
                        **{k: v for k, v in identities.items() if k != 'body_joint_names'},
                        thor_boot_id=thor_boot, hand_clock_host='robot',
@@ -327,10 +372,12 @@ def run(args, *, selection: ModelSelection | None = None):
         clock.require(now, identities['robot_boot_id'])
         if not args.permit_body_actuation and now+int(args.duration_s*1_000_000_000) >= clock.local_end_ns-clock.uncertainty_ns:
             raise BridgeError('fresh clock evidence no longer covers the bounded run; never extend or reuse it')
-        entry_args = argparse.Namespace(bundle=selection.bundle_path, site=site_path, observation_binding=binding_path,
+        entry_args = argparse.Namespace(site=site_path, observation_binding=binding_path,
             clock_map=clock_path, clock_evidence=evidence_path, duration_s=args.duration_s,
             output=output/'capture', mode='live-shadow', observation_lease_ms=args.observation_lease_ms,
             hand_state_hold_ms=args.hand_state_hold_ms)
+        if selection is not None:
+            entry_args.bundle = selection.bundle_path
         report['observation_lease_ms'] = args.observation_lease_ms
         report['hand_state_hold_ms'] = args.hand_state_hold_ms
         if args.permit_body_actuation:
@@ -366,7 +413,7 @@ def run(args, *, selection: ModelSelection | None = None):
                                        now_ns=time.monotonic_ns())
                 new_sha = read_json(new_map)['evidence_sha256']
                 new_profile = site_profile(args.instruction, mapping_path, identities, new_clock, new_sha,
-                                           selection=selection, robot_address=robot_address)
+                                           selection=selection, observation_config=observation_config, robot_address=robot_address)
                 new_binding = dict(binding, clock_evidence_sha256=new_sha)
                 validate_binding(new_binding, new_profile, new_clock,
                                  thor_boot_id=thor_boot, calibration_bytes=calibration_bytes)
@@ -375,9 +422,9 @@ def run(args, *, selection: ModelSelection | None = None):
                 save_json(new_binding_path, new_binding)
                 return new_clock, new_site, new_binding_path
 
-            if getattr(args, 'gr00t_policy_host', None):
+            if gr00t_mode:
                 from gr00t_official_client import run_existing_session_live
-                code = run_existing_session_live(entry_args, selection=selection,
+                code = run_existing_session_live(entry_args, observation_config=observation_config,
                     policy_host=args.gr00t_policy_host, policy_port=args.gr00t_policy_port,
                     prompt=args.instruction, refresh_clock=refresh_clock)
             else:
@@ -396,7 +443,10 @@ def run(args, *, selection: ModelSelection | None = None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--bundle', type=Path,
+                        help='legacy WLA model bundle (required unless --gr00t-policy-host is used)')
+    parser.add_argument('--gr00t-observation-config', type=Path,
+                        help='independent camera/body layout config required with --gr00t-policy-host')
     parser.add_argument('--hand-mapping', type=Path, default=HAND_MAPPING,
                         help='confirmed hand mapping JSON (default: beside this module)')
     parser.add_argument('--instruction', required=True)
@@ -447,6 +497,15 @@ def main(argv=None):
                         help='SSH target the clock probe uses to reach the robot (default: '
                              'unitree@<robot-address>, so the measured path matches the data path)')
     args = parser.parse_args(argv)
+    if args.gr00t_policy_host:
+        if args.bundle is not None:
+            parser.error('--bundle is legacy-only; use --gr00t-observation-config for GR00T')
+        if args.gr00t_observation_config is None:
+            parser.error('--gr00t-observation-config is required with --gr00t-policy-host')
+    elif args.bundle is None:
+        parser.error('--bundle is required unless --gr00t-policy-host is used')
+    elif args.gr00t_observation_config is not None:
+        parser.error('--gr00t-observation-config requires --gr00t-policy-host')
     if args.duration_s is None:
         args.duration_s = 0.0 if args.permit_body_actuation else 8.0
     try:

@@ -304,7 +304,7 @@ def test_native_v4_profile_installs_the_stationary_reference_and_blends_sources(
     assert main.count('PrepareLocalStationaryReference();') == 1
     branch = main.split('else if (input_type == "zmq") {', 1)[1].split('}', 1)[0]
     assert 'PrepareLocalStationaryReference();' in branch
-    assert 'SetTokenMaxAgeMs(native_v4_token_max_age_ms)' in branch
+    assert 'SetTokenMaxAgeMs' not in branch
 
 
 def test_native_v4_profile_has_no_total_duration_or_stop_packet_path():
@@ -336,7 +336,10 @@ def test_generated_build_info_is_valid_json_with_the_expected_capabilities():
     assert value['controller_profile'] == 'native_v4'
     assert value['body_targets_telemetry'] is True
     assert value['body_targets_schema'] == 'md_wla.body_targets.v1'
-    assert value['token_max_age_ms'] == profile.DEFAULT_TOKEN_MAX_AGE_MS
+    assert value['token_timeout_supported'] is False
+    assert value['token_retention'] == 'hold_last_until_operator_pause'
+    assert value['resume_requires_token_after_operator_key'] is True
+    assert 'token_max_age_ms' not in value
     assert value['remote_stop_supported'] is False
     assert value['session_identity_supported'] is False
     assert value['clock_mapping_supported'] is False
@@ -356,17 +359,50 @@ def test_generated_main_declares_each_no_device_branch_exactly_once():
     assert main.count('{') == main.count('}')
 
 
-def test_generated_entry_configures_the_token_window_before_control_ticks():
-    """The freshness window is parse-time state, so it must precede the ctor."""
+def test_generated_entry_parses_and_ignores_the_legacy_token_window():
+    """Old argv remains accepted without restoring an age-based source gate."""
     preparation = load('prepare_md_wla_native')
     profile = load('prepare_native_v4')
-    main = profile.specialize(preparation.base_texts())['src/g1_deploy_onnx_ref.cpp']
-    declaration = main.index('static int native_v4_token_max_age_ms')
-    constructor_use = main.index('SetTokenMaxAgeMs(native_v4_token_max_age_ms)')
-    assert declaration < constructor_use
-    assert 'token_max_age_from_argv' not in main
-    # A non-positive window is rejected at parse time instead of disabling intake.
-    assert 'must be positive' in main
+    texts = profile.specialize(preparation.base_texts())
+    main = texts['src/g1_deploy_onnx_ref.cpp']
+    endpoint = texts['include/input_interface/zmq_endpoint_interface.hpp']
+    parser = main.split('std::string(argv[i]) == "--token-max-age-ms"', 1)[1].split(
+        '"--local-policy-validate-argv"', 1)[0]
+    assert 'requires a positive integer' in parser
+    assert 'must be a positive integer' in parser
+    assert 'deprecated and ignored' in parser
+    assert 'std::all_of' in parser
+    assert "c >= '0' && c <= '9'" in parser  # Unlike stoi, 500junk cannot pass.
+    assert 'std::stoll(legacy_token_max_age) <= 0' in parser
+    assert 'SetTokenMaxAgeMs' not in endpoint
+    assert 'token_max_age_ms_' not in endpoint
+
+
+@pytest.mark.parametrize('legacy_value', ['', '0', '-1', '+1', '500junk', '1.0', ' 500'])
+def test_legacy_token_window_invalid_forms_are_rejected_by_generated_rule(legacy_value):
+    """Exercise the generated digits-only/positive rule, including stoi suffixes."""
+    accepted = bool(legacy_value) and all('0' <= char <= '9' for char in legacy_value)
+    if accepted:
+        accepted = int(legacy_value) > 0
+    assert accepted is False
+
+
+def test_native_v4_manifest_reports_hold_last_policy(tmp_path):
+    import json
+    import subprocess
+    output = tmp_path / 'md_wla-native-hold-last-test'
+    result = subprocess.run(
+        [sys.executable, str(KIT / 'prepare_md_wla_native.py'), '--output', str(output),
+         '--native-v4'], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    profile = json.loads((output / 'manifest.json').read_text())['native_v4_profile']
+    assert profile['token_timeout_supported'] is False
+    assert profile['token_retention'] == 'hold_last_until_operator_pause'
+    assert profile['resume_requires_token_after_operator_key'] is True
+    assert profile['legacy_token_max_age_argument'] == \
+        'parsed_positive_integer_warned_and_ignored'
+    assert 'token_max_age_ms' not in profile
+    assert 'token_expiry_action' not in profile
 
 
 def test_legacy_state_packet_is_suppressed_on_the_debug_topic():

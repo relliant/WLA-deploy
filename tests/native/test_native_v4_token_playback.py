@@ -34,9 +34,9 @@ def test_token_stream_does_not_replay_or_reset_the_stationary_reference(tmp_path
     # Python simulation of their behavior. Transport and time are test doubles.
     accept = endpoint.split('// Keep robot active', 1)[1].split(
         '// Count only successfully decoded/applied data as live.', 1)[0]
-    intake = endpoint.split('    void SetTokenMaxAgeMs(', 1)[1].split(
+    intake = endpoint.split('    // A token is consumable only after', 1)[1].split(
         '    void DisableZmqAndReset(', 1)[0]
-    intake = '    void SetTokenMaxAgeMs(' + intake
+    intake = '    // A token is consumable only after' + intake
     setup = controller.split('      current_motion_ = reference;', 1)[1].split(
         '      reinitialize_heading_ = true;', 1)[0]
     setup = '      current_motion_ = reference;' + setup
@@ -78,7 +78,6 @@ struct Endpoint : InputInterface {
   std::atomic<bool> token_handover_latched_{false};
   std::atomic<bool> token_operator_paused_{false};
   std::atomic<std::int64_t> token_accepted_ns_{0};
-  int token_max_age_ms_ = 0;
   std::int64_t now = 1000000000;
   std::int64_t TokenSteadyNs() const { return now; }
 ''' + intake + r'''
@@ -109,7 +108,6 @@ struct Controller {
 
 int main() {
   Endpoint endpoint;
-  endpoint.SetTokenMaxAgeMs(500);
   Controller controller;
   controller.InstallReference();
   std::ostringstream captured;
@@ -151,11 +149,18 @@ int main() {
   endpoint.Accept(std::vector<double>(64, 4.0), controller.operator_state,
                   controller.current_motion_mutex_);
   assert(endpoint.TokenIntakeAllowed());
-  endpoint.now += 500000001;
-  assert(!endpoint.TokenIntakeAllowed());
+  const auto accepted = endpoint.TokenAcceptedNs();
+  endpoint.now += 6LL * 60 * 60 * 1000000000; // Six hours does not change source.
+  assert(endpoint.TokenIntakeAllowed());
+  assert(endpoint.HasExternalTokenState());
+  assert(endpoint.GetExternalTokenState().first);
+  assert(endpoint.GetExternalTokenState().second == std::vector<double>(64, 4.0));
+  assert(endpoint.TokenAcceptedNs() == accepted); // Age grows; receipt is not refreshed.
+  endpoint.now = accepted - 1;
+  assert(!endpoint.TokenIntakeAllowed()); // A backwards steady clock remains rejected.
   assert(!endpoint.HasExternalTokenState());
   assert(!endpoint.GetExternalTokenState().first);
-  assert(endpoint.GetExternalTokenState().second.empty());
+  endpoint.now = accepted + 6LL * 60 * 60 * 1000000000;
   controller.operator_state.play = false;
   controller.reinitialize_heading_ = false;
   endpoint.Accept(std::vector<double>(64, 2.0), controller.operator_state,
