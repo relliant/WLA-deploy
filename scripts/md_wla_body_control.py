@@ -294,7 +294,7 @@ def run(args, *, selection: ModelSelection | None = None):
                   ' --permit-hand-actuation; type hold or stop to stop hands', flush=True)
         report['startup_real_observation_warmup_requests'] = 2
         pump = InferencePump(session, clock, sink, selection=selection, robot_boot_id=args.robot_boot_id,
-                             warmup_responses=2)
+                             warmup_responses=2, rtc=getattr(args, 'rtc', False))
         deadline = time.monotonic_ns()+int(args.duration_s*SECOND_NS)
         stream_announced = False
         stale_since = None
@@ -443,6 +443,9 @@ def main(argv=None):
     transport.add_argument('--session', help='legacy strict shared session')
     transport.add_argument('--fixed-endpoint', action='store_true',
                            help='r4 fixed receiver; fresh local model session, no robot session matching')
+    parser.add_argument('--rtc', action='store_true',
+                        help='condition each chunk on the still-unexecuted rows of the previous '
+                             'plan (RTC v3); default off sends ordinary unconditional chunks')
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--site', type=Path, required=True)
     parser.add_argument('--site-sha256', required=True)

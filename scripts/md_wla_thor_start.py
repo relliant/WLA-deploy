@@ -67,7 +67,6 @@ from wla_model_selection import ModelSelection, load_selection
 
 
 ROOT = Path('/home/nvidia/lsy/md_wla_depoly/g1_brainco')
-GR00T_OBSERVATION_SCHEMA = 'gr00t.g1.observations.v1'
 HAND_MAPPING = Path(__file__).with_name('md_wla_brainco_hand_mapping.json')
 def sources(robot_address=ROBOT_ADDRESS):
     """The three robot wires this host reads, at the operator's address.
@@ -193,32 +192,10 @@ def discover_sources(robot_address=ROBOT_ADDRESS, freshness_ns=MAX_AGE_NS,
             sub.close()
 
 
-def load_gr00t_observation_config(path):
-    """Load only the measured layout needed by the official GR00T live client."""
-    value = read_json(path)
-    if set(value) != {'schema', 'camera_key', 'body_joint_names'}:
-        raise BridgeError('GR00T observation config must contain only schema, camera_key, and body_joint_names')
-    if value['schema'] != GR00T_OBSERVATION_SCHEMA:
-        raise BridgeError('unsupported GR00T observation config schema')
-    if not isinstance(value['camera_key'], str) or not value['camera_key']:
-        raise BridgeError('GR00T observation camera_key must be nonempty text')
-    names = value['body_joint_names']
-    if (not isinstance(names, list) or len(names) != 29
-            or any(not isinstance(name, str) or not name for name in names)
-            or len(set(names)) != 29):
-        raise BridgeError('GR00T observation body_joint_names must be 29 unique names in source order')
-    return value
-
-
 def site_profile(instruction, mapping_path, identities, clock, evidence_sha256, *,
-                 selection: ModelSelection | None = None, observation_config=None,
-                 robot_address=ROBOT_ADDRESS):
-    if (selection is None) == (observation_config is None):
-        raise BridgeError('site profile requires exactly one WLA selection or GR00T observation config')
-    camera_key = observation_config['camera_key'] if observation_config else 'ego_view'
+                 selection: ModelSelection | None = None, robot_address=ROBOT_ADDRESS):
+    camera_key = 'ego_view'
     body_joint_names = identities['body_joint_names']
-    if observation_config and body_joint_names != observation_config['body_joint_names']:
-        raise BridgeError('live body joint layout differs from the GR00T observation configuration')
     profile = dict(schema='brainco.g1.site.v1', mode='live_shadow',
                    description=instruction, calibration=str(mapping_path),
                    policy=dict(url=MODEL_URL, timeout_s=5.0, argv=None, startup_timeout_s=5.0),
@@ -234,8 +211,6 @@ def site_profile(instruction, mapping_path, identities, clock, evidence_sha256, 
                    roles=dict(body_argv=None, hand_argv=None), agent={})
     if selection is not None:
         profile['bundle'] = str(selection.bundle_path)
-    else:
-        profile['observation_config'] = observation_config
     return profile
 
 
@@ -296,11 +271,8 @@ def run(args, *, selection: ModelSelection | None = None):
     resolve_data_addresses(args)
     gr00t_mode = bool(getattr(args, 'gr00t_policy_host', None))
     if gr00t_mode:
-        if selection is not None:
-            raise BridgeError('GR00T startup accepts observation config, not a legacy model selection')
-        observation_config = load_gr00t_observation_config(args.gr00t_observation_config)
+        selection = None
     else:
-        observation_config = None
         selection = selection if selection is not None else load_selection(args.bundle)
     run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')+'-'+uuid.uuid4().hex[:8]
     output = ROOT/'experiments'/('md_wla-thor-fixed-'+run_id)
@@ -314,9 +286,7 @@ def run(args, *, selection: ModelSelection | None = None):
                   physical_control_ready=False, physical_stop_verified=False,
                   strict_numerical_parity_passed=False, sensor_capture_time_verified=False,
                   drift_bound_is_conditional=True, independent_oscillator_proof=False)
-    if gr00t_mode:
-        report['gr00t_observation_config'] = observation_config
-    else:
+    if not gr00t_mode:
         report.update(model_selection=selection.as_record(), bundle_id=selection.bundle_id)
     args.hand_command_endpoint = resolve_hand_command_endpoint(args)
     robot_address = args.robot_address or ROBOT_ADDRESS
@@ -334,9 +304,7 @@ def run(args, *, selection: ModelSelection | None = None):
         if not getattr(args, 'gr00t_policy_host', None):
             validate_receipt(http_call('/receipt'), selection)
         freshness_ns = args.observation_lease_ms * 1_000_000
-        identities = discover_sources(
-            robot_address, freshness_ns,
-            camera_key=observation_config['camera_key'] if observation_config else 'ego_view')
+        identities = discover_sources(robot_address, freshness_ns)
         save_json(output/'source_identities.json', identities)
         thor_boot = probe.boot_id(probe.BOOT_PATH.read_text().strip())
         basis = output/'diagnostic-drift-basis.txt'
@@ -355,7 +323,7 @@ def run(args, *, selection: ModelSelection | None = None):
                            thor_boot_id=thor_boot, now_ns=time.monotonic_ns())
         evidence_sha256 = read_json(clock_path)['evidence_sha256']
         profile = site_profile(args.instruction, mapping_path, identities, clock, evidence_sha256,
-                               selection=selection, observation_config=observation_config, robot_address=robot_address)
+                               selection=selection, robot_address=robot_address)
         if not gr00t_mode:
             from md_wla.deploy.brainco.site import validate_site_profile
             validate_site_profile(profile, permit_actuation=False)
@@ -375,7 +343,7 @@ def run(args, *, selection: ModelSelection | None = None):
         entry_args = argparse.Namespace(site=site_path, observation_binding=binding_path,
             clock_map=clock_path, clock_evidence=evidence_path, duration_s=args.duration_s,
             output=output/'capture', mode='live-shadow', observation_lease_ms=args.observation_lease_ms,
-            hand_state_hold_ms=args.hand_state_hold_ms)
+            hand_state_hold_ms=args.hand_state_hold_ms, rtc=args.rtc)
         if selection is not None:
             entry_args.bundle = selection.bundle_path
         report['observation_lease_ms'] = args.observation_lease_ms
@@ -413,7 +381,7 @@ def run(args, *, selection: ModelSelection | None = None):
                                        now_ns=time.monotonic_ns())
                 new_sha = read_json(new_map)['evidence_sha256']
                 new_profile = site_profile(args.instruction, mapping_path, identities, new_clock, new_sha,
-                                           selection=selection, observation_config=observation_config, robot_address=robot_address)
+                                           selection=selection, robot_address=robot_address)
                 new_binding = dict(binding, clock_evidence_sha256=new_sha)
                 validate_binding(new_binding, new_profile, new_clock,
                                  thor_boot_id=thor_boot, calibration_bytes=calibration_bytes)
@@ -424,7 +392,7 @@ def run(args, *, selection: ModelSelection | None = None):
 
             if gr00t_mode:
                 from gr00t_official_client import run_existing_session_live
-                code = run_existing_session_live(entry_args, observation_config=observation_config,
+                code = run_existing_session_live(entry_args,
                     policy_host=args.gr00t_policy_host, policy_port=args.gr00t_policy_port,
                     prompt=args.instruction, refresh_clock=refresh_clock)
             else:
@@ -445,8 +413,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', type=Path,
                         help='legacy WLA model bundle (required unless --gr00t-policy-host is used)')
-    parser.add_argument('--gr00t-observation-config', type=Path,
-                        help='independent camera/body layout config required with --gr00t-policy-host')
     parser.add_argument('--hand-mapping', type=Path, default=HAND_MAPPING,
                         help='confirmed hand mapping JSON (default: beside this module)')
     parser.add_argument('--instruction', required=True)
@@ -475,6 +441,10 @@ def main(argv=None):
                         help='explicit tcp://<ipv4>:<port> bind the hand agent connects to '
                              '(default: this run\'s --thor-address with port ' +
                              str(HAND_COMMAND_PORT) + ')')
+    parser.add_argument('--rtc', action='store_true',
+                        help='condition each chunk on the still-unexecuted rows of the previous '
+                             'plan (RTC v3). Off sends ordinary unconditional chunks, which the '
+                             'same checkpoint was also trained to produce')
     parser.add_argument('--enable-at-measured-hold', action='store_true',
                         help='allow an enable whose target is the measured hand position, so the '
                              'hands can be tested while the body merely stands. Off by default.')
@@ -497,15 +467,8 @@ def main(argv=None):
                         help='SSH target the clock probe uses to reach the robot (default: '
                              'unitree@<robot-address>, so the measured path matches the data path)')
     args = parser.parse_args(argv)
-    if args.gr00t_policy_host:
-        if args.bundle is not None:
-            parser.error('--bundle is legacy-only; use --gr00t-observation-config for GR00T')
-        if args.gr00t_observation_config is None:
-            parser.error('--gr00t-observation-config is required with --gr00t-policy-host')
-    elif args.bundle is None:
+    if not args.gr00t_policy_host and args.bundle is None:
         parser.error('--bundle is required unless --gr00t-policy-host is used')
-    elif args.gr00t_observation_config is not None:
-        parser.error('--gr00t-observation-config requires --gr00t-policy-host')
     if args.duration_s is None:
         args.duration_s = 0.0 if args.permit_body_actuation else 8.0
     try:

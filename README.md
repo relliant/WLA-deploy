@@ -12,6 +12,30 @@
 控制器按本地接收时间判断 token 新鲜度，无 token 时使用本地站立参考闭环，无总运行时限。
 控制语义见 [正式控制器说明](docs/md_wla_native_v4_controller.md)。
 
+## GR00T 客户端（独立于下方旧 WLA 模型流程）
+
+GR00T 使用独立 `.venv-gr00t` 中安装的官方客户端和 SONIC 共享循环，直接复用已有
+相机 `ego_view` RGB、身体 `g1_debug` 和 Revo2 反馈接口。身体29维沿用硬件顺序，
+不读取旧 WLA 权重、tokenizer 或归一化，也不需要单独的观测布局文件。
+现场 `tools/md_wla_brainco_hand_mapping.json` 仍由启动脚本自动传入。
+
+安装新版客户端 wheel 与脚本、启动 GPU 上的 GR00T 模型服务并建立端口隧道后，在 Thor 执行：
+
+```bash
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
+bash tools/gr00t_thor_live.sh \
+  'Pick up the white block and place it on the blue plate.' 60 \
+  --thor-address 192.168.123.222 --robot-address 192.168.123.164
+```
+
+默认模型地址为 `127.0.0.1:5550`。无需设置 `MD_WLA_BUNDLE`、
+`GR00T_OBSERVATION_CONFIG` 或外部仓库 `PYTHONPATH`。该命令允许身体和手部动作，
+默认暂停；输入 `p` 后发布，手部不等待 `arm` / `enable`。
+完整步骤见 [Isaac 快速启动](../Isaac-GR00T/QUICKSTART.md) 和
+[GR00T 链路说明](docs/gr00t_recorded_replay.md)。
+
+下文模型 bundle、WLA 服务与 `MD_WLA_BUNDLE` 的要求仍适用于**旧 WLA 入口**，其行为不变。
+
 ## 命令约定
 
 每个操作给出 **通用模板** 和 **具体示例**，二选一执行；模板里的 `<...>` 必须先替换。

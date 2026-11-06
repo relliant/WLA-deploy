@@ -36,6 +36,77 @@ from wla_model_selection import ModelSelection, load_selection
 from md_wla_live_control import BodyPlanStream, ClockMapping, MemorySink, PACKET_LEASE_NS, load_clock
 
 
+# Deployment prefix policy. The reference RTC30 closed-loop evaluation replans
+# every 10 rows (3 Hz at 30 Hz control) and committed exactly those 10 rows, which
+# is inside the 6..18 rows rtc-training-v3 sampled. Training sampled that whole
+# range uniformly, so both ends are hard bounds: the checkpoint's own
+# min/max_prefix_seconds bound this constant, which is never exceeded by it.
+RTC_PREFIX_ROWS = 10
+
+
+def rtc_prefix_limit(selection):
+    """Return the checkpoint's trained prefix row range, or None if not RTC.
+
+    Read through the serving contract so a bundle whose rtc block is malformed is
+    rejected here rather than at the model service. A non-Revo2 selection has no
+    RTC policy in this deployment.
+    """
+    contract = getattr(selection, 'contract', None)
+    if getattr(contract, 'name', None) != 'revo2':
+        return None
+    from md_wla.deploy.revo2.bundle import load_bundle
+    # Only the metadata is needed here. The weights are hashed once when the
+    # service loads the bundle; repeating that at pump start would read the whole
+    # checkpoint again for a couple of integers.
+    policy = load_bundle(selection.bundle_path, verify_weights=False).rtc_policy
+    return None if policy is None else (policy.min_prefix_steps, policy.max_prefix_steps)
+
+
+def plan_prefix_rows(plan, anchor_ns, limit):
+    """Rows of the active plan still to be executed when the next chunk anchors.
+
+    ``offset`` is the model-time gap between the two chunks: the new chunk starts
+    where the old one has already elapsed, and the row the old plan would emit
+    next is the new chunk's first row. Returns the committed slice and the row
+    offset, or None when nothing contiguous remains.
+    """
+    if plan is None or limit is None:
+        return None
+    # Round to the nearest row, like the reference evaluator's latency index: the
+    # new chunk's first row is the old plan's row at the same absolute instant, so
+    # this offset is a grid difference, not an "elapsed rows" count. Capture
+    # jitter around the 3 Hz replan grid must not shift the prefix by one row.
+    delta = anchor_ns - plan.binding.anchor_ns
+    offset = math.floor(delta * 30 / SECOND_NS + 0.5)
+    floor, ceiling = limit
+    length = min(RTC_PREFIX_ROWS, ceiling, 30 - offset)
+    # A plan that has run past 30-floor rows leaves too little committed motion
+    # for even the shortest prefix training sampled. Sending it anyway would
+    # condition on a length the checkpoint never saw, so replan unconditioned
+    # instead and let this chunk stand on its own.
+    if offset < 0 or length < floor:
+        return None
+    return offset, length
+
+
+def attach_rtc_prefix(request, plan, limit):
+    """Add the RTC prefix fields to a prepared request, in the served wire form."""
+    if 'rtc_prefix_length' in request or 'rtc_prefix_actions' in request:
+        raise BridgeError('prepared request already carries RTC prefix fields')
+    rows = plan_prefix_rows(plan, request['anchor_ns'], limit)
+    if rows is None:
+        return request
+    offset, length = rows
+    from md_wla.deploy.revo2.contract import encode_rtc_prefix
+    prefix = encode_rtc_prefix(plan.motion[offset:offset + length],
+                               plan.left_radians[offset:offset + length],
+                               plan.right_radians[offset:offset + length], length=length)
+    # Wire form matches ``fixed_noise``: one explicit batch row.
+    request.update(rtc_prefix_length=length,
+                   rtc_prefix_actions=np.asarray(prefix)[np.newaxis].tolist())
+    return request
+
+
 def history_not_ready_types(selection, sensor_history_not_ready=None):
     """Every HistoryNotReady class this process can actually see raised.
 
@@ -65,8 +136,20 @@ class InferencePump:
     """
     def __init__(self, session_id, mapping, sink, *, selection: ModelSelection, robot_boot_id,
                  infer=lambda request: http_call('/infer', request), executor=None,
-                 warmup_responses=0, continuous=False):
+                 warmup_responses=0, continuous=False, rtc=False):
         self.continuous = continuous
+        # RTC prefix conditioning is an explicit opt-in, like the actuation permits:
+        # a checkpoint trained with RTC also trained 50% of chunks without a prefix,
+        # so the off state is a supported operating mode, not a degraded one. Off
+        # keeps every request byte-identical to the pre-RTC deployment. On with a
+        # bundle that declares no policy is refused rather than silently ignored.
+        self.rtc_prefix_limit = None
+        if rtc:
+            limit = rtc_prefix_limit(selection)
+            if limit is None:
+                raise BridgeError(
+                    'RTC was explicitly enabled but this bundle declares no rtc-training-v3 policy')
+            self.rtc_prefix_limit = limit
         if type(warmup_responses) is not int or not 0 <= warmup_responses <= 4:
             raise BridgeError('warmup responses must be an integer between 0 and 4')
         self.warmup_responses = warmup_responses
@@ -223,6 +306,12 @@ class InferencePump:
                 self.phase = None
                 self.events.append(dict(event='unchanged_observation_discarded', now_ns=now))
                 return None
+            # RTC conditioning is decided here, on the loop thread, from the plan
+            # that is still live. The worker only encoded observations, so the
+            # prefix reflects what this process had actually committed at submit
+            # time, not a plan accepted while the request was being built.
+            if self.rtc_prefix_limit is not None:
+                attach_rtc_prefix(result, self.session.active_plan, self.rtc_prefix_limit)
             # Preparation owns its returned object; no caller mutates it
             # afterwards. Only this loop reserves or advances the session.
             self.session.begin(result, now_ns=now)
@@ -418,14 +507,14 @@ class RecordedSource:
 class ShadowSource:
     """Reuse installed training-history and measured-state helpers, SUB only.
 
-    Legacy WLA callers select a model contract. The official GR00T caller instead
-    supplies an independently validated observation configuration; it uses the same
-    measured source lifecycle without claiming a legacy model bundle or contract.
+    Legacy WLA callers select a model contract. The official GR00T caller uses the
+    same measured source lifecycle and discovered camera/body interfaces without
+    claiming a legacy model bundle or requiring a separate observation config.
     """
     def __init__(self, path, *, selection: ModelSelection | None = None,
-                 observation_config=None, observation_binding=None, clock=None,
+                 gr00t=False, observation_binding=None, clock=None,
                  hand_command_session=None, observation_lease_ms=None, hand_state_hold_ms=None):
-        if (selection is None) == (observation_config is None):
+        if (selection is not None) == gr00t:
             raise BridgeError('select exactly one source mode: WLA selection or GR00T observations')
         self.selection = selection
         self.contract = selection.contract if selection is not None else None
@@ -444,14 +533,6 @@ class ShadowSource:
             raise BridgeError('use the existing pinned loopback service without launching a model')
         if selection is not None and Path(self.profile['bundle']).resolve() != selection.bundle_path:
             raise BridgeError('site bundle differs from the immutable model selection')
-        if observation_config is not None:
-            if self.profile.get('observation_config') != observation_config:
-                raise BridgeError('site observations differ from the GR00T observation configuration')
-            observed = self.profile.get('observations', {})
-            if observed.get('camera_key') != observation_config['camera_key']:
-                raise BridgeError('site camera key differs from the GR00T observation configuration')
-            if observed.get('body_joint_names') != observation_config['body_joint_names']:
-                raise BridgeError('site body layout differs from the GR00T observation configuration')
         calibration = read_json(self.profile['calibration'])
         if calibration.get('schema') == 'md_wla_brainco.user_confirmed_hand_mapping.v1':
             if observation_binding is None:
@@ -461,7 +542,7 @@ class ShadowSource:
             self.hand_mapping_status = mapping.status
         elif not self.calibrated_hand_mapping:
             raise BridgeError(
-                f'the {self.contract.name} contract has no calibrated hand mapping: it requires the '
+                f'the {self.contract.name if self.contract else "GR00T"} contract has no calibrated hand mapping: it requires the '
                 'user-confirmed SDK-normalized identity mapping, not a BrainCo joint calibration')
         else:
             mapping = HandMapping.from_manifest(calibration)
@@ -531,6 +612,7 @@ def run_capture(args, *, selection: ModelSelection | None = None):
                   robot_commands_sent=0, robot_command_sockets=0,
                   control_ticks=0, physical_control_ready=False, native_receiver_validated=False,
                   strict_numerical_parity_passed=False, hands_sent=False,
+                  rtc_requested=bool(getattr(args, 'rtc', False)),
                   current_robot_observations=args.mode == 'live-shadow',
                   clock_domain='thor_local_capture_only', measured_robot_clock_mapping=False,
                   sources_sha256={name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
@@ -577,7 +659,11 @@ def run_capture(args, *, selection: ModelSelection | None = None):
         warmup = 2 if isinstance(source, ShadowSource) else 0
         report['startup_real_observation_warmup_requests'] = warmup
         pump = InferencePump(uuid.uuid4().hex, mapping, sink, selection=selection, robot_boot_id=mapping.robot_boot_id,
-                             warmup_responses=warmup)
+                             warmup_responses=warmup, rtc=getattr(args, 'rtc', False))
+        # Report the state that was actually accepted, not the flag: the pump
+        # refused --rtc against a bundle without a policy, so a non-None limit here
+        # proves the served checkpoint declares one.
+        report['rtc_prefix_conditioning'] = pump.rtc_prefix_limit is not None
         while time.monotonic_ns() < end and not interrupted.is_set():
             source.poll()
             now = time.monotonic_ns()
@@ -653,6 +739,10 @@ def main(argv=None):
             child.add_argument('--clock-map', type=Path)
             child.add_argument('--clock-evidence', type=Path)
         child.add_argument('--duration-s', type=float, default=5.0)
+        child.add_argument('--rtc', action='store_true',
+                           help='condition each chunk on the rows of the previous plan that are '
+                                'still unexecuted (rtc-training-v3 bundles only); default off, '
+                                'which is the unconditional half of the same training policy')
     args = parser.parse_args(argv)
     if args.mode == 'live-shadow':
         supplied = [args.observation_binding, args.clock_map, args.clock_evidence]

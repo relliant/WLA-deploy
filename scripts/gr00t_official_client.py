@@ -272,7 +272,6 @@ def service_live_hands(source, hands, pause_hands, command, entry_args, now):
 def run_existing_session_live(
     entry_args,
     *,
-    observation_config,
     policy_host,
     policy_port,
     prompt,
@@ -327,7 +326,7 @@ def run_existing_session_live(
             ).start()
         source = ShadowSource(
             entry_args.site,
-            observation_config=observation_config,
+            gr00t=True,
             observation_binding=read_json(entry_args.observation_binding),
             clock=clock,
             hand_command_session=session if hands else None,
@@ -374,7 +373,7 @@ def run_existing_session_live(
                     warming = (
                         ShadowSource(
                             renewed_site,
-                            observation_config=observation_config,
+                            gr00t=True,
                             observation_binding=read_json(renewed_binding),
                             clock=renewed_clock,
                             hand_command_session=session if hands else None,

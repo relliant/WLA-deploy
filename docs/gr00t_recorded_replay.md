@@ -63,6 +63,15 @@ python3.12 /path/to/gr00t_client_environment.py \
 .venv-gr00t/bin/python -m pip check
 ```
 
+The direct-observation update was installed and verified on Thor on 2026-11-06 with
+all five wheels at `1.0.0+a36bbb962b9e`. The GR00T launcher was updated with its previous
+version backed up; the existing hand mapping and old WLA environment were not changed.
+Evidence is in `artifacts/thor-direct-observation-a36bbb962b9e/installed-validation.json`,
+`loopback.log`, `launcher-help.txt`, and `install.log`. Isolated imports resolve entirely
+inside `.venv-gr00t`; the bundle-free parser and existing LiveSensors construction/cleanup
+passed with fake subscribers. Real loopback transport matched eight body/hand rows and
+stopped normally. These checks created no robot subscriptions or action sockets.
+
 The wheels contain the original Isaac PolicyClient modules, SONIC shared loop, camera wire
 schema, md_wla flat runtime modules, and Revo2 protocol modules. They intentionally exclude
 model weights, CUDA, FlashAttention, training dependencies, and another scheduler.
@@ -72,12 +81,12 @@ identity, and actuation checks. The following is a deployment command, **not par
 non-actuating validation performed here**:
 
 ```bash
-export MD_WLA_BUNDLE='<absolute path to the confirmed observation-layout bundle>'
 bash tools/gr00t_thor_live.sh \
   'Pick up the white block and place it on the blue plate.' 60
 ```
 
-Replace the bundle placeholder before running. The wrapper defaults to `127.0.0.1:5550`;
+No bundle or separate observation-layout file is needed. Neither `MD_WLA_BUNDLE` nor
+`GR00T_OBSERVATION_CONFIG` is used. The wrapper defaults to `127.0.0.1:5550`;
 pass `--gr00t-policy-host` and `--gr00t-policy-port` only to override them.
 
 Environment installation and this manual live command are separate steps. Installing or
@@ -89,8 +98,10 @@ in `tools/`. The wrapper passes the existing `tools/md_wla_brainco_hand_mapping.
 explicitly via `--hand-mapping`; this site-owned mapping is not copied into the wheel.
 
 The wrapper explicitly passes both `--permit-body-actuation` and `--permit-hand-actuation`;
-resuming publication therefore permits both body tokens and hand targets. When invoking the
-lower-level startup directly, supply only the actuation permissions intended for that run.
+resuming publication therefore permits both body tokens and hand targets. This GR00T
+integration uses the live branch selected by `--permit-body-actuation`; the lower-level
+legacy capture branch without that flag is not a supported GR00T capture entry. For
+non-actuating GR00T validation, use the recorded-memory entry above instead.
 The live branch constructs one
 observation source, one native-v4 body sink, and at most one `Revo2HandCommandSender`, then
 injects those objects into SONIC `main(..., runtime=runtime)`. It does not start a robot
@@ -106,9 +117,13 @@ deployment that already owns all of those objects. Its factory receives `policy=
 `prompt=` and must return `LiveOfficialRevo2Runtime`; it must not create a second controller
 or Revo2 session.
 
-The GR00T branch bypasses the legacy WLA HTTP receipt/model worker. The selected bundle
-supplies existing sensor-layout/site configuration, not GR00T weights. The official server
-loads the GR00T checkpoint separately. Existing clock renewal is reused for long runs,
+The GR00T branch bypasses the legacy WLA bundle loader and HTTP receipt/model worker.
+It reuses the existing camera (`ego_view`), body (`g1_debug`) and hand feedback interfaces.
+The generated site profile takes the body-joint names from the existing body telemetry;
+the hardware order agrees with SONIC's G1 indices and the training dataset's body29 layout.
+No WLA weights, tokenizer, normalization, or additional layout config is read. The official
+server loads the GR00T checkpoint and owns its preprocessing. Legacy WLA startup continues
+to use its original bundle loader. Existing clock renewal is reused for long runs,
 and a positive `--duration-s` bounds the run. The loop starts paused; `p` resumes publishing.
 
 Recorded GPU acceptance: `official-loop-v3/report.json` in the Isaac release artifacts

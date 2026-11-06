@@ -412,7 +412,8 @@ def run(args, *, selection, refresh_clock):
         nonlocal source, pump, next_probe
         source = make_source(clock, site_path, binding_path)
         pump = InferencePump(session, clock, sink, selection=selection,
-                             robot_boot_id=args.robot_boot_id, continuous=True)
+                             robot_boot_id=args.robot_boot_id, continuous=True,
+                             rtc=getattr(args, 'rtc', False))
         next_probe = clock.local_start_ns + 60 * SECOND_NS
         report['clock_epochs'] += 1
 
