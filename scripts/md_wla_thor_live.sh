@@ -40,12 +40,6 @@ cd "$root"
 # shellcheck disable=SC1091
 source .venv-md_wla-bridge/bin/activate
 bundle=${MD_WLA_BUNDLE:-releases/md_wla-revo2-job76639-step540/bundle}
-# The current release was trained from a dirty working tree, so the deployment
-# keeps a per-checkpoint approval: this value is the SHA-256 of that checkpoint's
-# five deployment assets and unlocks no other checkpoint. It is declared here, with
-# the permits below, so a live session cannot silently pair the service's model with
-# a bridge process that refuses to select it.
-export MD_WLA_ALLOW_DIRTY_REVO2_SOURCE=${MD_WLA_ALLOW_DIRTY_REVO2_SOURCE:-5b90d84f5f16f544aae870ded1367194246181f528c9cd87dc784b214869a0e9}
 echo "[live] bundle=${bundle} duration=${duration}s extra=${*:-none}" >&2
 exec python tools/run_entry.py md_wla_thor_start.py \
   --bundle "$bundle" \

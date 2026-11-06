@@ -137,11 +137,11 @@ def test_thor_live_wrapper_keeps_the_explicit_consent_flags():
     for fixed in ("--accept-host-observed-diagnostic", "--permit-body-actuation",
                   "--permit-hand-actuation",
                   "releases/md_wla-revo2-job76639-step540/bundle",
-                  # The current checkpoint was trained from a dirty tree; its
-                  # per-checkpoint approval belongs with the other consents.
-                  "export MD_WLA_ALLOW_DIRTY_REVO2_SOURCE=",
                   "tools/run_entry.py md_wla_thor_start.py"):
         assert fixed in text, fixed
+    # Deployment does not gate on training-source provenance: the wrapper must not
+    # carry a per-checkpoint approval that would have to be edited per model.
+    assert "MD_WLA_ALLOW_DIRTY_REVO2_SOURCE" not in text
 
 
 def test_thor_live_wrapper_selects_the_bundle_per_run():

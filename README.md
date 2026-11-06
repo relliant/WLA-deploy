@@ -104,12 +104,11 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | 新发布复用旧缓存 | `--cached-bundle <H100上的bundle绝对路径>`；v1 迁移默认使用上述配置，其他 revision 用 `--backbone-config` 覆盖，已发布的旧包须使用新 release 名 |
 | release 缺失或损坏文件 | `--repair-release`，保持原发布身份；迁移发布可用 `--repair-source <H100上的实际v2上传源>` 指定修复源 |
 | 传输中断 | 保留原发布身份续跑；Thor release 已存在时使用 `--verify-only` 或 `--repair-release`，不覆盖已有发布 |
-| checkpoint 声明 dirty 训练源码 | 自动携带并记录来源身份，不因 dirty 标记阻断 |
 | 切回旧模型 | 停止当前发送器和模型进程，按旧 release 的启动命令重新启动 |
 
 完整参数、兼容许可及故障排查见 [模型投递说明](docs/model_relay_to_thor.md)。
 需要 `MD_WLA_ALLOW_*` 的模型应使用对应回执里的完整 `service.start`，不要复制其他模型的许可。
-不要沿用旧 step-500 发布的许可或验收结论；以当前独立包的回执和实际验证结果为准。
+不要沿用旧 step-500 发布的验收结论；以当前独立包的回执和实际验证结果为准。
 
 ## 快速开始
 
@@ -407,6 +406,75 @@ bash tools/md_wla_thor_live.sh 'Pick up the white block and place it on the blue
 viewer 地址为 `http://<浏览器可达的Thor地址>:19077/`，现场管理网示例是
 [http://192.168.103.188:19077/](http://192.168.103.188:19077/)。只看实测数据不需要按 `[`。
 身体 native 解码目标、最终 DDS 目标、实测关节分开显示，见 [监控页说明](docs/md_wla_web_viewer.md)。
+
+### 3.1 RTC 前缀条件（`--rtc`，默认关闭）
+
+发送端 `--rtc` 会把上一份计划中**尚未执行**的行作为条件前缀发回模型，只对剩余行去噪
+（`rtc-training-v3`）。训练时一半样本带前缀、一半不带，所以**关闭不是降级**，
+只是进入该 checkpoint 同样训练过的无前缀模式。
+
+- **只在 RTC bundle 上可开。** bundle 的 `resolved_config.json` 必须带 `rtc` 块；
+  对没有该块的 bundle 显式加 `--rtc`，发送端在建立会话前报
+  `RTC was explicitly enabled but this bundle declares no rtc-training-v3 policy`，
+  不会静默退回无前缀。
+- **服务端没有开关。** 服务语义由加载的 bundle 决定；开关只存在于发送端，
+  避免两端对"这次是否带前缀"产生分歧。
+- **前缀长度**目标值 10 行（与参考闭环评估一致的 3 Hz 重规划），并夹在该 checkpoint 的训练
+  范围内（`min_prefix_seconds` / `max_prefix_seconds` 换算成行数；`pick_block_rtc_1105` 为 6–18 行）。
+  旧计划剩余不足 10 行时按实际剩余行数发送（仍不少于 6）；连 6 行都不到时，该次请求改发
+  无前缀块，不发送训练没见过的长度。
+- `--rtc` 不改变动作许可：身体/手部仍需显式 permit，`p` / `[` / 停止语义不变。
+
+通用模板（任意 `rtc-training-v3` release；`--rtc` 追加在末尾，其余参数原样转发）：
+
+```bash
+cd '<Thor部署根>' &&
+MD_WLA_BUNDLE='releases/<RTC release名称>/bundle' \
+bash tools/md_wla_thor_live.sh '<任务指令>' 0 \
+  --thor-address '<Thor数据面IPv4>' --robot-address '<G1数据面IPv4>' \
+  --viewer --rtc
+```
+
+具体示例：
+
+```bash
+cd /home/nvidia/lsy/md_wla_depoly/g1_brainco &&
+MD_WLA_BUNDLE=releases/pick_block_rtc_1105/bundle \
+bash tools/md_wla_thor_live.sh 'Pick up the white block and place it on the blue plate.' 0 \
+  --thor-address 192.168.123.222 --robot-address 192.168.123.164 \
+  --viewer --rtc
+```
+
+核对服务端是否真的带 RTC 策略（另一个终端）：
+
+```bash
+curl -s http://127.0.0.1:18077/receipt | python3 -c \
+  'import json,sys; d=json.load(sys.stdin); print(d["rtc_version"], d["rtc_prefix_steps"])'
+# 期望：rtc-training-v3 [6, 18]
+```
+
+发送端 `capture/report.json` 同时记录 `rtc_requested`（是否显式要求）与
+`rtc_prefix_conditioning`（会话是否真的带前缀）；后者为 `true` 才说明前缀已生效。
+
+注意：
+
+- 服务端 `--bundle` 与发送端 `MD_WLA_BUNDLE` 必须指向同一个 release。
+- RTC 推理比无前缀慢约 5%（2026-11-06 在 Thor 上以同一录制输入测得 445 ms → 467 ms）。
+  5 秒的 `recorded-smoke` 窗口在 RTC 下可能因计划过期失败
+  （`sender closed: no unexpired plan`），这类检查请把 `--duration-s` 放宽到 12 秒以上；
+  不要通过延长计划有效期来通过检查。
+- 第 1.2 节的 `md_wla_thor_ops.py recorded-smoke` 是服务端就绪检查，不传 `--rtc`。
+  要验证带前缀的推理，直接运行发送器同一入口：
+
+  ```bash
+  cd '<Thor部署根>' && mkdir -p experiments/operations &&
+  .venv-md_wla-bridge/bin/python -I -B tools/md_wla_stream_runtime.py recorded-smoke \
+    --request "$PWD/assets/inputs/<录制输入文件>.json" \
+    --bundle "$PWD/releases/<RTC release名称>/bundle" \
+    --output "$PWD/experiments/operations/$(date -u +%Y%m%dT%H%M%SZ)-rtc-smoke.json" \
+    --duration-s 12 --rtc
+  ```
+- RTC 改变的是每块动作的连续性，不改变"过期动作不重播"：计划仍从观测时间起有效 1 秒。
 
 ### 4. 暂停、恢复与停止
 

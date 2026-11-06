@@ -29,42 +29,6 @@
 
 以下章节中 2026-10-15 的入口交付状态为历史说明，以本节及现场状态记录为准。
 
-## 训练源码 dirty 的检查点（按身份放行）
-
-部署链默认拒绝 `revisions.json` 里 `source_dirty` 不为 `false` 的检查点：导出（`finalize_bundle`）、
-Thor 加载（`md_wla` 的 `BundleContract.from_assets`）和客户端选择（`wla_model_selection`）三处
-各自独立拒绝。这条门保护的是「部署实现与训练实现一致」，不能用改 `revisions.json` 的方式绕开——
-那会把训练来源本身改成假话。
-
-训练侧交付的某些检查点确实来自 dirty 工作树（`run_manifest.json` 只记录
-`dirty_summary=["source_tree_sha256=…"]`，无法还原被改文件）。这类检查点需要操作者显式放行，
-做法与既有的缺失 episode 元数据许可同构：**按身份放行，不改任何资产**。
-
-放行的令牌是**五份部署资产**（`resolved_config`、`revisions`、`codec`、`normalization`、
-`fingerprints`）的 SHA-256，也就是 `BundleContract` 用来给契约编号的那个值。它同时覆盖训练来源、
-backbone、codec、数据混合与归一化，因此只对这一份检查点生效；换成另一个 step、另一个跑批或
-改一个统计量都会失配。包内的 `revisions.json` 仍然写 `source_dirty: true`，部署产物不说谎。
-
-```bash
-# 在 Thor 上：服务、md_wla_thor_ops.py 和所有客户端进程都要看到同一个值
-export MD_WLA_ALLOW_DIRTY_REVO2_SOURCE=<五份部署资产的 SHA-256>
-```
-
-注意三点：
-
-- 变量缺失、格式不是 64 位十六进制、或与当前包身份不符时，仍然按原样拒绝，报错信息不变。
-- 只对 Revo2 契约生效，BrainCo 包永不使用该许可。
-- 它只解除「训练源 dirty」这一条拒绝。配置、codec、指纹、统计自哈希、bundle 全量 SHA-256、
-  strict tensor loading 全部照旧执行；启动记录在 `compatibility_overrides.dirty_revo2_training_source_asset_identity`
-  里留下这次放行，便于事后区分「正常 clean-source 启动」和「按身份放行的启动」。
-
-导出侧用 `src/md_wla_deploy_kit/export_thor_revo2_bundle.py`：它先校验给定令牌与本检查点资产身份
-一致（不一致会在读 20 GiB 权重之前失败），再调用未修改的 `md_wla` 导出器，因此
-`adapter_source`/`adapter_dirty` 仍然如实描述导出实现。
-
-`md_wla_thor_live.sh` 已把当前放行值写在文件里（与该脚本内的 actuation permits 同级），
-并用 `${MD_WLA_ALLOW_DIRTY_REVO2_SOURCE:-…}` 允许逐次覆盖。
-
 ## 这次改造提供什么
 
 模型服务和客户端通过显式模型路径选择 checkpoint。相同结构、相同输入输出约定的模型可以使用同一套代码、Python 环境和通信端口，不再要求模型来自 Job 61877。

@@ -222,15 +222,8 @@ def test_thor_site_moves_all_wires_and_explicit_flags_override(monkeypatch, tmp_
         thor_start.resolve_data_addresses(args)
 
 
-def test_gr00t_config_only_startup_never_loads_legacy_selection_or_network(monkeypatch, tmp_path):
+def test_gr00t_startup_needs_no_bundle_or_config(monkeypatch, tmp_path):
     thor_start = load("md_wla_thor_start")
-    config = tmp_path / "observations.json"
-    joints = [f"joint_{index}" for index in range(29)]
-    config.write_text(json.dumps({
-        "schema": "gr00t.g1.observations.v1",
-        "camera_key": "ego_view",
-        "body_joint_names": joints,
-    }))
     monkeypatch.setattr(thor_start, "ROOT", tmp_path)
     monkeypatch.setattr(
         thor_start,
@@ -250,45 +243,84 @@ def test_gr00t_config_only_startup_never_loads_legacy_selection_or_network(monke
         thor_address="127.0.0.1", robot_ssh=None, hand_command_endpoint=None,
         hand_mapping=ROOT / "deploy" / "md_wla_brainco_hand_mapping.json",
         gr00t_policy_host="127.0.0.1", gr00t_policy_port=5550,
-        gr00t_observation_config=config, bundle=None, enable_at_measured_hold=False,
+        enable_at_measured_hold=False,
         viewer_assets=None,
     )
     assert thor_start.run(args) == 1
     report_path = next((tmp_path / "experiments").glob("*/launcher_report.json"))
     report = json.loads(report_path.read_text())
-    assert report["gr00t_observation_config"]["body_joint_names"] == joints
+    assert "gr00t_observation_config" not in report
     assert "model_selection" not in report and "bundle_id" not in report
     assert report["error"] == "RuntimeError: network tripwire"
 
 
-def test_gr00t_parser_and_launcher_use_observation_config(monkeypatch, tmp_path):
+def test_gr00t_parser_and_launcher_need_no_observation_config(monkeypatch):
     thor_start = load("md_wla_thor_start")
     captured = {}
     monkeypatch.setattr(thor_start, "run", lambda args, **_kwargs: captured.update(vars(args)) or 0)
     common = ["--instruction", "task", "--accept-host-observed-diagnostic"]
-    config = tmp_path / "observations.json"
     assert thor_start.main(common + ["--bundle", "/legacy/bundle"]) == 0
-    assert captured["gr00t_observation_config"] is None
+    assert captured["bundle"] == Path("/legacy/bundle")
     captured.clear()
-    assert thor_start.main(common + ["--gr00t-policy-host", "127.0.0.1",
-                                     "--gr00t-observation-config", str(config)]) == 0
-    assert captured["bundle"] is None and captured["gr00t_observation_config"] == config
+    assert thor_start.main(common + ["--gr00t-policy-host", "127.0.0.1"]) == 0
+    assert captured["bundle"] is None
+    assert "gr00t_observation_config" not in captured
     with pytest.raises(SystemExit):
-        thor_start.main(common + ["--gr00t-policy-host", "127.0.0.1"])
+        thor_start.main(common)
 
     launcher = (ROOT / "scripts" / "gr00t_thor_live.sh").read_text()
-    assert "GR00T_OBSERVATION_CONFIG" in launcher
-    assert '--gr00t-observation-config "$observation_config"' in launcher
+    assert "GR00T_OBSERVATION_CONFIG" not in launcher
+    assert "--gr00t-observation-config" not in launcher
     assert "MD_WLA_BUNDLE" not in launcher and "--bundle" not in launcher
 
 
-def test_gr00t_config_refuses_model_normalization(tmp_path):
+def test_gr00t_profile_reuses_discovered_body_order(tmp_path):
+    from types import SimpleNamespace
+
     thor_start = load("md_wla_thor_start")
-    config = tmp_path / "observations.json"
-    config.write_text(json.dumps({
-        "schema": "gr00t.g1.observations.v1", "camera_key": "ego_view",
-        "body_joint_names": [f"joint_{index}" for index in range(29)],
-        "normalization": {"mean": [0.0]},
-    }))
-    with pytest.raises(thor_start.BridgeError, match="must contain only"):
-        thor_start.load_gr00t_observation_config(config)
+    joints = [f"joint_{index}" for index in range(29)]
+    profile = thor_start.site_profile(
+        "task", tmp_path / "mapping.json", {"body_joint_names": joints},
+        SimpleNamespace(offset_ns=0, uncertainty_ns=1), "clock-hash",
+    )
+    assert profile["observations"]["camera_key"] == "ego_view"
+    assert profile["observations"]["body_joint_names"] == joints
+    assert "bundle" not in profile and "observation_config" not in profile
+
+
+def test_gr00t_source_reuses_live_sensors_without_model_config(monkeypatch, tmp_path):
+    from md_wla.deploy.brainco import live, site
+    import md_wla_observations
+
+    runtime = load("md_wla_stream_runtime")
+    thor_start = load("md_wla_thor_start")
+    profile = thor_start.site_profile(
+        "task", ROOT / "deploy" / "md_wla_brainco_hand_mapping.json",
+        {"body_joint_names": [f"joint_{i}" for i in range(29)]},
+        types.SimpleNamespace(offset_ns=0, uncertainty_ns=1), "clock-hash",
+    )
+    path = tmp_path / "site.json"
+    path.write_text(json.dumps(profile))
+    subscribers = []
+
+    class FakeSubscriber:
+        def __init__(self, endpoint, *, topic):
+            self.endpoint, self.topic, self.closed = endpoint, topic, False
+            subscribers.append(self)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(live, "Subscriber", FakeSubscriber)
+    monkeypatch.setattr(md_wla_observations, "validate_binding", lambda *a, **k: None)
+    monkeypatch.setattr(md_wla_observations, "accepted_hand_sessions", lambda *a: set())
+    monkeypatch.setattr(site, "validate_site_profile", lambda *a, **k: pytest.fail("legacy site validator"))
+    source = runtime.ShadowSource(path, gr00t=True, observation_binding={}, clock=object())
+    try:
+        assert isinstance(source.sensors, live.LiveSensors)
+        assert source.sensors.config["camera_key"] == "ego_view"
+        assert source.selection is None
+        assert [s.topic for s in subscribers] == [b"", b"g1_debug", b"", b"sonic_body_control"]
+    finally:
+        source.close()
+    assert all(s.closed for s in subscribers)

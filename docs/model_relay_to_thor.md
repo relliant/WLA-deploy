@@ -23,7 +23,8 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 - `--thor-root` 是 Thor 部署根。
 - `--backbone-config` 默认是 **h100 上**的 `/data/nas_ray/home/sia.luo/mondo_wla/configs/deploy/export_model/config.json`，对应 Qwen3.5-4B revision `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`。其他配置可显式传入匹配 revision 的远端绝对路径。仅新导出/v1 迁移读取配置；已有 v2 缓存、`--verify-only`、`--repair-release` 不读取。
 - 本地训练仓库 `configs/deploy/export_model/` 保存同一配置及 `.cache/huggingface/trees/` 下的 revision 回执，随源码同步保留在 H100。更换训练源码根目录时，按需显式覆盖配置路径。
-- checkpoint 声明 `source_dirty` 时，工具保留并透传其资产身份。
+- checkpoint 声明 `source_dirty` 时，工具自动从导出结果携带资产身份并记录到回执；
+  部署端无需为此设置环境变量。
 
 跑完在终端打印一份 JSON 摘要和成功横幅；权威回执在 Thor
 `experiments/relay-<UTC时间戳>/deployment.json`，其中的 `service.start` / `service.stop`
@@ -128,7 +129,7 @@ flowchart LR
 | 脏的对象 | 开关 | 效果 |
 | --- | --- | --- |
 | 导出代码本身（本仓库 `src/`、`configs/` 有未提交改动） | `--allow-dirty-exporter` | 追加 `--adapter-dirty`；本工具随后停住，因为 Thor 端的 `wla_model_selection` 拒绝 `adapter_dirty=true` |
-| 训练 checkpoint（`revisions.source_dirty=true`） | `--allow-dirty-training-source <身份>` | 透传给包装脚本，并作为环境变量前缀写进回执里的 `service.start` 与 Thor 侧查询命令 |
+| 训练 checkpoint（`revisions.source_dirty=true`） | `--allow-dirty-training-source <身份>` | 导出时自动携带并记录资产身份；部署端不需要手工导出环境变量 |
 
 ### 5.3 上传（h100 → OSS 内网）
 

@@ -10,11 +10,6 @@ Environment=MD_WLA_CANONICAL_BODY_DIAGNOSTICS=1
 # unit is rolled back to it. The current bundle ships complete episode metadata and
 # never consults this approval.
 Environment=MD_WLA_ALLOW_MISSING_REVO2_EPISODES=68e76ad46b633525bca62ed56247457f5b084fd52055baf75de992e7e3a01628
-# job76639/step-540 was trained from a dirty working tree (revisions.source_dirty).
-# The approval is the SHA-256 of that checkpoint's five deployment assets, so it
-# lifts exactly one refusal for exactly one model; clients and md_wla_thor_ops.py
-# must export the same value.
-Environment=MD_WLA_ALLOW_DIRTY_REVO2_SOURCE=5b90d84f5f16f544aae870ded1367194246181f528c9cd87dc784b214869a0e9
 ExecStart=/home/nvidia/lsy/md_wla_depoly/g1_brainco/.venv-md_wla-thor/bin/python -I -B /home/nvidia/lsy/md_wla_depoly/g1_brainco/tools/launch_thor_model_service.py --root /home/nvidia/lsy/md_wla_depoly/g1_brainco --bundle /home/nvidia/lsy/md_wla_depoly/g1_brainco/releases/md_wla-revo2-job76639-step540/bundle --model-path /home/nvidia/lsy/md_wla_depoly/g1_brainco/releases/md_wla-revo2-job65887-step2200/backbone --python /home/nvidia/lsy/md_wla_depoly/g1_brainco/.venv-md_wla-thor/bin/python
 Restart=no
 TimeoutStopSec=60

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
-from md_wla_stream_runtime import InferencePump, hand_plan_summary
+from md_wla_stream_runtime import InferencePump, hand_plan_summary, plan_prefix_rows
 from md_wla_live_control import ClockMapping, MemorySink
 from md_wla_continuous_control import hand_body_ready, revoke_hands
 
@@ -646,3 +646,20 @@ def test_fresh_rows_are_not_gated_by_body_or_agent_handshake():
     assert 'hand_body_ready' not in hand_block
     assert "request_mode('arm')" not in hand_block
     assert 'auto_hand_sequence' not in hand_block
+
+
+def test_rtc_prefix_stays_inside_the_trained_row_range():
+    """A prefix is only sent when training sampled that exact length."""
+    from md_wla_stream_runtime import SECOND_NS
+    plan = SimpleNamespace(binding=SimpleNamespace(anchor_ns=0))
+
+    def at(ms):
+        return plan_prefix_rows(plan, int(ms * 1_000_000), (6, 18))
+
+    assert at(0) == (0, 10)          # fresh plan: commit the deployment's 10 rows
+    assert at(333) == (10, 10)       # 3 Hz replan: next chunk starts at row 10
+    assert at(800) == (24, 6)        # only six rows of the old chunk still unforced
+    assert at(834) is None           # fewer than the trained minimum: send no prefix
+    assert plan_prefix_rows(None, 0, (6, 18)) is None
+    assert plan_prefix_rows(plan, 0, None) is None
+    assert SECOND_NS == 1_000_000_000
