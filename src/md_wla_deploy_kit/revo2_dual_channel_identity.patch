@@ -1,0 +1,219 @@
+diff --git a/src/revo2_control/sonic_hand_identity.py b/src/revo2_control/sonic_hand_identity.py
+index 04be95c..fe8a940 100644
+--- a/src/revo2_control/sonic_hand_identity.py
++++ b/src/revo2_control/sonic_hand_identity.py
+@@ -146,15 +146,111 @@ def probe_tty_identity(
+     )
+ 
+ 
++@dataclass(frozen=True)
++class _UsbTtyTopology:
++    usb_device: str
++    usb_interface: str
++    interface_number: str
++
++
++def _sysfs_usb_tty_topology(
++    identity: TtyIdentity, *, sysfs_root: Path = Path("/sys")
++) -> _UsbTtyTopology:
++    """Prove USB device/interface ancestry from sysfs, without parsing ID_PATH."""
++    major = os.major(identity.device_number)
++    minor = os.minor(identity.device_number)
++    sysfs_device = sysfs_root / "dev/char" / f"{major}:{minor}"
++    try:
++        tty_path = sysfs_device.resolve(strict=True)
++        if (tty_path / "dev").read_text().strip() != f"{major}:{minor}":
++            raise HandIdentityError("sysfs tty device number changed")
++    except (OSError, UnicodeError, RuntimeError) as exc:
++        raise HandIdentityError(
++            f"cannot resolve sysfs topology for {identity.side} adapter: {exc}"
++        ) from exc
++
++    interface_path = None
++    interface_number = ""
++    usb_device_path = None
++    for candidate in (tty_path, *tty_path.parents):
++        try:
++            uevent = parse_udev_properties((candidate / "uevent").read_text())
++        except FileNotFoundError as exc:
++            if interface_path is not None:
++                raise HandIdentityError("missing USB parent evidence") from exc
++            continue
++        except (OSError, UnicodeError, HandIdentityError) as exc:
++            raise HandIdentityError("cannot read USB topology evidence") from exc
++        devtype = uevent.get("DEVTYPE", "")
++        if devtype == "usb_device" and interface_path is None:
++            break
++        if interface_path is None and devtype == "usb_interface":
++            try:
++                interface_number = (candidate / "bInterfaceNumber").read_text().strip()
++            except (OSError, UnicodeError) as exc:
++                raise HandIdentityError(
++                    f"cannot read USB interface number for {identity.side} adapter: {exc}"
++                ) from exc
++            if (len(interface_number) != 2
++                    or any(c not in "0123456789abcdefABCDEF" for c in interface_number)):
++                raise HandIdentityError(
++                    f"USB interface number is invalid for {identity.side} adapter"
++                )
++            interface_path = candidate.resolve(strict=True)
++            continue
++        if interface_path is not None:
++            if devtype != "usb_device":
++                raise HandIdentityError("USB interface has no direct USB device parent")
++            usb_device_path = candidate.resolve(strict=True)
++            break
++    if interface_path is None or usb_device_path is None:
++        raise HandIdentityError(
++            f"cannot prove USB device/interface topology for {identity.side} adapter"
++        )
++    return _UsbTtyTopology(
++        usb_device=str(usb_device_path),
++        usb_interface=str(interface_path),
++        interface_number=interface_number.lower(),
++    )
++
++
+ def verify_distinct_adapters(
+-    left: TtyIdentity, right: TtyIdentity
++    left: TtyIdentity,
++    right: TtyIdentity,
++    *,
++    topology_probe: Callable[[TtyIdentity], _UsbTtyTopology] = _sysfs_usb_tty_topology,
+ ) -> Tuple[TtyIdentity, TtyIdentity]:
+     if left.side != "left" or right.side != "right":
+         raise HandIdentityError("adapter identities must be ordered left, right")
+     if left.real_port == right.real_port or left.device_number == right.device_number:
+         raise HandIdentityError("left and right adapters resolve to the same tty device")
+     if left.serial and right.serial and left.serial == right.serial:
+-        raise HandIdentityError("left and right adapters report the same USB serial")
++        try:
++            left_topology = topology_probe(left)
++            right_topology = topology_probe(right)
++        except HandIdentityError:
++            raise
++        except (OSError, UnicodeError, ValueError, TypeError) as exc:
++            raise HandIdentityError(
++                f"cannot prove shared-serial USB interface topology: {exc}"
++            ) from exc
++        if (
++            not isinstance(left_topology, _UsbTtyTopology)
++            or not isinstance(right_topology, _UsbTtyTopology)
++            or not left_topology.usb_device
++            or not right_topology.usb_device
++            or left_topology.usb_device != right_topology.usb_device
++            or not left_topology.usb_interface
++            or not right_topology.usb_interface
++            or left_topology.usb_interface == right_topology.usb_interface
++            or not left_topology.interface_number
++            or not right_topology.interface_number
++            or left_topology.interface_number == right_topology.interface_number
++        ):
++            raise HandIdentityError(
++                "left and right adapters report the same USB serial without proven "
++                "distinct interfaces on one USB device"
++            )
+     return left, right
+ 
+ 
+diff --git a/tests/test_sonic_hand_identity.py b/tests/test_sonic_hand_identity.py
+index d351bfe..02f2bd6 100644
+--- a/tests/test_sonic_hand_identity.py
++++ b/tests/test_sonic_hand_identity.py
+@@ -2,6 +2,7 @@
+ from __future__ import annotations
+ 
+ from dataclasses import replace
++import os
+ 
+ import pytest
+ 
+@@ -14,6 +15,7 @@ from revo2_control.sonic_hand_identity import (
+     probe_tty_identity,
+     verify_distinct_adapters,
+     verify_hand_device,
++    _sysfs_usb_tty_topology,
+ )
+ 
+ 
+@@ -85,8 +87,78 @@ def test_two_adapters_must_resolve_to_different_devices_and_serials():
+     assert verify_distinct_adapters(left, right) == (left, right)
+     with pytest.raises(HandIdentityError, match="same tty"):
+         verify_distinct_adapters(left, replace(right, real_port=left.real_port))
+-    with pytest.raises(HandIdentityError, match="same USB serial"):
+-        verify_distinct_adapters(left, replace(right, serial=left.serial))
++    def unavailable(_identity):
++        raise HandIdentityError("missing USB topology")
++    with pytest.raises(HandIdentityError, match="missing USB topology"):
++        verify_distinct_adapters(left, replace(right, serial=left.serial),
++                                 topology_probe=unavailable)
++
++
++def _usb_fixture(root, side, minor, parent="1-2.2", interface="00"):
++    device = root / "devices" / parent
++    iface = device / (parent + ":1." + interface)
++    tty = iface / "tty" / ("ttyACM" + str(minor))
++    tty.mkdir(parents=True, exist_ok=True)
++    (device / "uevent").write_text("DEVTYPE=usb_device\n")
++    (iface / "uevent").write_text("DEVTYPE=usb_interface\n")
++    (iface / "bInterfaceNumber").write_text(interface + "\n")
++    (tty / "dev").write_text(f"166:{minor}\n")
++    link = root / "dev/char" / f"166:{minor}"
++    link.parent.mkdir(parents=True, exist_ok=True)
++    link.symlink_to(tty)
++    return TtyIdentity(side, f"/dev/by-path/{side}", f"/dev/ttyACM{minor}",
++                       os.makedev(166, minor), "1a86", "55da", "0123456789", side)
++
++
++def test_shared_serial_dual_interface_uses_real_sysfs_topology(tmp_path):
++    left = _usb_fixture(tmp_path, "left", 1, interface="02")
++    right = _usb_fixture(tmp_path, "right", 0, interface="00")
++    probe = lambda identity: _sysfs_usb_tty_topology(identity, sysfs_root=tmp_path)
++    assert verify_distinct_adapters(left, right, topology_probe=probe) == (left, right)
++    assert set(left.as_dict()) == {"side", "configured_port", "real_port",
++                                   "device_number", "vid", "pid", "serial", "id_path"}
++    for alias in (replace(right, real_port=left.real_port),
++                  replace(right, device_number=left.device_number)):
++        with pytest.raises(HandIdentityError, match="same tty"):
++            verify_distinct_adapters(left, alias, topology_probe=probe)
++
++
++@pytest.mark.parametrize("case", ["different-parent", "same-interface", "same-number",
++                                  "missing-number", "bad-number", "missing-parent",
++                                  "malformed-parent", "missing-sysfs", "wrong-dev"])
++def test_shared_serial_requires_complete_distinct_interface_evidence(tmp_path, case):
++    left = _usb_fixture(tmp_path, "left", 1, interface="02")
++    right = _usb_fixture(tmp_path, "right", 0,
++                         parent="1-2.3" if case == "different-parent" else "1-2.2",
++                         interface="02" if case == "same-interface" else "00")
++    link = tmp_path / "dev/char/166:0"
++    tty = link.resolve()
++    iface = tty.parent.parent
++    if case == "same-number":
++        (iface / "bInterfaceNumber").write_text("02\n")
++    elif case == "missing-number":
++        (iface / "bInterfaceNumber").unlink()
++    elif case == "bad-number":
++        (iface / "bInterfaceNumber").write_text("bad\n")
++    elif case == "missing-parent":
++        (iface.parent / "uevent").unlink()
++    elif case == "malformed-parent":
++        (iface.parent / "uevent").write_text("broken")
++    elif case == "missing-sysfs":
++        link.unlink()
++    elif case == "wrong-dev":
++        (tty / "dev").write_text("166:99\n")
++    with pytest.raises(HandIdentityError):
++        verify_distinct_adapters(left, right, topology_probe=lambda identity:
++            _sysfs_usb_tty_topology(identity, sysfs_root=tmp_path))
++
++
++def test_different_serial_does_not_require_usb_topology():
++    left = TtyIdentity("left", "/dev/a", "/dev/ttyUSB0", 10, "1a86", "7523", "a", "x")
++    right = replace(left, side="right", real_port="/dev/ttyUSB1", device_number=11, serial="b")
++    def unexpected(_identity):
++        pytest.fail("legacy different-serial path must not need sysfs evidence")
++    assert verify_distinct_adapters(left, right, topology_probe=unexpected) == (left, right)
+ 
+ 
+ class _HardwareType:
