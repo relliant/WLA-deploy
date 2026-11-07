@@ -1,2 +1,0 @@
-# Dev/test dependencies (not needed at runtime)
-pytest==9.1.1

@@ -57,7 +57,7 @@ UPLOADER = Path(__file__).with_name('relay_h100_uploader.py')
 # The export step reuses the reviewed wrapper instead of calling md_wla's CLI
 # directly: it owns the dirty-source approval and prints the bundle report.
 EXPORT_TOOL = Path(__file__).with_name('export_thor_revo2_bundle.py')
-EXPORT_TOOL_COMPANION = REPO / 'scripts' / 'md_wla_revo2_compat.py'
+EXPORT_TOOL_COMPANION = REPO / 'src' / 'md_wla_thor' / 'wla' / 'md_wla_revo2_compat.py'
 
 DEFAULT_THOR_HOST = 'mondo-thor'
 DEFAULT_H100_HOST = 'mondo-aliyun-h100'

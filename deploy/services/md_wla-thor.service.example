@@ -1,0 +1,16 @@
+# Compatibility example only; no fixed md_wla release or waiver is selected.
+# Replace every placeholder explicitly; see thor-model.service.example.
+# This file installs/activates nothing. Type=simple is ownership, not readiness.
+[Unit]
+Description=Selected BrainCo model localhost no-robot service (compatibility name)
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@
+EnvironmentFile=-@ROOT@/service/thor-model.env
+ExecStart=@PYTHON@ -I -B @SCRIPTS@/launch_md_wla_thor_service.py --root @ROOT@ --bundle @BUNDLE@ --model-path @MODEL_PATH@ --python @PYTHON@
+Restart=no
+TimeoutStopSec=60
+KillMode=mixed
+# Explicit --bundle status and recorded-smoke commands verify the selected run.
+# No automatic activation, historical evidence gate or readiness claim.

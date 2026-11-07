@@ -97,7 +97,7 @@ assets/native-controller/g1_deploy_onnx_ref --md-wla-build-info
 
 **已验收（2026-10-21，release `native-v4`）**：在机器人上编译，`[` 之后 Thor protocol-v4
 token 被正常消费、机器人被成功驱动。发布名 `md_wla-g1-controller-native-v4`，
-二进制 `a47055f5…`、5,772,176 字节。记录见 `evidence/native-v4/ACCEPTANCE.md`。
+二进制 `a47055f5…`、5,772,176 字节。记录已移至仓库外本地归档，索引见 `../../docs/archive_index.md`。
 
 **尚未验证**：双手实际动作、断流回退到本地静止参考、`o`/`O` 停止、长时间运行、
 跨机器人迁移。这些需要单独验收。

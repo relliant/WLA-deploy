@@ -43,6 +43,7 @@ assets/
 # of available snapshots is deploy/g1/SNAPSHOTS.md.
 /deploy/g1/snapshots/
 /deploy/recovery/revo2-unified-20261104/runtime/hand/revo2-sonic-integration/tests/
-/tests/
 /:memory:.ses
 /deploy/recovery/revo2-unified-20261104-v2/runtime/hand/revo2-sonic-integration/tests/
+/artifacts/
+/deploy/logs/diagnose/

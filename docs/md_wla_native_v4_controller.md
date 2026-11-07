@@ -85,7 +85,7 @@ deprecated/ignored，不以它触发本地回退。`token_age_ms` 仍报告真�
 5,790,784 字节，正式路径仍是 `assets/native-controller/g1_deploy_onnx_ref`。
 已完成机器人本机构建、库路径检查、encoder/decoder CUDA graph 自检与入口 dry-run，
 没有启动控制器或发送动作。目标遥测能力 `body_targets_telemetry=true`。
-本次部署记录见 [deploy/native-v4-arm-feedback-20261101.json](../deploy/native-v4-arm-feedback-20261101.json)。
+本次部署记录见 [deploy/logs/diagnose/native-v4-arm-feedback-20261101.json](../deploy/logs/diagnose/native-v4-arm-feedback-20261101.json)。
 旧控制器保留在机器人 `assets/native-controller-rollback-20261101-arm-feedback-r1`。
 
 2026-11-01 操作者报告 `p` 后身体失去支撑。旧实现将腿/腰的实时策略输出与一个冻结目标
@@ -95,7 +95,7 @@ deprecated/ignored，不以它触发本地回退。`token_age_ms` 仍报告真�
 已通过逐周期动态腿部输入回归和无设备引擎检查，尚未执行修复后的实机暂停验收。
 
 **历史身体 token 交权验收（2026-10-21）** 对应旧二进制 `a47055f5…`、5,772,176 字节，
-不是本次新构建的物理验收。历史记录见 `deploy/g1/evidence/native-v4/ACCEPTANCE.md`。
+不是本次新构建的物理验收。历史记录已移至 `docs/archive_index.md` 所列仓库外本地归档。
 
 历史构建现场验证的两项：身体 token 交权，以及**断流回退**——Thor 发送器退出后，控制器在 token
 过期后自动回到本地静止参考闭环，身体保持授权，无故障无停机。
@@ -378,7 +378,7 @@ mv "$STAGE" "$A/native-controller"
 随后下发新 `tools/`（与仓库 `scripts/` 同源），再跑
 `python3 -B tools/md_wla_robot_session.py --enable-hands --dry-run`。
 
-迭代与网络受阻记录见 `deploy/g1/evidence/native-v4/iterations/`。
+迭代与网络受阻记录已移至 `docs/archive_index.md` 所列仓库外本地归档。
 
 归档 `deploy/g1/assets/native-controller/` 已包含这个二进制，与发布清单的 sha256 和字节数
 一致；`restore.py` 的结构检查通过。归档里的是打过 `$ORIGIN/lib` 补丁的版本。

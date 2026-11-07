@@ -1,0 +1,21 @@
+# Install as ~/.config/systemd/user/revo2-physical-agent.service.
+# Choose this OR the system unit; both use the same lifetime hand lock.
+[Unit]
+Description=BrainCo Revo2 unified physical hand executor
+
+[Service]
+Type=simple
+WorkingDirectory=%h/lsy/md_wla_deploy
+# Install the unified runtime candidate before starting this entry.
+# Input is localhost:5560 from an independent source selector; no body heartbeat.
+ExecStart=%h/lsy/md_wla_deploy/runtime/hand/venv/bin/python -I -B %h/lsy/md_wla_deploy/tools/revo2_physical_agent_launcher.py
+KillMode=mixed
+TimeoutStopSec=60
+# Keep a healthy serial owner across body sessions; never loop failed reconnects.
+Restart=no
+UMask=0077
+# Wait up to 30 s for both by-path adapters, then fail instead of looping.
+ExecStartPre=timeout 30 sh -c 'while [ ! -e /dev/serial/by-path/platform-3610000.xhci-usb-0:2.3.1:1.0 ] || [ ! -e /dev/serial/by-path/platform-3610000.xhci-usb-0:2.3.2:1.0 ]; do sleep 1; done'
+
+[Install]
+WantedBy=default.target

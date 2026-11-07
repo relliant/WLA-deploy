@@ -129,7 +129,7 @@ uv pip install --python .venv-md_wla-thor/bin/python --no-deps -r deploy/thor-ru
   --extra-index-url https://download.pytorch.org/whl/cu130 --index-strategy unsafe-best-match
 ```
 
-`deploy/bridge-runtime.txt` 同理重建 `.venv-md_wla-bridge`（`--extra-index-url https://download.pytorch.org/whl/cpu`）。自建与本地轮子都在 `wheels-r1/`，CUDA 相关的十几个 `nvidia-*` 与 `torch`/`torchvision` 轮子在 `wheels-cu13/`（慢链路下 uv 反复被对端断开，这些大轮子用可续传的 `curl -C -` 取一次即可）；`deploy/md_wla_brainco_hand_mapping.json` 是用户确认过的恒等手部映射（`md_wla_brainco.user_confirmed_hand_mapping.v1`），与代码同步方式相同。
+`deploy/bridge-runtime.txt` 同理重建 `.venv-md_wla-bridge`（`--extra-index-url https://download.pytorch.org/whl/cpu`）。自建与本地轮子都在 `wheels-r1/`，CUDA 相关的十几个 `nvidia-*` 与 `torch`/`torchvision` 轮子在 `wheels-cu13/`（慢链路下 uv 反复被对端断开，这些大轮子用可续传的 `curl -C -` 取一次即可）；`deploy/logs/diagnose/md_wla_brainco_hand_mapping.json` 是用户确认过的恒等手部映射（`md_wla_brainco.user_confirmed_hand_mapping.v1`），与代码同步方式相同。
 
 另外两类内容也各有固定位置，`experiments/` 因此可以在两次运行之间直接整目录删除：
 
@@ -461,7 +461,7 @@ r3 在未使能阶段即可从真实 LowState 发布 29 关节位置和速度，
 `last_rejection` 直接给出守卫拒绝上一条行的原因（`session_or_replay`、`plan_precedes_receiver_start`、`no_applicable_row`、`plan_replay` 等）。启动横幅也打印实际生效值：
 `[WLA] action_session_matching=0 initial_observation_wait_s=0 (wait indefinitely)`。
 
-> **2026-10-16 更正（推翻本文 10-15 的推测）**：10-15 写的「源码里没有启动定时器、300 秒退出更像 SIGHUP」是错的。10-15 的三次约 300 秒退出与 10-16 的两次是同一件事：接收端在 300 秒内没有收到任何有效 `wla_pose` 行（10-16 那次 Thor 侧入口根本没跑到发布阶段，见 `docs/cleanup_log.md` 的 10-16 追加节）。旧二进制不打印 `guard_fault`，所以看不出原因；`20261015-r1` 补丁的关闭行会打印 `guard_status`/`guard_fault`，一次就指出了原因。`prepare_md_wla_native.py` manifest 里删掉的 `initial_observation_wait_seconds` 与守卫上限是两回事：manifest 那句只是描述错误的文档字段，守卫常量一直在源码里，r6 起才由构建期固定值改为运行期选项。现场起控制器仍建议放进 `tmux`。
+> **2026-10-16 更正（推翻本文 10-15 的推测）**：10-15 写的「源码里没有启动定时器、300 秒退出更像 SIGHUP」是错的。10-15 的三次约 300 秒退出与 10-16 的两次是同一件事：接收端在 300 秒内没有收到任何有效 `wla_pose` 行（10-16 那次 Thor 侧入口根本没跑到发布阶段；原清理日志已移至 `docs/archive_index.md` 所列仓库外本地归档）。旧二进制不打印 `guard_fault`，所以看不出原因；`20261015-r1` 补丁的关闭行会打印 `guard_status`/`guard_fault`，一次就指出了原因。`prepare_md_wla_native.py` manifest 里删掉的 `initial_observation_wait_seconds` 与守卫上限是两回事：manifest 那句只是描述错误的文档字段，守卫常量一直在源码里，r6 起才由构建期固定值改为运行期选项。现场起控制器仍建议放进 `tmux`。
 
 `g1_debug` 的 WLA 专用消息使用 `md_wla.body_observation.v1`，包含关节名、单位、序号、会话及 `source_monotonic_ns`。该时间是机器人侧 DDS 接收时间，不是已标定的传感器采样时刻；`ros_timestamp` 保持 0。原安装 `LiveSensors` 未被原位修改；新的独立 `scripts/md_wla_observations.py` 显式读取身体 DDS 接收时间及相机 `frame_metadata.ego_view.host_monotonic_ns`，使用当前时钟证据转换到 Thor，并保留 `host_observed_diagnostic` 限制。实际部署、时钟假设和当前接入状态见 真实观测接入记录（`../experiments/job61877-live-integration-20261013-r1/REPORT.md`）。WLA 手状态仍来自独立真实反馈和已验收的坐标转换文件，不从身体消息填零。
 

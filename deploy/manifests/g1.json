@@ -1,0 +1,199 @@
+{
+  "entries": [
+    {
+      "destination": "md_wla_controller.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/md_wla_controller.py"
+    },
+    {
+      "destination": "md_wla_hand_health.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/md_wla_hand_health.py"
+    },
+    {
+      "destination": "md_wla_hand_source.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/md_wla_hand_source.py"
+    },
+    {
+      "destination": "md_wla_hand_usb_driver.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/md_wla_hand_usb_driver.py"
+    },
+    {
+      "destination": "md_wla_local_stand.py",
+      "prerequisites": [
+        "qualified fixed local-standing binary and encoder assets with pinned hashes"
+      ],
+      "required": false,
+      "role": "archive-compatibility-entrypoint",
+      "source": "entrypoints/g1/md_wla_local_stand.py"
+    },
+    {
+      "destination": "md_wla_robot_mode.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/md_wla_robot_mode.py"
+    },
+    {
+      "destination": "md_wla_robot_session.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/md_wla_robot_session.py"
+    },
+    {
+      "destination": "md_wla_robot_start.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/md_wla_robot_start.py"
+    },
+    {
+      "destination": "md_wla_thor_follow.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/md_wla_thor_follow.py"
+    },
+    {
+      "destination": "publish_hand_feedback_5561.py",
+      "prerequisites": [
+        "target runtime providing pyzmq, msgpack, and revo2_control"
+      ],
+      "required": false,
+      "role": "diagnostic-entrypoint",
+      "source": "entrypoints/g1/publish_hand_feedback_5561.py"
+    },
+    {
+      "destination": "revo2_physical_agent_launcher.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/revo2_physical_agent_launcher.py"
+    },
+    {
+      "destination": "run_entry.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/run_entry.py"
+    },
+    {
+      "destination": "stop_native.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/g1/stop_native.py"
+    },
+    {
+      "destination": "lib/md_wla_common/__init__.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_common/__init__.py"
+    },
+    {
+      "destination": "lib/md_wla_common/md_wla_addresses.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_common/md_wla_addresses.py"
+    },
+    {
+      "destination": "lib/md_wla_common/md_wla_site.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_common/md_wla_site.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/__init__.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/__init__.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/md_wla_controller.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/md_wla_controller.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/md_wla_hand_health.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/md_wla_hand_health.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/md_wla_hand_source.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/md_wla_hand_source.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/md_wla_hand_usb_driver.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/md_wla_hand_usb_driver.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/md_wla_local_stand.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/md_wla_local_stand.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/md_wla_robot_mode.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/md_wla_robot_mode.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/md_wla_robot_session.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/md_wla_robot_session.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/md_wla_robot_start.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/md_wla_robot_start.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/md_wla_thor_follow.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/md_wla_thor_follow.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/publish_hand_feedback_5561.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/publish_hand_feedback_5561.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/revo2_physical_agent_launcher.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/revo2_physical_agent_launcher.py"
+    },
+    {
+      "destination": "lib/md_wla_robot/stop_native.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_robot/stop_native.py"
+    },
+    {
+      "destination": "revo2-physical-agent.service",
+      "required": true,
+      "role": "service-template",
+      "source": "deploy/services/revo2-physical-agent.service"
+    },
+    {
+      "destination": "revo2-physical-agent.user.service",
+      "required": true,
+      "role": "service-template",
+      "source": "deploy/services/revo2-physical-agent.user.service"
+    }
+  ],
+  "host": "robot",
+  "output_directory": "tools",
+  "schema": "md_wla.deployment.manifest.v1"
+}

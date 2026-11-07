@@ -24,23 +24,23 @@
 | --- | --- |
 | `assets/native-controller/` | 正式 ARM64 控制器、相对 RPATH 的 DDS/ONNX Runtime 库及运行资产 manifest |
 | `assets/sonic/` | encoder/decoder ONNX、TRT 缓存、观测配置、参考动作 |
-| `tools/` | 机器人侧入口的精确副本（与仓库 `scripts/` 同源） |
-| `thor-tools/` | Thor 侧入口与发送端的精确副本（与仓库 `scripts/` 同源） |
+| `tools/` | **已于源码重整时移出本目录**；历史副本仅在独立备份中，现行机器人入口由 `entrypoints/g1` 和 `deploy/manifests/g1.json` 生成 |
+| `thor-tools/` | **已于源码重整时移出本目录**；历史副本仅在独立备份中，现行 Thor 入口由 `entrypoints/thor` 和 `deploy/manifests/thor.json` 生成 |
 | `deploy/site.json` | 机器人 IP、DDS 网卡、双手串口拓扑/序列号和相机身份；迁移时编辑 |
 | `thor-deploy/site.json` | Thor 地址 |
 | `components/robot-runtime.tar.gz` | 手部 venv、CPython 3.10.20、相机 venv，以及原始 SONIC 源码/构建依赖/模型快照 |
 | `components/revo2-source.bundle` | 手部代理源码 bundle（restore 会校验其 HEAD 与钉住值一致） |
 | `source/controller-overlay.tar.gz` | 与最终编译对应的生成源码及头文件 |
 | `source/frozen-standing/` | 原 r17d 二进制、源码覆盖包、物理站立验收及冻结证据 |
-| `evidence/` | `native-v4/`（验收记录、构建回执、迭代史）与 `thor-status.json`（Thor 模型身份） |
+| `evidence/` | **已清理**；历史验收、构建回执与 Thor 状态已移至 `../../docs/archive_index.md` 所列仓库外本地归档 |
 | `snapshots/` | 改造前的可回退快照；索引见 [SNAPSHOTS.md](SNAPSHOTS.md) |
 | `restore.py` | 旧载荷的只读历史检查入口；当前恢复会在任何写入前 fail closed |
-| `install-native-v4.sh` | 在机器人上安装新构建：校验 RUNPATH/库/build-info/引擎后原子替换，并保留可回滚备份 |
+| `install-native-v4.sh` | **已迁移**到 `deploy/environments/install-native-v4.sh`；本历史目录不再提供该路径 |
 
 **当前发布版本：`md_wla-g1-controller-native-v4`（release `native-v4`）**，
 二进制 `a47055f5…`、5,772,176 字节，已在机器人上编译并经操作者现场确认身体 token 交权可用。
-发布清单见 `assets/native-controller/manifest.json`，验收记录见
-`evidence/native-v4/ACCEPTANCE.md`。
+发布清单见 `assets/native-controller/manifest.json`；历史验收记录已移至
+`../../docs/archive_index.md` 所列仓库外本地归档。
 
 归档已完整：`assets/native-controller/g1_deploy_onnx_ref`（5,772,176 字节，`a47055f5…`）
 与发布清单逐字节一致，`restore.py` 的结构检查通过。二进制是打过 `$ORIGIN/lib` 补丁的版本，
@@ -48,8 +48,8 @@
 
 **未验证**：双手动作、`o`/`O` 停止、长时间运行、跨机器人迁移。断流回退已验证。
 
-本包不含 SSH 私钥、完整运行目录、触觉 WAL 或 Thor 大模型权重。`evidence/` 只保留当前发布
-所需的验收记录与构建回执；r13–r18 迭代期的一次性回执与报文抓包已清理（快照里另有冻结副本）。
+本包不含 SSH 私钥、完整运行目录、触觉 WAL 或 Thor 大模型权重。原 `evidence/` 已清理并按
+`../../docs/archive_index.md` 移至仓库外本地归档；r13–r18 迭代期的一次性回执与报文抓包此前已清理（快照里另有冻结副本）。
 
 ## 线路协议
 
@@ -89,7 +89,7 @@ python3 src/md_wla_deploy_kit/unified_recovery.py restore \
   --camera-python /absolute/python3.8
 ```
 
-`build` 默认读取本目录冻结的 `components/revo2-source.bundle`，目标为 `aarch64` / `cpython-310`；
+`build` 默认读取迁移后的 `deploy/components/revo2-source.bundle`；本目录原始 ignored bundle 仍按原字节保留但不再是默认消费者。目标为 `aarch64` / `cpython-310`；
 需要覆盖时显式使用 `--baseline-bundle`、`--machine`、`--python-abi`。`restore` 可用
 `--expected-machine` / `--expected-abi` 加严平台检查，且 destination 必须不存在。成功标记分别是
 `UNIFIED_RECOVERY_BUILT`、`UNIFIED_RECOVERY_VERIFIED` 和恢复 JSON；拒绝统一打印
@@ -105,18 +105,21 @@ python3 src/md_wla_deploy_kit/unified_recovery.py restore \
 `thor_environment=pending-environment-installation`；外部 Python、模型和 viewer 环境不在包内，不能宣称
 已经恢复出完整 Thor 运行环境。ARM 目标上的实际 restore 尚未执行；当前结构恢复结论只来自合成离线测试。
 
+
+> **2026-11-06 清理状态：** recovery v1/v2 的 578 个 tracked 归档文件已在解除当前消费者依赖并回归后从工作树移除；其中原本 ignored、不能由 Git 恢复的 `assets/` 与 generated `tests/` 唯一载荷仍原位保留，未删除，也不构成可验证恢复包。下述 v1/v2 哈希和测试结论只是删除前的历史记录。
+
 2026-11-04 的首个工作站候选 `deploy/recovery/revo2-unified-20261104/` 已被后续验证修复取代；
 该目录为保留的 **v1 历史产物，不得恢复或发布**。它约 570 MB，manifest 记录 605 个文件。
 v1 的 `manifest.json` SHA-256 为
 `c8136d44e06f41ccff7244aaf8a174291c8fde817f51958536b0d490ee958e32`；仅用于辨认并拒绝该旧产物。
 
-验证修复后的当前离线候选为 `deploy/recovery/revo2-unified-20261104-v2/`（约 570 MB，manifest
-记录 605 个文件）。该 payload **不是独立自包含的恢复归档**：`unified_recovery.py` 不在包内，必须使用
+验证修复后的 **v2 历史候选** 为 `deploy/recovery/revo2-unified-20261104-v2/`（约 570 MB，manifest
+记录 605 个文件）；它不代表本次源码重整后的当前交付，也不得因下述历史验证记录重新标记为当前候选。该 payload **不是独立自包含的恢复归档**：`unified_recovery.py` 不在包内，必须使用
 当前仓库的 `src/md_wla_deploy_kit/unified_recovery.py` 对 v2 payload 执行 verify/restore；不能把 payload
 单独复制后视为带恢复工具的发布物。其 `manifest.json` SHA-256 为
 `db60ac969fa7c3595254737a1d251d336191ebd3632b04dcf2bacaa29c083687`，配套协议 SHA-256 为
-`48ba1d1f5a3389964689616e5e0e608fd45ccd8dfbe2af2c46904ed2d421c83d`。离线 `verify` 通过，当前
-robot/Thor `build_sources()` 均为 `MATCH`。`tests/deploy_kit/` 结果为 187 passed、1 skipped，覆盖
+`48ba1d1f5a3389964689616e5e0e608fd45ccd8dfbe2af2c46904ed2d421c83d`。离线 `verify` 通过；以下 `build_sources() MATCH` 与测试数字均是 2026-11-04 当时的历史证据，源码重整后不得作为当前状态。历史记录为：
+robot/Thor `build_sources()` 均为 `MATCH`，`tests/deploy_kit/` 结果为 187 passed、1 skipped，覆盖
 合成成功恢复、合法 camera 外部解释器链接、staging 到最终路径重定位、晚发现悬空链接的清理/拒绝，
 以及 ABI/平台/既有目标/篡改/来源检查。ABI 探测会创建临时 staging 并在失败时清理；保证的是失败时
 不发布最终 destination，不能表述为完全没有临时写入。
@@ -143,8 +146,8 @@ OPERATION.md 操作。
 
 原始 SONIC 树和构建依赖位于 `components/robot-runtime.tar.gz` 的
 `home/unitree/lsy/md_wla_deploy/{sonic-controller,sonic-build-deps}`。
-将 `source/controller-overlay.tar.gz` 覆盖到 SONIC 树的 `src/g1/g1_deploy_onnx_ref/`，
-按 `evidence/native-v4/robot-build-receipt.json` 重定位 CMake 配置后编译。
+将 `source/controller-overlay.tar.gz` 覆盖到 SONIC 树的 `src/g1/g1_deploy_onnx_ref/`。
+原 `evidence/native-v4/robot-build-receipt.json` 已移至仓库外本地归档；恢复并验证该回执后才能按其重定位 CMake 配置编译。
 运行 ELF 使用 `$ORIGIN/lib` 查找随包库，代码段与构建产物相同，仅调整库查找路径。
 
 新构建不要原地覆盖 `assets/native-controller/`：先落到独立目录，验证通过后再 rename。

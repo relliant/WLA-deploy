@@ -3,7 +3,7 @@
 
 This wraps the installed ``md_wla`` exporter (``md_wla.cli.export_revo2_bundle``)
 so the operator has exactly one extra lever: the dirty-training-source approval of
-``scripts/md_wla_revo2_compat.py``. Nothing else is relaxed - portable assets are
+``src/md_wla_thor/wla/md_wla_revo2_compat.py``. Nothing else is relaxed - portable assets are
 copied verbatim, sizes and SHA-256 are published by ``finalize_bundle``, and every
 contract check still runs before a single tensor is written.
 

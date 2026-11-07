@@ -146,7 +146,7 @@ checkpoint `checkpoint.json` 元数据一致：`backbone_model=Qwen/Qwen3.5-4B`�
 
 本段是上一轮核验的结论，用于把“训练 config 已确认”与“部署输入一致”串起来。
 
-> **更正（2026-10-13）：手部关节名与单位已进一步修正。** 训练侧手关节为 `thumb_flex, thumb_opposition, index, middle, ring, pinky`，单位归一化 `0..1`，与 SDK 反馈/命令同名同序，标定为恒等映射（`feedback_matrix=I`、`feedback_bias=0`，不做弧度换算或顺序置换）。本节 §8.1/§8.3 中以 `thumb_1_joint / thumb_2_joint / middle_0_joint / middle_1_joint / index_0_joint / index_1_joint` 及 `radians` 描述手部的旧结论已被 [手部状态交接](hand_status_handoff.md) 取代；body/leg/arm/waist 关节的单位（弧度）与 State64 映射保持不变。
+> **更正（2026-10-13）：手部关节名与单位已进一步修正。** 训练侧手关节为 `thumb_flex, thumb_opposition, index, middle, ring, pinky`，单位归一化 `0..1`，与 SDK 反馈/命令同名同序，标定为恒等映射（`feedback_matrix=I`、`feedback_bias=0`，不做弧度换算或顺序置换）。本节 §8.1/§8.3 中以 `thumb_1_joint / thumb_2_joint / middle_0_joint / middle_1_joint / index_0_joint / index_1_joint` 及 `radians` 描述手部的旧结论曾被现已删除的手部状态交接取代（见 [本地归档索引](archive_index.md)）；body/leg/arm/waist 关节的单位（弧度）与 State64 映射保持不变。
 
 ### 8.1 两处修正（上一轮记录错误，此处为正确版本）
 

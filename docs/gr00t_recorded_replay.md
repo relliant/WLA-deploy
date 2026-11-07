@@ -49,9 +49,9 @@ touching the old bridge environment or system Python. No source checkouts are ne
 `--install-only`; third-party dependencies are downloaded by pip (the delivery directory is
 not a complete offline dependency mirror). Thor aarch64 installation, `pip check`,
 isolated imports, startup help, and real loopback transport validation passed on 2026-11-05
-with wheel version `1.0.0+58caa12d7336`. Evidence is in
-`artifacts/task17-thor-delivery-v2-20261105/thor-final-installation.json` and
-`thor-loopback-validation.json` in the same directory. The official PolicyServer/PolicyClient
+with wheel version `1.0.0+58caa12d7336`. The local evidence package and wheels were
+removed after verified repository-external archiving; see `docs/archive_index.md`.
+The deployed Thor environment was not changed. The official PolicyServer/PolicyClient
 served a fixed fake policy on loopback; eight decoded body rows matched the corresponding
 hand rows, the prompt was preserved, and the server stopped normally. No robot subscriptions
 or action sockets were created. The launcher is installed, all pre-existing Thor tools and
@@ -66,8 +66,8 @@ python3.12 /path/to/gr00t_client_environment.py \
 The direct-observation update was installed and verified on Thor on 2026-11-06 with
 all five wheels at `1.0.0+a36bbb962b9e`. The GR00T launcher was updated with its previous
 version backed up; the existing hand mapping and old WLA environment were not changed.
-Evidence is in `artifacts/thor-direct-observation-a36bbb962b9e/installed-validation.json`,
-`loopback.log`, `launcher-help.txt`, and `install.log`. Isolated imports resolve entirely
+The local evidence package and wheels were removed after verified repository-external
+archiving; see `docs/archive_index.md`. The deployed Thor environment was not changed. Isolated imports resolve entirely
 inside `.venv-gr00t`; the bundle-free parser and existing LiveSensors construction/cleanup
 passed with fake subscribers. Real loopback transport matched eight body/hand rows and
 stopped normally. These checks created no robot subscriptions or action sockets.

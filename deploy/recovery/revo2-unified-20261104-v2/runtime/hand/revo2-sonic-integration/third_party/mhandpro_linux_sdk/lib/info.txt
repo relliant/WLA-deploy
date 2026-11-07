@@ -1,5 +1,0 @@
-.so files' information:
-	./arm64/libVDMocapSDK_mHandProArm64.so:基于ubuntu22.04 arm版本编译的标准.so文件
-	./x64/libVDMocapSDK_mHandPro.so:基于ubuntu22.04 x64版本编译的标准.so文件
-	./kylin_v10_arm64/libVDMocapSDK_mHandProArm64.so:基于kylin v10 arm64版本编译的标准.so文件
-

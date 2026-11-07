@@ -44,10 +44,10 @@ viewer 记录也不是逐个 20 ms 控制周期的完整轨迹。实测姿态存
   这是引入本次限速前的二进制，恢复前后均校验一致，build-info 不含限速能力字段。
 - 恢复时持有控制器会话锁，并确认无身体控制器进程。没有启动控制器或发送动作。
 - 撤下的版本留档在 `assets/native-controller-withdrawn-20261102-arm-slew-r1`，
-  不在当前启动路径。撤销收据为 `deploy/native-v4-arm-slew-reverted-20261102.json`。
+  不在当前启动路径。撤销收据为 `deploy/logs/diagnose/native-v4-arm-slew-reverted-20261102.json`。
 
 之前的限速安装和离线测试结果仅作为历史记录保存在
-`deploy/native-v4-arm-slew-20261102.json`，已标记撤销，不代表当前部署行为。
+`deploy/logs/diagnose/native-v4-arm-slew-20261102.json`，已标记撤销，不代表当前部署行为。
 
 ## 后续排查边界
 

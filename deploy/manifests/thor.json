@@ -1,0 +1,493 @@
+{
+  "entries": [
+    {
+      "destination": "build_revo2_recorded_request.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/build_revo2_recorded_request.py"
+    },
+    {
+      "destination": "gr00t_adapter.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/gr00t_adapter.py"
+    },
+    {
+      "destination": "gr00t_model_selection.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/gr00t_model_selection.py"
+    },
+    {
+      "destination": "gr00t_model_service.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/gr00t_model_service.py"
+    },
+    {
+      "destination": "gr00t_official_client.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/gr00t_official_client.py"
+    },
+    {
+      "destination": "gr00t_recorded_replay.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/gr00t_recorded_replay.py"
+    },
+    {
+      "destination": "gr00t_thor_live.sh",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/gr00t_thor_live.sh"
+    },
+    {
+      "destination": "launch_md_wla_thor_service.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/launch_md_wla_thor_service.py"
+    },
+    {
+      "destination": "launch_thor_model_service.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/launch_thor_model_service.py"
+    },
+    {
+      "destination": "md_wla_addresses.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_addresses.py"
+    },
+    {
+      "destination": "md_wla_body_control.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_body_control.py"
+    },
+    {
+      "destination": "md_wla_brainco_confirmed_mapping.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_brainco_confirmed_mapping.py"
+    },
+    {
+      "destination": "md_wla_canonical_diagnostics.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_canonical_diagnostics.py"
+    },
+    {
+      "destination": "md_wla_clock_probe.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_clock_probe.py"
+    },
+    {
+      "destination": "md_wla_continuous_control.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_continuous_control.py"
+    },
+    {
+      "destination": "md_wla_dataset_replay.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_dataset_replay.py"
+    },
+    {
+      "destination": "md_wla_dataset_source.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_dataset_source.py"
+    },
+    {
+      "destination": "md_wla_live_control.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_live_control.py"
+    },
+    {
+      "destination": "md_wla_observations.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_observations.py"
+    },
+    {
+      "destination": "md_wla_passive_sensors_r1.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_passive_sensors_r1.py"
+    },
+    {
+      "destination": "md_wla_plan_bridge.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_plan_bridge.py"
+    },
+    {
+      "destination": "md_wla_revo2_compat.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_revo2_compat.py"
+    },
+    {
+      "destination": "md_wla_revo2_live.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_revo2_live.py"
+    },
+    {
+      "destination": "md_wla_revo2_prompt.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_revo2_prompt.py"
+    },
+    {
+      "destination": "md_wla_site.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_site.py"
+    },
+    {
+      "destination": "md_wla_stream_runtime.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_stream_runtime.py"
+    },
+    {
+      "destination": "md_wla_thor_live.sh",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_thor_live.sh"
+    },
+    {
+      "destination": "md_wla_thor_ops.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_thor_ops.py"
+    },
+    {
+      "destination": "md_wla_thor_start.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_thor_start.py"
+    },
+    {
+      "destination": "md_wla_viewer.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_viewer.py"
+    },
+    {
+      "destination": "md_wla_viewer_recorded.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_viewer_recorded.py"
+    },
+    {
+      "destination": "md_wla_viewer_telemetry.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/md_wla_viewer_telemetry.py"
+    },
+    {
+      "destination": "prepare_revo2_replay.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/prepare_revo2_replay.py"
+    },
+    {
+      "destination": "run_entry.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/run_entry.py"
+    },
+    {
+      "destination": "thor_model_service.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/thor_model_service.py"
+    },
+    {
+      "destination": "wla_model_selection.py",
+      "required": true,
+      "role": "entrypoint",
+      "source": "entrypoints/thor/wla_model_selection.py"
+    },
+    {
+      "destination": "lib/md_wla_common/__init__.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_common/__init__.py"
+    },
+    {
+      "destination": "lib/md_wla_common/md_wla_addresses.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_common/md_wla_addresses.py"
+    },
+    {
+      "destination": "lib/md_wla_common/md_wla_site.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_common/md_wla_site.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/__init__.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/__init__.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/build_revo2_recorded_request.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/build_revo2_recorded_request.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/gr00t/__init__.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/gr00t/__init__.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/gr00t/gr00t_adapter.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/gr00t/gr00t_adapter.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/gr00t/gr00t_model_selection.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/gr00t/gr00t_model_selection.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/gr00t/gr00t_model_service.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/gr00t/gr00t_model_service.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/gr00t/gr00t_official_client.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/gr00t/gr00t_official_client.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/gr00t/gr00t_recorded_replay.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/gr00t/gr00t_recorded_replay.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/launch_md_wla_thor_service.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/launch_md_wla_thor_service.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/launch_thor_model_service.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/launch_thor_model_service.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_body_control.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_body_control.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_brainco_confirmed_mapping.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_brainco_confirmed_mapping.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_clock_probe.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_clock_probe.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_continuous_control.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_continuous_control.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_dataset_replay.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_dataset_replay.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_dataset_source.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_dataset_source.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_live_control.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_live_control.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_observations.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_observations.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_passive_sensors_r1.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_passive_sensors_r1.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_plan_bridge.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_plan_bridge.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_revo2_live.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_revo2_live.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_stream_runtime.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_stream_runtime.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_thor_ops.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_thor_ops.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_thor_start.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_thor_start.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_viewer.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_viewer.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_viewer_recorded.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_viewer_recorded.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/md_wla_viewer_telemetry.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/md_wla_viewer_telemetry.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/prepare_revo2_replay.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/prepare_revo2_replay.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/wla/__init__.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/wla/__init__.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/wla/md_wla_canonical_diagnostics.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/wla/md_wla_canonical_diagnostics.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/wla/md_wla_revo2_compat.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/wla/md_wla_revo2_compat.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/wla/md_wla_revo2_prompt.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/wla/md_wla_revo2_prompt.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/wla/thor_model_service.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/wla/thor_model_service.py"
+    },
+    {
+      "destination": "lib/md_wla_thor/wla/wla_model_selection.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/wla/wla_model_selection.py"
+    },
+    {
+      "destination": "web/viewer/app.mjs",
+      "required": true,
+      "role": "viewer-static",
+      "source": "web/viewer/app.mjs"
+    },
+    {
+      "destination": "web/viewer/chart.mjs",
+      "required": true,
+      "role": "viewer-static",
+      "source": "web/viewer/chart.mjs"
+    },
+    {
+      "destination": "web/viewer/hands.mjs",
+      "required": true,
+      "role": "viewer-static",
+      "source": "web/viewer/hands.mjs"
+    },
+    {
+      "destination": "web/viewer/index.html",
+      "required": true,
+      "role": "viewer-static",
+      "source": "web/viewer/index.html"
+    },
+    {
+      "destination": "web/viewer/kinematics.mjs",
+      "required": true,
+      "role": "viewer-static",
+      "source": "web/viewer/kinematics.mjs"
+    },
+    {
+      "destination": "web/viewer/scene.mjs",
+      "required": true,
+      "role": "viewer-static",
+      "source": "web/viewer/scene.mjs"
+    },
+    {
+      "destination": "web/viewer/viewer.css",
+      "required": true,
+      "role": "viewer-static",
+      "source": "web/viewer/viewer.css"
+    },
+    {
+      "destination": "md_wla_brainco_hand_mapping.json",
+      "required": true,
+      "role": "runtime-data",
+      "source": "deploy/logs/diagnose/md_wla_brainco_hand_mapping.json"
+    }
+  ],
+  "host": "thor",
+  "output_directory": "tools",
+  "schema": "md_wla.deployment.manifest.v1"
+}

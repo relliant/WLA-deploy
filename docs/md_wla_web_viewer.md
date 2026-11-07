@@ -353,7 +353,7 @@ release remains `md_wla-g1-controller-native-v4`, SHA-256 `b5ce53a4...8917e9`.
 The model user service is now `md_wla-thor.service`, installed from
 `deploy/md_wla-thor.service` with canonical diagnostics enabled. A real recorded
 inference returned `[50,29]` raw canonical body values with every body mask false.
-See [deployment validation](../deploy/native-v4-deployment.json).
+The historical deployment receipt was removed after verified local archiving; see [the local archive index](archive_index.md).
 
 No robot controller or sender was started during this deployment. Restore the
 Thor wired address/route before a live test; management Wi-Fi access is not a
