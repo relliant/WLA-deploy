@@ -401,7 +401,7 @@ bash tools/md_wla_thor_live.sh 'Pick up the white block and place it on the blue
   队列与网络年龄没有同步时钟保证，不能用 sender 的 `sender_monotonic_ns` 证明端到端时效。
 - 两端 `--thor-address` 必须一致。Thor 绑定身体 token 5556、手部命令 5560；
   G1 提供相机 5555、身体观测 5557、手部反馈 5561。
-- 观测租约 `--observation-lease-ms` 默认 500 ms，细节见 [双机说明](docs/md_wla_thor_robot_startup.md)。
+- 观测租约 `--observation-lease-ms` 默认 500 ms，当前操作见 [快速开始](#快速开始)。
 
 viewer 地址为 `http://<浏览器可达的Thor地址>:19077/`，现场管理网示例是
 [http://192.168.103.188:19077/](http://192.168.103.188:19077/)。只看实测数据不需要按 `[`。
@@ -786,9 +786,7 @@ python3 -B scripts/md_wla_hand_health.py --help
 - [切换 Thor 上的模型（使用方法）](docs/model_relay_to_thor.md) — 从训练 checkpoint 投递到 Thor 并打印启动命令，含续跑、回滚与故障排查
 - [运行时数据流：从推理到电机](docs/md_wla_runtime_pipeline.md) — 每步的输入输出形状、单位与转换
 - [正式控制器：SONIC 原生 protocol v4](docs/md_wla_native_v4_controller.md) — 权威操作说明
-- [双机检查与分阶段启动](docs/md_wla_thor_robot_startup.md)
 - [Revo2 手部命令链](docs/md_wla_revo2_hand_control.md)
-- [模型切换说明](docs/model_switching.md)
 - [软件停止（G1 Job61877 控制器）](docs/md_wla_software_stop.md)
 - [只读 Web 监控页](docs/md_wla_web_viewer.md) — 身体/双手/相机/token 观测，无任何控制入口
 
@@ -802,7 +800,6 @@ python3 -B scripts/md_wla_hand_health.py --help
 
 历史与交接（记录当时状态，不是当前启动指令）：
 
-- [训练配置检查交接](docs/md_wla_training_config_check_handoff.md)
 - [本地归档索引](docs/archive_index.md) — 已删除历史文档、回执与本地物料的仓库外位置及恢复边界
 ## Canonical source and deployment layout
 
