@@ -2,13 +2,16 @@
 # Interpreter: uv-managed CPython 3.11. Originally this environment was built from
 # wheels under experiments/job61877-d2-local-20261009-r1/ (recovered-dependencies/attempt-06,
 # kernel-wheels/qwen35_fast_kernel_v2 and _v4_causalfix, runtime-build/). That tree was
-# deleted on 2026-10-14, so the wheels were rebuilt from uv's unpacked cache
-# (see runtime-deps/20261014-local-reference/receipt.json) and are the artifact of record.
-# They are rebuilt archives, not the original wheel bytes: internal RECORD hashes were
-# regenerated, and multi-tag wheels were reduced to their first functional tag.
+# deleted on 2026-10-14, so the wheels were rebuilt from uv's unpacked cache.
+# Their historical receipt was moved to the repository-external local archive listed
+# in docs/archive_index.md; it is no longer available at
+# runtime-deps/20261014-local-reference/receipt.json. The wheel directory itself was
+# not deleted. These are rebuilt archives, not the original wheel bytes: internal
+# RECORD hashes were regenerated, and multi-tag wheels were reduced to their first
+# functional tag.
 #   uv venv --python 3.11 .venv-md_wla-reference
 #   uv pip install --python .venv-md_wla-reference/bin/python --no-deps --no-index \
-#     --find-links runtime-deps/20261014-local-reference -r deploy/local-reference-runtime.txt
+#     --find-links runtime-deps/20261014-local-reference -r deploy/environments/local-reference-runtime.txt
 absl_py==2.5.0
 annotated_doc==0.0.5
 anyio==4.14.2

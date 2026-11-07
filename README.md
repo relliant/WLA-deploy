@@ -6,7 +6,7 @@
 正式控制器为 `md_wla-g1-controller-native-v4`，profile 为 `native_v4`。
 2026-10-30 的安装使用 **SONIC v1.1**：encoder 输入 1751、decoder 输入 994、token 64。
 已加入 `p/P` 保持手臂姿态、`[` 恢复，以及时钟续期和手部启动修复。
-二进制身份、备份与验证结果见 [部署回执](deploy/native-v4-pause-renewal-20261030.json)。
+二进制身份、备份与验证结果见 [部署回执](deploy/logs/diagnose/native-v4-pause-renewal-20261030.json)。
 **本次构建尚未物理验收**；2026-10-21 的身体交权与断流回退结论只属于当时的二进制。
 
 控制器按本地接收时间判断 token 新鲜度，无 token 时使用本地站立参考闭环，无总运行时限。
@@ -603,7 +603,7 @@ uv pip install --python .venv-md_wla-bridge/bin/python --no-deps -r deploy/bridg
   --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
 ```
 
-工作站参考与部署环境的清单见 `deploy/local-reference-runtime.txt`、`deploy/local-deploy-runtime.txt`。
+工作站参考与部署环境的清单见 `deploy/environments/local-reference-runtime.txt`、`deploy/environments/local-deploy-runtime.txt`；清单所述部分本地来源物料已清理，限制见文件头与[本地归档索引](docs/archive_index.md)。
 
 ## 代码同步与校验（工作站）
 
@@ -723,8 +723,9 @@ python3 -B scripts/md_wla_hand_health.py --help
 | `tests/` | 本地回归，不随部署发布 |
 | `assets/`、`native/`、`config/` | 来源固定的 SONIC 源码、原生扩展头文件、站点与来源配置 |
 | `deploy/` | 冻结依赖、映射资产、部署回执与历史服务模板 |
-| `runtime-deps/`、`releases/` | 依赖与已构建产物 |
-| `docs/` | 操作说明与历史交接记录 |
+| `runtime-deps/` | 本地依赖物料；部分历史回执已移至仓库外本地归档 |
+| `releases/` | 本地已构建产物目录（本次清理后工作树中不存在；部署主机上的 `releases/` 不受影响） |
+| `docs/` | 操作说明；已删除历史交接记录见 [本地归档索引](docs/archive_index.md) |
 | `deploy/g1/` | 工作站迁移归档、恢复工具与历史回退快照；版本以归档自身 manifest 为准 |
 
 主机侧 `tools/` 是代码副本，`assets/` / `releases/` 存载荷，`service/` 存锁和当前实例指针。
@@ -737,7 +738,7 @@ python3 -B scripts/md_wla_hand_health.py --help
 
 2026-10-30 安装的上一版控制器保存在 G1
 `assets/native-controller-rollback-20261030-pause-r1/`。回退前停止控制器并保留现有载荷，
-按 [部署回执](deploy/native-v4-pause-renewal-20261030.json) 核对目标版本。
+按 [部署回执](deploy/logs/diagnose/native-v4-pause-renewal-20261030.json) 核对目标版本。
 更早租约版本的控制器与 Python 入口必须配套恢复，见 [快照索引](deploy/g1/SNAPSHOTS.md)。
 
 ## 能力边界
@@ -801,8 +802,19 @@ python3 -B scripts/md_wla_hand_health.py --help
 
 历史与交接（记录当时状态，不是当前启动指令）：
 
-- [租约 guard 版本实现记录](docs/md_wla_controller.md)
-- [手部状态交接](docs/hand_status_handoff.md)
-- [部署交接](docs/md_wla_brainco_deployment_handoff.md)
 - [训练配置检查交接](docs/md_wla_training_config_check_handoff.md)
-- [清理记录](docs/cleanup_log.md)
+- [本地归档索引](docs/archive_index.md) — 已删除历史文档、回执与本地物料的仓库外位置及恢复边界
+## Canonical source and deployment layout
+
+Runtime implementation is authoritative under `src/md_wla_robot`, `src/md_wla_thor/{wla,gr00t}`, and `src/md_wla_common`. Stable board-side command names are thin wrappers from `entrypoints/g1` and `entrypoints/thor`; viewer frontend files are in `web/viewer`. Host delivery is selected only by `deploy/manifests/g1.json` and `deploy/manifests/thor.json`; sync materializes wrappers plus `tools/lib/` packages without recursively copying all source. Service templates and environment specifications/install helpers are in `deploy/services` and `deploy/environments`; the removed historical receipts are listed in `docs/archive_index.md`. Deployed `tools/*.py` command names remain the compatibility ABI. Offline verification does not imply hardware acceptance.
+
+Offline manifest operations do not contact a host:
+
+```bash
+python src/md_wla_deploy_kit/sync_deployment.py --host robot --list
+python src/md_wla_deploy_kit/sync_deployment.py --host thor --list
+python src/md_wla_deploy_kit/sync_deployment.py --host robot --export /new/g1-code-package
+python src/md_wla_deploy_kit/sync_deployment.py --host thor --export /new/thor-code-package
+```
+
+`--export` refuses an existing output and delegates build plus strict verification to `portable_deployment`; it contains only the manifest-selected code delivery candidate, not credentials, site configuration, models, runtime environments, or a complete recovery package. `--check` remains the read-only target comparison and requires an explicit absolute `--target-root` plus host transport options. Sync preflights the whole selected generation and writes nothing if any divergence, symlink ancestor, or stale temporary is refused.

@@ -45,7 +45,7 @@ UNIFIED_CAPABILITIES = {
     "source_diagnostic_only": True,
     "body_control_interlock": False,
 }
-BASELINE_BUNDLE = REPO / "deploy/g1/components/revo2-source.bundle"
+BASELINE_BUNDLE = REPO / "deploy/components/revo2-source.bundle"
 ROBOT_RUNTIME_PREFIX = "home/unitree/runtimes/cpython-3.10.20-linux-aarch64-gnu"
 HAND_VENV_PREFIX = "home/unitree/lsy/md_wla_deploy/runtime/hand/venv"
 CAMERA_VENV_PREFIX = "home/unitree/venvs/sonic-camera-native38-20261008"

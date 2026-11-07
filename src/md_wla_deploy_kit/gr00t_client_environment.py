@@ -63,25 +63,11 @@ MD_WLA_MODULES = (
     "deploy/brainco/wire.py",
     "models/action/codec.py",
 )
-RUNTIME_MODULES = (
-    "gr00t_official_client.py",
-    "md_wla_addresses.py",
-    "md_wla_body_control.py",
-    "md_wla_brainco_confirmed_mapping.py",
-    "md_wla_clock_probe.py",
-    "md_wla_continuous_control.py",
-    "md_wla_live_control.py",
-    "md_wla_observations.py",
-    "md_wla_plan_bridge.py",
-    "md_wla_revo2_live.py",
-    "md_wla_site.py",
-    "md_wla_stream_runtime.py",
-    "md_wla_thor_ops.py",
-    "md_wla_thor_start.py",
-    "md_wla_viewer_telemetry.py",
-    "run_entry.py",
-    "wla_model_selection.py",
-)
+RUNTIME_PACKAGES = ("md_wla_common", "md_wla_thor")
+COMPATIBILITY_MODULES = {
+    "md_wla_thor_start.py": "md_wla_thor.md_wla_thor_start",
+}
+
 
 
 def _copy(source: Path, target: Path) -> None:
@@ -215,8 +201,22 @@ def stage(
     projects.append(hand)
 
     runtime = staging / "md-wla-runtime"
-    for name in RUNTIME_MODULES:
-        _copy(REPO / "scripts" / name, runtime / name)
+    runtime_packages = []
+    for package_name in RUNTIME_PACKAGES:
+        source_root = REPO / "src" / package_name
+        for source in source_root.rglob("*.py"):
+            relative = source.relative_to(REPO / "src")
+            _copy(source, runtime / relative)
+        runtime_packages.extend(
+            str(path.relative_to(runtime)).replace("/", ".")
+            for path in (runtime / package_name).rglob("*")
+            if path.is_dir() and (path / "__init__.py").is_file()
+        )
+        runtime_packages.append(package_name)
+    for name, module in COMPATIBILITY_MODULES.items():
+        (runtime / name).write_text(
+            "import runpy\nrunpy.run_module(" + repr(module) + ", run_name='__main__')\n"
+        )
     _project(
         runtime,
         "md-wla-gr00t-runtime",
@@ -229,12 +229,12 @@ def stage(
             f"md-wla-client-runtime=={version}",
             f"revo2-control-client=={version}",
         ],
-        [],
+        sorted(set(runtime_packages)),
     )
     setup = runtime / "setup.py"
     setup.write_text(
         "from setuptools import setup\n"
-        f"setup(py_modules={list(Path(name).stem for name in RUNTIME_MODULES)!r})\n"
+        f"setup(py_modules={list(Path(name).stem for name in COMPATIBILITY_MODULES)!r})\n"
     )
     projects.append(runtime)
     return projects

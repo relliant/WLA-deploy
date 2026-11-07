@@ -1,0 +1,8 @@
+# Workstation deploy/orchestrator runtime (the md_wla_deploy D1 package).
+# Frozen 2026-10-14 from .venv-md_wla-deploy; interpreter CPython 3.14.6.
+# The package source tree in this repository is incomplete (src/md_wla_deploy holds
+# only adapters/). The former 40 KB wheel in local releases/ was deleted during the
+# 2026-11 cleanup and was not archived, so this pin alone cannot reproduce the
+# environment in place. The Thor deployment's remote wheels-r1/ path was not changed;
+# obtain and verify an authorized wheel source before installing this requirement.
+md-wla-deploy==0.1.0

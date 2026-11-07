@@ -7,8 +7,7 @@
 [双机检查与分阶段启动](md_wla_thor_robot_startup.md) 与
 [正式控制器操作说明](md_wla_native_v4_controller.md)。
 
-**2026-10-26 正式部署记录**：见
-[deploy/native-v4-deployment.json](../deploy/native-v4-deployment.json)。
+**2026-10-26 正式部署记录**已移至 [本地归档索引](archive_index.md) 所列仓库外本地归档。
 发布仍叫 `md_wla-g1-controller-native-v4`，二进制仍在 `assets/native-controller/`；
 新增身体目标只读遥测，不另建日常入口。**2026-10-30 起模型推理服务改为前台命令行进程**，
 不再由 systemd 管理：`md_wla-thor.service` 与旧 `md-wla-brainco-approved-r2.service`
@@ -135,7 +134,7 @@ gitignore；克隆仓库得不到它。
 
 ### 4.3 手部映射 → 跟代码一起走
 
-`deploy/md_wla_brainco_hand_mapping.json` 是 Thor 侧的 `ASSETS` 条目，与代码同批投递，
+`deploy/logs/diagnose/md_wla_brainco_hand_mapping.json` 是 Thor 侧的 `ASSETS` 条目，与代码同批投递，
 落在 `tools/` 里，因为入口按 `Path(__file__).with_name(...)` 找它。
 
 ---
@@ -150,7 +149,7 @@ gitignore；克隆仓库得不到它。
 | Thor 桥接 | `<thor>/.venv-md_wla-bridge` | 3.12（CPU） | 发送端、相机/观测订阅 | `deploy/bridge-runtime.txt` |
 | 手部代理 | `<robot>/runtime/hand/venv` | 3.10.20（随包） | 双手串口与租约 | 归档 |
 | 相机 | `<robot>/runtime/camera/venv` | 3.8 | RealSense 服务 | 归档 |
-| 工作站参考 | `.venv-md_wla-reference` | 3.11 | 本地跑训练侧检查 | `deploy/local-reference-runtime.txt` |
+| 工作站参考 | `.venv-md_wla-reference` | 3.11 | 本地跑训练侧检查 | `deploy/environments/local-reference-runtime.txt` |
 
 重建用 `uv`，命令写在每个清单文件的头部注释里。清单记录的是**已验证的精确版本**，
 不要用 `pip install -U` 顺手升级：`md_wla` 轮子版本决定支持哪个 bundle 契约
@@ -354,7 +353,7 @@ v2 的 build 输入明确选自 `deploy/g1/assets/`、`deploy/g1/deploy/site.jso
 | L5 | `--local-policy-engine-check` | encoder/decoder 与 CUDA graph 可加载 | 真的能站 |
 
 **没有一条命令能替代现场验收。** 当前验收范围只有「身体 token 交权与断流回退」，
-见 `deploy/g1/evidence/native-v4/ACCEPTANCE.md`；双手实际动作、`o`/`O` 停止、
+历史验收记录已移至 `docs/archive_index.md` 所列仓库外本地归档；双手实际动作、`o`/`O` 停止、
 长时间运行、跨机器人迁移都未验证。
 
 ---
@@ -407,7 +406,7 @@ v2 的 build 输入明确选自 `deploy/g1/assets/`、`deploy/g1/deploy/site.jso
 | 控制器行为（C++） | `src/md_wla_deploy_kit/prepare_native_v4.py` 等生成器 | 在机器人上重建 + `install-native-v4.sh` |
 | viewer 页面 | `scripts/viewer_static/` | `rsync` |
 | viewer 资产 / URDF 变了 | `prepare_viewer_assets.py` 重新生成 | `rsync` |
-| 手部映射 | `deploy/md_wla_brainco_hand_mapping.json` | `sync_deployment.py`（Thor） |
+| 手部映射 | `deploy/logs/diagnose/md_wla_brainco_hand_mapping.json` | `sync_deployment.py`（Thor） |
 | 端口 / 地址 | `scripts/md_wla_addresses.py`、`deploy/site.json` | `sync_deployment.py` |
 | 依赖版本 | `deploy/*-runtime.txt` + 重建 venv | `uv` |
 
@@ -450,3 +449,17 @@ v2 的 build 输入明确选自 `deploy/g1/assets/`、`deploy/g1/deploy/site.jso
 - [模型切换说明](model_switching.md) — 换 bundle
 - [只读 Web 监控页](md_wla_web_viewer.md) — viewer 与 CSV 回放
 - [迁移归档说明](../deploy/g1/README.md) — `deploy/g1/` 逐项内容
+## Canonical source and deployment layout
+
+Runtime implementation is authoritative under `src/md_wla_robot`, `src/md_wla_thor/{wla,gr00t}`, and `src/md_wla_common`. Stable board-side command names are thin wrappers from `entrypoints/g1` and `entrypoints/thor`; viewer frontend files are in `web/viewer`. Host delivery is selected only by `deploy/manifests/g1.json` and `deploy/manifests/thor.json`; sync materializes wrappers plus `tools/lib/` packages without recursively copying all source. Service templates and environment specifications/install helpers are in `deploy/services` and `deploy/environments`; removed historical receipts are listed in `archive_index.md`. Deployed `tools/*.py` command names remain the compatibility ABI. Offline verification does not imply hardware acceptance.
+
+Offline manifest operations do not contact a host:
+
+```bash
+python src/md_wla_deploy_kit/sync_deployment.py --host robot --list
+python src/md_wla_deploy_kit/sync_deployment.py --host thor --list
+python src/md_wla_deploy_kit/sync_deployment.py --host robot --export /new/g1-code-package
+python src/md_wla_deploy_kit/sync_deployment.py --host thor --export /new/thor-code-package
+```
+
+`--export` refuses an existing output and delegates build plus strict verification to `portable_deployment`; it contains only the manifest-selected code delivery candidate, not credentials, site configuration, models, runtime environments, or a complete recovery package. `--check` remains the read-only target comparison and requires an explicit absolute `--target-root` plus host transport options. Sync preflights the whole selected generation and writes nothing if any divergence, symlink ancestor, or stale temporary is refused.

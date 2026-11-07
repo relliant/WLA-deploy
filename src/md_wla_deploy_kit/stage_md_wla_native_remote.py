@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # The stop entry is repository code, not a per-candidate generated file: it is
 # synced to the host's tools/ directory by src/md_wla_deploy_kit/sync_deployment.py and takes
 # an explicit --binary path, so no code copy is left inside experiments/.
-STOP_ENTRY_PATH = Path(__file__).resolve().parents[2] / 'scripts' / 'stop_native.py'
+STOP_ENTRY_PATH = Path(__file__).resolve().parents[2] / 'entrypoints/g1/stop_native.py'
 
 
 REMOTE = r'''
