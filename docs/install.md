@@ -178,37 +178,55 @@ device; do not infer an aarch64 wheel from an x86 installation.
 
 ## 6. Thor GR00T client
 
-Use clean, pinned, separately authorized checkouts of:
+The ordinary-user input is one approved delivery directory, not four source checkouts. It contains
+exactly five client/runtime wheels, the dependency `requirements.txt`, and a v2
+`wheel-receipt.json`. Obtain the matching archive and its SHA-256 from the project owner through a
+trusted channel. There is currently no authorized public release URL; a locally built candidate is
+not a formal release, and the repository does not download or upload one automatically.
 
-- [NVIDIA Isaac-GR00T](https://github.com/NVIDIA/Isaac-GR00T)
-- [NVlabs GR00T-WholeBodyControl](https://github.com/NVlabs/GR00T-WholeBodyControl)
-- `mondo_wla` (private/authorization-gated as described above)
-- an authorized Revo2 source directory containing the reviewed `sonic_contract.py` and `safety.py`
-
-That fourth input is not present in a clean clone (the historical `assets/` path is ignored). Its
-source revision, permission and file hashes must come from the project owner; installation is
-blocked without them. The checked-in builder stages only client modules, builds five disjoint distributions, records
-source identities and SHA-256 wheel hashes, creates a 3.12 venv with `uv`, verifies every wheel,
-installs dependencies, and runs `uv pip check`:
+Keep the repository checkout because the entrypoints, helpers and viewer still run from it. The
+installer verifies the delivery files and the packaged `md_wla_common`/`md_wla_thor` source identity
+against that checkout; documentation-only edits do not change this identity. Verify before creating
+a venv, then install into a new Python 3.12 environment:
 
 ```bash
-GR00T_WHEELS=$(mktemp -d /tmp/md-wla-gr00t-wheels.XXXXXX)
-test ! -e .venv-md-wla-gr00t-client || { echo 'REFUSED: GR00T venv already exists' >&2; exit 1; }
-uv pip install --python python3.12 -r deploy/environments/gr00t-client.txt --dry-run
-python3.12 src/md_wla_deploy_kit/gr00t_client_environment.py \
-  --isaac /path/to/Isaac-GR00T \
-  --sonic /path/to/GR00T-WholeBodyControl \
-  --mondo-wla /path/to/authorized/mondo_wla \
-  --revo2 /path/to/authorized/revo2_control \
-  --output "$GR00T_WHEELS" \
-  --venv .venv-md-wla-gr00t-client \
-  --python python3.12
-.venv-md-wla-gr00t-client/bin/python -I -c \
-  'from gr00t.policy.server_client import PolicyClient; from gear_sonic.scripts.run_vla_inference import run_inference_loop; print("GR00T client imports OK")'
+cd "$MD_WLA_SOURCE_ROOT"
+uv python install 3.12
+GR00T_RELEASE=/path/to/gr00t-client-release
+(cd "$GR00T_RELEASE" && sha256sum -c gr00t-client.tar.gz.sha256)
+mkdir -p runtime-deps/wheels
+tar -xzf "$GR00T_RELEASE/gr00t-client.tar.gz" -C runtime-deps/wheels
+
+uv run --no-project --python 3.12 python \
+  src/md_wla_deploy_kit/gr00t_client_environment.py \
+  --output runtime-deps/wheels/gr00t-client --verify-only
+
+test ! -e .venv-md-wla-gr00t-client || {
+  echo 'REFUSED: GR00T venv already exists' >&2; exit 1;
+}
+uv run --no-project --python 3.12 python \
+  src/md_wla_deploy_kit/gr00t_client_environment.py \
+  --output runtime-deps/wheels/gr00t-client --install-only \
+  --venv .venv-md-wla-gr00t-client --python "$(uv python find 3.12)"
+source .venv-md-wla-gr00t-client/bin/activate
+uv pip check
+python -I -c \
+  'from gr00t.policy.server_client import PolicyClient; from gear_sonic.scripts.run_vla_inference import run_inference_loop; import md_wla_thor, revo2_control; print("GR00T client imports OK")'
+deactivate
 ```
 
-Do not reuse historical runtime wheels: they can shadow current source namespaces. The receipt
-records dirty state, but for a release all source checkouts must be clean and revisions approved.
+`--verify-only` itself performs no network or environment operation; `uv run --no-project` above
+only supplies the interpreter. The v2 receipt binds the included
+requirements, so `--requirements` cannot replace them. A legacy v1 receipt is supported only when
+an independently reviewed requirements file is supplied explicitly with `--requirements`; its
+dependencies remain unbound and the installer warns accordingly. Do not reuse packages without a
+supported receipt, and do not install this repository package into the GR00T client venv because it
+would overlap `md_wla_common` and `md_wla_thor`. Third-party dependencies are normally resolved by
+`uv` from the approved index, so this is not a complete offline dependency mirror.
+
+The four pinned source trees are needed only to build a delivery. Source authorization, explicit
+Revo2 input, candidate packaging and release checks are documented in
+[GR00T client release](gr00t_client_release.md).
 
 ## 7. GR00T model server
 

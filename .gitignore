@@ -48,3 +48,8 @@ assets/
 /artifacts/
 /deploy/logs/diagnose/
 /tests/
+!/tests/
+/tests/*
+!/tests/deploy_kit/
+/tests/deploy_kit/*
+!/tests/deploy_kit/test_gr00t_client_environment.py

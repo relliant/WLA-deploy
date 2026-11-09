@@ -33,44 +33,47 @@ python scripts/run_entry.py gr00t_official_client.py \
   --policy-host 127.0.0.1 --policy-port 5550 --publish-steps 8
 ```
 
-Thor uses an independent ordinary-wheel environment; it does not import either source
-checkout and does not use `PYTHONPATH`. Build a delivery directory on the build host with:
+Thor uses an independent ordinary-wheel environment and does not use `PYTHONPATH`. Ordinary
+users obtain an approved v2 client delivery containing five wheels, `requirements.txt`, and
+`wheel-receipt.json`; they do not need the four build source trees. The same repository checkout
+remains required for entrypoints/helpers and for matching the packaged `md_wla_common` and
+`md_wla_thor` code identity. There is currently no authorized public release URL. Local dirty-source
+candidate builds are not formal releases; see [GR00T client release](gr00t_client_release.md).
+
+Verify the archive against a SHA-256 obtained separately through a trusted channel, extract it as
+`runtime-deps/wheels/gr00t-client`, and run the repository installer without touching the old bridge
+environment or system Python:
 
 ```bash
-python3.12 src/md_wla_deploy_kit/gr00t_client_environment.py \
-  --isaac /path/to/Isaac-GR00T --sonic /path/to/GROOT-WholeBodyControl \
-  --mondo-wla /path/to/mondo_wla --output /new/empty/client-wheels
+cd ~/md_wla_brainco
+uv python install 3.12
+GR00T_RELEASE=/path/to/gr00t-client-release
+(cd "$GR00T_RELEASE" && sha256sum -c gr00t-client.tar.gz.sha256)
+mkdir -p runtime-deps/wheels
+tar -xzf "$GR00T_RELEASE/gr00t-client.tar.gz" -C runtime-deps/wheels
+uv run --no-project --python 3.12 python src/md_wla_deploy_kit/gr00t_client_environment.py \
+  --output runtime-deps/wheels/gr00t-client --verify-only
+test ! -e .venv-md-wla-gr00t-client || { echo 'REFUSED: environment exists' >&2; exit 1; }
+uv run --no-project --python 3.12 python src/md_wla_deploy_kit/gr00t_client_environment.py \
+  --output runtime-deps/wheels/gr00t-client --install-only \
+  --venv .venv-md-wla-gr00t-client --python "$(uv python find 3.12)"
+source .venv-md-wla-gr00t-client/bin/activate
+uv pip check
+python -I -c 'from gr00t.policy.server_client import PolicyClient; from gear_sonic.scripts.run_vla_inference import run_inference_loop; import md_wla_thor, revo2_control'
+deactivate
 ```
 
-The installer verifies every wheel against `wheel-receipt.json`, passes those exact wheel paths
-to pip with forced reinstall, then runs `pip check`. On Thor, deliver the already built wheel
-directory plus this installer, change to the deployment root, and run the following without
-touching the old bridge environment or system Python. No source checkouts are needed for
-`--install-only`; third-party dependencies are downloaded by pip (the delivery directory is
-not a complete offline dependency mirror). Thor aarch64 installation, `pip check`,
-isolated imports, startup help, and real loopback transport validation passed on 2026-11-05
-with wheel version `1.0.0+58caa12d7336`. The local evidence package and wheels were
-removed after verified repository-external archiving; see `docs/archive_index.md`.
-The deployed Thor environment was not changed. The official PolicyServer/PolicyClient
-served a fixed fake policy on loopback; eight decoded body rows matched the corresponding
-hand rows, the prompt was preserved, and the server stopped normally. No robot subscriptions
-or action sockets were created. The launcher is installed, all pre-existing Thor tools and
-the site hand mapping remain unchanged, and no physical acceptance is implied.
+The installer verifies the v2 receipt, its bound requirements, and every wheel before creating the
+new environment, then runs `uv pip check`. A v1 delivery is accepted only with an explicit reviewed
+`--requirements` file and remains dependency-unbound. Third-party dependencies are normally
+resolved online; this is not a complete offline mirror. Do not install this repository package into
+the client venv because its namespaces overlap the runtime wheel.
 
-```bash
-python3.12 /path/to/gr00t_client_environment.py \
-  --output /path/to/client-wheels --venv "$PWD/.venv-gr00t" --install-only
-.venv-gr00t/bin/python -m pip check
-```
-
-The direct-observation update was installed and verified on Thor on 2026-11-06 with
-all five wheels at `1.0.0+a36bbb962b9e`. The GR00T launcher was updated with its previous
-version backed up; the existing hand mapping and old WLA environment were not changed.
-The local evidence package and wheels were removed after verified repository-external
-archiving; see `docs/archive_index.md`. The deployed Thor environment was not changed. Isolated imports resolve entirely
-inside `.venv-gr00t`; the bundle-free parser and existing LiveSensors construction/cleanup
-passed with fake subscribers. Real loopback transport matched eight body/hand rows and
-stopped normally. These checks created no robot subscriptions or action sockets.
+Earlier Thor aarch64 installation, isolated-import, startup-help, and loopback tests used historical
+v1 wheel sets (`1.0.0+58caa12d7336` on 2026-11-05 and `1.0.0+a36bbb962b9e` on 2026-11-06).
+Those archived results remain evidence of those runs, not current downloadable releases or proof
+that a v2 package has passed ARM/GPU/physical acceptance. The fake loopback policy produced eight
+matching body/hand rows without robot subscriptions or action sockets; see `docs/archive_index.md`.
 
 The wheels contain the original Isaac PolicyClient modules, SONIC shared loop, camera wire
 schema, md_wla flat runtime modules, and Revo2 protocol modules. They intentionally exclude
