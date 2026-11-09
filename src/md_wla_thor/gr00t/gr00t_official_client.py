@@ -287,8 +287,9 @@ def run_existing_session_live(
     from gear_sonic.scripts.run_vla_inference import InferenceConfig, main as sonic_main
     from gr00t.policy.server_client import PolicyClient
     from md_wla_thor.md_wla_body_control import ConsoleCommands, ZmqBodySink
+    from md_wla_thor.md_wla_continuous_control import publish_viewer_sample, viewer_counters
     from md_wla_thor.md_wla_live_control import load_clock
-    from md_wla_thor.md_wla_plan_bridge import read_json
+    from md_wla_thor.md_wla_plan_bridge import read_json, save_json
     from md_wla_thor.md_wla_revo2_live import Revo2HandCommandSender
     from md_wla_thor.md_wla_stream_runtime import ShadowSource
 
@@ -301,7 +302,7 @@ def run_existing_session_live(
         now_ns=time.monotonic_ns(),
     )
     session = __import__("uuid").uuid4().hex
-    body = hands = source = policy = None
+    body = hands = source = policy = viewer = None
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gr00t-clock-renewal")
     pending = None
     warming = None
@@ -314,8 +315,31 @@ def run_existing_session_live(
     )
     pause_hands = None  # compatibility argument; body pause is diagnostic for hands
     cached_sample = None
+    latest_viewer_row = None
+    next_viewer_ns = 0
+    publication_paused = True
     cleanup_errors = []
     try:
+        if getattr(entry_args, "viewer", False):
+            from md_wla_common.md_wla_site import ROOT
+            from md_wla_thor.md_wla_viewer import ViewerServer, ViewerStore
+
+            requested = getattr(entry_args, "viewer_port", None)
+            if not requested:
+                raise ValueError("--viewer requires a resolved --viewer-port")
+            viewer = ViewerServer(
+                ViewerStore(),
+                port=requested,
+                bind=getattr(entry_args, "viewer_bind", "0.0.0.0"),
+                assets_root=getattr(entry_args, "viewer_assets", None) or ROOT / "assets/viewer",
+            )
+            viewer.start()
+            print("VIEWER_READ_ONLY " + viewer.url, flush=True)
+            print(
+                "VIEWER_READ_ONLY note: monitoring only; no control endpoint exists. "
+                "Bind is " + str(viewer.bind) + ".",
+                flush=True,
+            )
         body = ZmqBodySink(entry_args.body_bind, permit_actuation=True)
         if entry_args.permit_hand_actuation:
             hands = Revo2HandCommandSender(
@@ -348,6 +372,7 @@ def run_existing_session_live(
 
             def read_command(self):
                 nonlocal cached_sample, clock, pending, warming, next_probe, source
+                nonlocal next_viewer_ns, publication_paused
                 # The official main loop is the sole ZMQ/cache owner. The worker
                 # only consumes cached_sample through observation().
                 now = time.monotonic_ns()
@@ -359,6 +384,10 @@ def run_existing_session_live(
                 command = console.poll()
                 if command == "done" or (deadline_ns is not None and now >= deadline_ns):
                     raise KeyboardInterrupt
+                if command == "p":
+                    # SONIC toggles its scheduler state after read_command returns.
+                    # Mirror that transition for the pump-less viewer sample.
+                    publication_paused = not publication_paused
 
                 if (
                     refresh_clock is not None
@@ -402,28 +431,40 @@ def run_existing_session_live(
 
                 if hands is not None:
                     service_live_hands(source, hands, pause_hands, command, entry_args, now)
-                    if command in ("arm", "enable", "hold", "disarm"):
-                        return None
+                if viewer is not None and now >= next_viewer_ns:
+                    publish_viewer_sample(
+                        viewer,
+                        source,
+                        hands,
+                        latest_viewer_row,
+                        now,
+                        viewer_counters(None, body, hands),
+                        pump=None,
+                        publication_paused=publication_paused,
+                    )
+                    next_viewer_ns = now + 50_000_000
+                if hands is not None and command in ("arm", "enable", "hold", "disarm"):
+                    return None
                 return command
 
             def publish_action(self, motion, frame_index, left, right, action_index):
-                # Body and hands use the same official selected row. Hand permit is
-                # independent of body heartbeat and agent acknowledgement.
+                nonlocal latest_viewer_row
+                # Body, hands, and viewer use the same official selected row. Encode
+                # the body token once; packet_hex is only its read-only representation.
                 frame = int(np.asarray(frame_index).reshape(-1)[0])
-                body.send(
-                    encode_v4_packet(np.asarray(motion, dtype=np.float32).tolist(), frame)
-                )
+                packet = encode_v4_packet(np.asarray(motion, dtype=np.float32).tolist(), frame)
+                body.send(packet)
                 now = time.monotonic_ns()
+                latest_viewer_row = {
+                    "index": int(action_index),
+                    "frame_index": frame,
+                    "now_ns": now,
+                    "packet_hex": packet.hex(),
+                    "left_radians": np.asarray(left, dtype=np.float32).tolist(),
+                    "right_radians": np.asarray(right, dtype=np.float32).tolist(),
+                }
                 if hands is not None:
-                    hands.offer_row(
-                        {
-                            "index": int(action_index),
-                            "frame_index": frame,
-                            "now_ns": now,
-                            "left_radians": np.asarray(left, dtype=np.float32).tolist(),
-                            "right_radians": np.asarray(right, dtype=np.float32).tolist(),
-                        }
-                    )
+                    hands.offer_row(latest_viewer_row)
 
             def publish_initial_pose(self):
                 print("Initial pose remains owned by the robot console; no command sent.", flush=True)
@@ -468,6 +509,23 @@ def run_existing_session_live(
         close = getattr(policy, "close", None)
         if close is not None:
             cleanup(close)
+        if viewer is not None:
+            # Serialize history only after every action-producing resource stopped.
+            cleanup(viewer.close)
+
+            def save_viewer_history():
+                output = Path(entry_args.output)
+                output.mkdir(parents=True, exist_ok=True)
+                save_json(
+                    output / "viewer_history.json",
+                    {
+                        "schema": "md_wla.viewer_history.v1",
+                        "snapshot": viewer.store.snapshot(),
+                        **viewer.store.history(),
+                    },
+                )
+
+            cleanup(save_viewer_history)
         worker.shutdown(wait=False, cancel_futures=True)
         if cleanup_errors:
             print("GR00T cleanup errors: " + "; ".join(cleanup_errors), flush=True)

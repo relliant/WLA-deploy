@@ -196,12 +196,14 @@ def specialize(texts):
             '#include "../include/md_wla/body_observation.hpp"\n'
             '#include "../include/md_wla/stationary_reference.hpp"\n'
             '#include "../include/md_wla/sonic_v1_1_contract.hpp"\n'
-            '#include "../include/md_wla/arm_pause.hpp"')
+            '#include "../include/md_wla/arm_pause.hpp"\n'
+            '#include "../include/md_wla/source_handover.hpp"')
     replace("include/robot_parameters.hpp", "#include <array>",
             '#include <array>\n#include "md_wla/body_target_telemetry.hpp"')
     replace("include/robot_parameters.hpp", "struct MotorCommand {",
             "struct MotorCommand {\n"
-            "    md_wla::BodyTargetSample native_v4_decoded_target;\n")
+            "    md_wla::BodyTargetSample native_v4_decoded_target;\n"
+            "    bool native_v4_from_token = false;\n")
 
     # ------------------------------------------------------- hardware gains
     # Scaling is applied where the command is written, not where it is built, so
@@ -287,6 +289,7 @@ def specialize(texts):
     bool UpdateNativeV4ArmPause() {
       const auto* endpoint = dynamic_cast<const ZMQEndpointInterface*>(input_interface_.get());
       if (!endpoint || !native_v4_stationary_reference_) return true;
+      if (endpoint->TokenOperatorPaused()) native_v4_base_handover_.Cancel();
       std::lock_guard<std::mutex> lock(current_motion_mutex_);
       if (endpoint->TokenOperatorPaused() && !native_v4_arm_pause_.Active()) {
         const auto state = low_state_buffer_.GetDataWithTime();
@@ -312,44 +315,77 @@ def specialize(texts):
       return true;
     }
 
-    // One blend per source change. The origin is the last target actually written
-    // when it is still fresh, otherwise the measured pose: switching between a
-    // Thor token and the local reference must not step the arm targets.
-    // Legs/waist always receive this tick's policy output: blending their target
-    // against a frozen pose attenuates balance feedback for the entire ramp.
-    void PrepareNativeV4SourceTransition() {
-      const bool token_source = NativeV4TokenSourceActive();
+    // Resolve the transition from the source captured for this exact inference,
+    // after its first live target exists and before the command is buffered. This
+    // avoids racing an independent endpoint read against GatherInputInterfaceData.
+    // The command buffer is merely a fresh pre-transition command, not evidence
+    // that DDS accepted it; measured joints are the failover origin.
+    bool PrepareNativeV4SourceTransition(
+        md_wla::BodyTargetSource source,
+        const std::array<float, G1_NUM_MOTOR>& first_live) {
+      const bool token_source = source == md_wla::BodyTargetSource::kThorToken;
       if (!native_v4_source_known_) {
-        native_v4_source_known_ = true;
-        native_v4_last_token_source_ = token_source;
-        return;
+        // The first command may itself be Thor. Treat it as a local-to-Thor edge
+        // so it cannot silently publish an unblended token target.
+        if (!token_source) {
+          native_v4_source_known_ = true;
+          native_v4_last_token_source_ = false;
+          return true;
+        }
+      } else if (token_source == native_v4_last_token_source_) {
+        return true;  // chunk replacement and steady state are never filtered
       }
-      if (token_source == native_v4_last_token_source_) return;
-      native_v4_last_token_source_ = token_source;
+      if (!std::all_of(first_live.begin(), first_live.end(),
+                       [](float value) { return std::isfinite(value); })) {
+        native_v4_base_handover_.Cancel();
+        native_v4_blend_.reset();
+        StopForBodyControlFault("source_handover_live_target_nonfinite");
+        return false;
+      }
+
       std::array<float, G1_NUM_MOTOR> origin{};
-      const auto held = motor_command_buffer_.GetDataWithTime();
       const auto now = std::chrono::steady_clock::now();
-      bool fresh = held.data && held.timestamp <= now &&
-          now - held.timestamp < std::chrono::milliseconds(150);
-      if (fresh) {
-        origin = held.data->q_target;
-      } else {
+      const auto previous = motor_command_buffer_.GetDataWithTime();
+      bool valid = previous.data && previous.timestamp <= now &&
+          now - previous.timestamp < std::chrono::milliseconds(150);
+      if (valid) origin = previous.data->q_target;
+      if (!valid || !std::all_of(origin.begin(), origin.end(),
+                                 [](float value) { return std::isfinite(value); })) {
         const auto measured = low_state_buffer_.GetDataWithTime();
-        if (!measured.data || measured.timestamp > now ||
-            now - measured.timestamp > LOW_STATE_ABSENT_THRESHOLD) return;
-        for (int joint = 0; joint < G1_NUM_MOTOR; ++joint) {
-          origin[joint] = measured.data->motor_state()[joint].q();
-          if (!std::isfinite(origin[joint])) return;
+        valid = measured.data && measured.timestamp <= now &&
+            now - measured.timestamp <= LOW_STATE_ABSENT_THRESHOLD;
+        if (valid) {
+          for (int joint = 0; joint < G1_NUM_MOTOR; ++joint)
+            origin[joint] = measured.data->motor_state()[joint].q();
+          valid = std::all_of(origin.begin(), origin.end(),
+                              [](float value) { return std::isfinite(value); });
         }
       }
-      for (const auto value : origin)
-        if (!std::isfinite(value)) return;
+      if (!valid) {
+        native_v4_base_handover_.Cancel();
+        native_v4_blend_.reset();
+        StopForBodyControlFault("source_handover_origin_unavailable");
+        return false;
+      }
+      if (token_source && !native_v4_base_handover_.Begin(
+                              origin, first_live, native_v4_base_handover_seconds_)) {
+        native_v4_blend_.reset();
+        StopForBodyControlFault("source_handover_initialization_failed");
+        return false;
+      }
+      if (!token_source) native_v4_base_handover_.Cancel();
+      native_v4_source_known_ = true;
+      native_v4_last_token_source_ = token_source;
       native_v4_blend_.emplace();
       native_v4_blend_->Begin(origin, duration_);
-      // Never let a previous source's model permission outlive its target.
       native_v4_write_from_token_.store(false, std::memory_order_release);
-      std::cout << "[v4 profile] source=" << (token_source ? "thor_token" : "local_reference")
-                << " arm_blend=" << duration_ << "s base=live_policy" << std::endl;
+      std::cout << "[v4 profile] source="
+                << (token_source ? "thor_token" : "local_reference")
+                << " arm_blend=" << duration_
+                << "s base_offset_handover="
+                << (token_source ? native_v4_base_handover_seconds_ : 0.0)
+                << "s" << std::endl;
+      return true;
     }
 
     // One status line per second: without it an operator cannot tell a latched
@@ -445,7 +481,6 @@ def specialize(texts):
             "      // Emit the measured stream before any action dependency. This does\n"
             "      // not fill decoder history, release MotionSwitcher or authorize motors.\n"
             "      PublishNativeV4Observation();\n"
-            "      PrepareNativeV4SourceTransition();\n"
             "      ReportNativeV4Source();\n"
             "      if(!motor_startup_.Started()) {")
 
@@ -474,18 +509,10 @@ def specialize(texts):
           const auto written_ns = NativeV4SteadyNs();
           native_v4_write_ns_.store(written_ns, std::memory_order_release);
           native_v4_write_from_token_.store(
-              native_v4_from_token_.load(std::memory_order_acquire), std::memory_order_release);
+              mc->native_v4_from_token, std::memory_order_release);
           native_v4_body_targets_.RecordAccepted(
               dds_low_command, mc->native_v4_decoded_target, written_ns);
         }""")
-    # Preserve the original hand-heartbeat bookkeeping independently of the
-    # command-coherent attribution used only by the new target telemetry.
-    replace(MAIN,
-            "      auto& action_buffer = policy_engine_->GetActionBuffer();\n"
-            "      float* floatarr = action_buffer.data();",
-            "      auto& action_buffer = policy_engine_->GetActionBuffer();\n"
-            "      float* floatarr = action_buffer.data();\n"
-            "      native_v4_from_token_.store(!is_using_encoder_, std::memory_order_release);")
     # Source is captured on the control thread that assembled the inference
     # input, then carried in the same immutable MotorCommand as its target.
     replace(MAIN,
@@ -502,19 +529,31 @@ def specialize(texts):
             "          motor_command_tmp.q_target, NativeV4SteadyNs(),\n"
             "          native_v4_inference_index_++, native_v4_inference_source);\n"
             "      motor_command_tmp.native_v4_decoded_target = native_v4_decoded_target_;\n"
+            "      motor_command_tmp.native_v4_from_token =\n"
+            "          native_v4_inference_source == md_wla::BodyTargetSource::kThorToken;\n"
             "      if(pico_session_init_on_arm_ && !pose_policy_handover_started_\n")
     replace(MAIN,
             "      motor_command_tmp.q_target=pose_resume_handover_.Apply(motor_command_tmp.q_target,control_dt_);",
             "      motor_command_tmp.q_target=pose_resume_handover_.Apply(motor_command_tmp.q_target,control_dt_);\n"
+            "      const auto native_v4_live_target = motor_command_tmp.q_target;\n"
+            "      if (!PrepareNativeV4SourceTransition(\n"
+            "              native_v4_inference_source, native_v4_live_target)) return false;\n"
+            "      motor_command_tmp.q_target = native_v4_base_handover_.Apply(\n"
+            "          native_v4_live_target, control_dt_);\n"
             "      if (native_v4_blend_) {\n"
-            "        const auto live_policy_target = motor_command_tmp.q_target;\n"
-            "        motor_command_tmp.q_target=native_v4_blend_->Apply(live_policy_target,control_dt_);\n"
-            "        // Preserve every current leg/waist balance correction during the arm ramp.\n"
-            "        for (int joint = 0; joint < 15; ++joint)\n"
-            "          motor_command_tmp.q_target[joint] = live_policy_target[joint];\n"
+            "        const auto arm_blend_target = native_v4_blend_->Apply(\n"
+            "            native_v4_live_target, control_dt_);\n"
+            "        for (int joint = 15; joint < G1_NUM_MOTOR; ++joint)\n"
+            "          motor_command_tmp.q_target[joint] = arm_blend_target[joint];\n"
             "        if (!native_v4_blend_->Active()) native_v4_blend_.reset();\n"
             "      }\n"
-            "      motor_command_tmp.q_target = native_v4_arm_pause_.Apply(motor_command_tmp.q_target);")
+            "      motor_command_tmp.q_target = native_v4_arm_pause_.Apply(motor_command_tmp.q_target);\n"
+            "      if (!std::all_of(motor_command_tmp.q_target.begin(),\n"
+            "                       motor_command_tmp.q_target.end(),\n"
+            "                       [](float value) { return std::isfinite(value); })) {\n"
+            "        StopForBodyControlFault(\"source_handover_output_nonfinite\");\n"
+            "        return false;\n"
+            "      }")
 
     # The legacy combined state packet is published on the SAME ZMQ topic this
     # profile uses for its measured body observation, and it carries no
@@ -543,6 +582,8 @@ def specialize(texts):
     replace(MAIN, "    sonic::pico_session::PolicyHandover<G1_NUM_MOTOR> policy_handover_;",
             "    sonic::pico_session::PolicyHandover<G1_NUM_MOTOR> policy_handover_;\n"
             "    std::optional<sonic::pico_session::PolicyHandover<G1_NUM_MOTOR>> native_v4_blend_;\n"
+            "    md_wla::SourceHandover<G1_NUM_MOTOR> native_v4_base_handover_;\n"
+            "    static constexpr double native_v4_base_handover_seconds_ = 0.5;\n"
             "    std::shared_ptr<MotionSequence> native_v4_stationary_reference_;\n"
             "    md_wla::ArmPause native_v4_arm_pause_;\n"
             "    md_wla::BodyObservation native_v4_body_observation_;\n"
@@ -551,7 +592,6 @@ def specialize(texts):
             "    std::uint64_t native_v4_inference_index_ = 0;\n"
             "    std::atomic<std::int64_t> native_v4_write_ns_{0};\n"
             "    std::atomic<bool> native_v4_write_from_token_{false};\n"
-            "    std::atomic<bool> native_v4_from_token_{false};\n"
             "    md_wla::Ns native_v4_report_ns_ = 0;\n"
             "    bool native_v4_last_token_source_ = false;\n"
             "    bool native_v4_source_known_ = false;")
@@ -686,6 +726,10 @@ def specialize(texts):
     replace(MAIN, '"source_blend_seconds":3,',
             '"source_blend_seconds":3,"pause_key":"p","resume_key":"[",'
             '"pause_arms":"measured_position_hold",'
-            '"source_blend_scope":"arms_only","base_target_filter":"unfiltered_live_policy",')
+            '"source_blend_scope":"arms_3s_base_offset_0_5s_local_to_thor",'
+            '"base_target_filter":"bounded_source_handover_offset",'
+            '"base_source_handover_seconds":0.5,"base_source_handover_joints":"0:15",'
+            '"base_source_handover_trigger":"local_to_thor_only",'
+            '"base_source_handover_physical_balance_verified":false,')
 
     return texts

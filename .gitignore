@@ -53,3 +53,9 @@ assets/
 !/tests/deploy_kit/
 /tests/deploy_kit/*
 !/tests/deploy_kit/test_gr00t_client_environment.py
+!/tests/thor_ops/
+/tests/thor_ops/*
+!/tests/thor_ops/test_gr00t_viewer.py
+!/tests/native/
+/tests/native/*
+!/tests/native/test_native_v4_source_blend.py

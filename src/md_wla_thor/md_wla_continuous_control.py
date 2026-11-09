@@ -252,11 +252,15 @@ def viewer_counters(pump, sink, hands):
     }
 
 
-def publish_viewer_sample(viewer, source, hands, row, now, counters=None, *, pump=None):
+def publish_viewer_sample(
+    viewer, source, hands, row, now, counters=None, *, pump=None,
+    publication_paused=False,
+):
     """Push one coherent sample into the read-only store.
 
     Never raises: a viewer problem must not disturb body or hand publication.
-    Values that are absent stay absent rather than becoming zero.
+    Values that are absent stay absent rather than becoming zero. A runtime may
+    suppress its unpublished model row without misreporting the robot pause telemetry.
     """
     if viewer is None:
         return
@@ -295,7 +299,7 @@ def publish_viewer_sample(viewer, source, hands, row, now, counters=None, *, pum
             measured = None
         pause = getattr(getattr(source, 'sensors', None), 'body_operator_paused', None)
         paused = pause[0] if pause and 0 <= now - pause[1] < 500_000_000 else None
-        if paused:
+        if paused or publication_paused:
             model = None
         target_fields = body_target_fields(getattr(source, 'sensors', None), now)
         responses = getattr(pump, 'responses', None)

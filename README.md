@@ -87,8 +87,15 @@ python entrypoints/thor/md_wla_thor_start.py \
   --permit-body-actuation --viewer
 ```
 
-出现 `BODY_STREAM_PUBLISHING` 后在 **G1 按 `[`** 交权，并确认 `source=thor_token`。
-发布日志不是执行证明。viewer 默认使用 Thor 的 19077 端口，见 [监控说明](docs/md_wla_web_viewer.md)。
+WLA 出现 `BODY_STREAM_PUBLISHING` 后在 **G1 按 `[`** 交权，并确认 `source=thor_token`。
+GR00T 官方循环默认暂停发布；确认现场安全后，在 **Thor 输入 `p` 回车**恢复发布，再在 G1 按 `[` 交权。不要等待 WLA 专属的 `BODY_STREAM_PUBLISHING` 提示。
+发布日志不是执行证明。viewer 默认使用 Thor 的 19077 端口，启动后打印 `VIEWER_READ_ONLY`，见 [监控说明](docs/md_wla_web_viewer.md)。
+
+更新后的 GR00T 客户端复用同一 viewer：相机、身体实测/decoded target/DDS commanded，以及双手实测/模型选中行/sender 下发值。
+身体后两路需要 G1 提供有效的 `body_targets` 遥测；没有数据时显示不可用，不以 motion token 冒充关节角。
+WLA canonical body 和 WLA 推理计时面板在 GR00T 下不可用。
+**旧版已发布客户端不会因 checkout 更新自动获得此功能**；需要安装包含此改动的客户端，并同步 viewer 页面和生成资产（它们不包含在客户端 wheel 中）。
+viewer 只读，不改变动作使能、暂停或交权流程，也不是执行器到位确认。
 
 ### 示例：一次 WLA 双端启动
 

@@ -23,6 +23,44 @@ G1 hands  5561 ─┴─> ShadowSource (existing) ─┐
 model plan row ─────> InferencePump (existing)┘
 ```
 
+### GR00T live sender
+
+The GR00T live branch uses the same store, HTTP server and page. Its official
+SONIC loop replaces the WLA `InferencePump` in the diagram above: the source-owner
+loop samples existing sensor caches at up to 20 Hz, including while publication
+is paused. It does not add camera/body/hand subscriptions. Camera rendering in
+the browser remains approximately 5 Hz.
+
+The selected GR00T row supplies token telemetry and the six model-target channels
+per hand, without additional normalization or scaling. Body poses come from
+measured joints and optional robot-side decoded/DDS-commanded telemetry, **not**
+from the 64-dimensional motion token. The hand published stream comes from the
+sender's held targets, not a copy of the model-target stream. Missing or expired
+telemetry remains unavailable. Body target telemetry requires a compatible G1
+controller publishing `body_targets`; DDS write acceptance is not actuator acknowledgement.
+
+GR00T does not supply WLA canonical-body diagnostics or WLA pump timing, so those
+panels remain unavailable. Viewer sampling errors do not interrupt action
+publication; an explicitly requested viewer that cannot start prevents live
+startup. The page never changes the control enable, pause or hand-mode decisions.
+
+Add `--viewer` to the existing GR00T live command after installing a client
+containing this integration. The already-published older client release is not
+updated by changing the checkout. GR00T starts paused: follow the existing Thor
+`p` / G1 handover procedure, not WLA's `BODY_STREAM_PUBLISHING` log. Starting the
+viewer is not permission to start actuation.
+
+### Assets in an installed-client deployment
+
+The client wheel contains Python modules, **not** `web/viewer` or generated
+`assets/viewer`. Prepare and synchronize both resource directories separately,
+including the vendor bundle and licenses described below. A complete source
+checkout can resolve the page through `MD_WLA_SOURCE_ROOT`; an installed-client
+layout can set `MD_WLA_VIEWER_STATIC` to the absolute path of the synchronized
+`web/viewer` directory and pass `--viewer-assets` for the generated payload. The default payload is
+`MD_WLA_ROOT/assets/viewer`. Do not assume installing a wheel also installs these
+resources, or that a source change has updated an existing Thor installation.
+
 ## Generating the assets
 
 The payload is not committed. `assets/` is git-ignored, exactly like the model
