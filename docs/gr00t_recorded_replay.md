@@ -33,35 +33,19 @@ python scripts/run_entry.py gr00t_official_client.py \
   --policy-host 127.0.0.1 --policy-port 5550 --publish-steps 8
 ```
 
-Thor uses an independent ordinary-wheel environment and does not use `PYTHONPATH`. Ordinary
-users obtain an approved v2 client delivery containing five wheels, `requirements.txt`, and
-`wheel-receipt.json`; they do not need the four build source trees. The same repository checkout
-remains required for entrypoints/helpers and for matching the packaged `md_wla_common` and
-`md_wla_thor` code identity. There is currently no authorized public release URL. Local dirty-source
-candidate builds are not formal releases; see [GR00T client release](gr00t_client_release.md).
+Thor uses an independent ordinary-wheel environment and does not use `PYTHONPATH`. Ordinary users
+install the formal private Release
+[`gr00t-client-v1.0.0-834472eaa071`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-834472eaa071),
+which contains five wheels, `requirements.txt`, and `wheel-receipt.json`; they do not need the four
+build source trees. The repository must be clean and checked out at the matching tag/source
+`ca958ceef0a0e222252a649b7c9eaa609f08d645` for the packaged code-identity check.
 
-Verify the archive against a SHA-256 obtained separately through a trusted channel, extract it as
-`runtime-deps/wheels/gr00t-client`, and run the repository installer without touching the old bridge
-environment or system Python:
-
-```bash
-cd ~/md_wla_brainco
-uv python install 3.12
-GR00T_RELEASE=/path/to/gr00t-client-release
-(cd "$GR00T_RELEASE" && sha256sum -c gr00t-client.tar.gz.sha256)
-mkdir -p runtime-deps/wheels
-tar -xzf "$GR00T_RELEASE/gr00t-client.tar.gz" -C runtime-deps/wheels
-uv run --no-project --python 3.12 python src/md_wla_deploy_kit/gr00t_client_environment.py \
-  --output runtime-deps/wheels/gr00t-client --verify-only
-test ! -e .venv-md-wla-gr00t-client || { echo 'REFUSED: environment exists' >&2; exit 1; }
-uv run --no-project --python 3.12 python src/md_wla_deploy_kit/gr00t_client_environment.py \
-  --output runtime-deps/wheels/gr00t-client --install-only \
-  --venv .venv-md-wla-gr00t-client --python "$(uv python find 3.12)"
-source .venv-md-wla-gr00t-client/bin/activate
-uv pip check
-python -I -c 'from gr00t.policy.server_client import PolicyClient; from gear_sonic.scripts.run_vla_inference import run_inference_loop; import md_wla_thor, revo2_control'
-deactivate
-```
+Follow [Thor GR00T client installation](install.md#6-thor-gr00t-client) for the guarded authenticated
+download, external checksum verification, extraction to `runtime-deps/wheels/gr00t-client`, and
+installation. GitHub CLI comes from [cli.github.com](https://cli.github.com/) and requires access to
+the private repository. Do not copy credentials to Thor; downloading and verifying on an authorized
+workstation and then transferring the two assets is supported. Existing archives, extracted output,
+venvs, or dirty checkouts must not be overwritten.
 
 The installer verifies the v2 receipt, its bound requirements, and every wheel before creating the
 new environment, then runs `uv pip check`. A v1 delivery is accepted only with an explicit reviewed
@@ -71,9 +55,12 @@ the client venv because its namespaces overlap the runtime wheel.
 
 Earlier Thor aarch64 installation, isolated-import, startup-help, and loopback tests used historical
 v1 wheel sets (`1.0.0+58caa12d7336` on 2026-11-05 and `1.0.0+a36bbb962b9e` on 2026-11-06).
-Those archived results remain evidence of those runs, not current downloadable releases or proof
-that a v2 package has passed ARM/GPU/physical acceptance. The fake loopback policy produced eight
-matching body/hand rows without robot subscriptions or action sockets; see `docs/archive_index.md`.
+Those archived results remain evidence only of those runs. The formal v2 release separately passed
+aarch64 client acceptance with Python 3.12.3, uv 0.11.28, 22 distributions, `uv pip check`, 12
+isolated imports, the documented `PolicyClient` plus `run_inference_loop` smoke import, entrypoint
+`--help`, and 24 focused tests. This recorded evidence does not assert current Thor connectivity;
+no GPU inference or hardware/robot validation was performed. The historical fake loopback policy produced eight matching body/hand rows without robot
+subscriptions or action sockets; see `docs/archive_index.md`.
 
 The wheels contain the original Isaac PolicyClient modules, SONIC shared loop, camera wire
 schema, md_wla flat runtime modules, and Revo2 protocol modules. They intentionally exclude

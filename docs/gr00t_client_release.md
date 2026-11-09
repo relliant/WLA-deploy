@@ -4,11 +4,15 @@ This document is for maintainers who build the reduced GR00T client delivery. Or
 not need these four source trees; they install the resulting five-wheel directory as described in
 [Installation](install.md#6-thor-gr00t-client).
 
-A successful build is not permission to redistribute it. Some inputs are private or do not have
-redistribution terms recorded in this repository. At present there is no authorized public release
-URL. Until the project owner approves the source revisions, redistribution rights, target platform
-results, and delivery channel, label output as a **local candidate**, do not upload it, and do not
-publish a placeholder URL.
+A successful build is not by itself permission to redistribute it. The approved formal delivery is
+the private GitHub Release
+[`gr00t-client-v1.0.0-834472eaa071`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-834472eaa071),
+built from deployment source `ca958ceef0a0e222252a649b7c9eaa609f08d645`. Its assets are
+`gr00t-client-1.0.0-834472eaa071.tar.gz` and the external
+`gr00t-client-1.0.0-834472eaa071.tar.gz.sha256`. Ordinary authenticated download, checkout,
+checksum, extraction, and installation instructions are in [Installation](install.md#6-thor-gr00t-client).
+Any newly rebuilt output remains a **local candidate** until separately approved; do not upload it
+or describe it as the published release.
 
 ## 1. Inputs and boundaries
 

@@ -272,20 +272,43 @@ deactivate
 <details>
 <summary>展开 GR00T 安装命令（选择 GR00T 时执行）</summary>
 
-**① 客户端**：从项目维护者取得与本仓库版本匹配、已批准的交付包及归档 SHA-256，解包后目录应包含
-五个 wheel、`requirements.txt` 和 v2 `wheel-receipt.json`。当前仓库没有已获授权的公开下载地址；不要把本地候选包、
-占位 URL 或旧缓存当成正式发布。归档哈希必须通过可信渠道另行取得，包内 receipt 只能证明内部一致性。
+**① 客户端**：使用正式私有 Release
+[`gr00t-client-v1.0.0-834472eaa071`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-834472eaa071)，
+其源码为 `ca958ceef0a0e222252a649b7c9eaa609f08d645`。先安装
+[GitHub CLI](https://cli.github.com/) 并以有权访问私有仓库的账号认证；也可在已授权工作站下载并校验归档与校验文件，同时传入包含该 tag 的已验证源码 bundle；不要把凭据复制到 Thor。
+归档内含五个 wheel、`requirements.txt` 和 v2 `wheel-receipt.json`。
 
 ```bash
 cd ~/md_wla_brainco
-uv python install 3.12
-GR00T_RELEASE=/path/to/gr00t-client-release
-(cd "$GR00T_RELEASE" && sha256sum -c gr00t-client.tar.gz.sha256)
-mkdir -p runtime-deps/wheels
-tar -xzf "$GR00T_RELEASE/gr00t-client.tar.gz" -C runtime-deps/wheels
+test -z "$(git status --porcelain)" || { echo '仓库有未提交更改，停止'; exit 1; }
+git rev-parse --verify refs/tags/gr00t-client-v1.0.0-834472eaa071 >/dev/null 2>&1 || \
+  git fetch origin tag gr00t-client-v1.0.0-834472eaa071
+git checkout --detach gr00t-client-v1.0.0-834472eaa071
+test "$(git rev-parse HEAD)" = ca958ceef0a0e222252a649b7c9eaa609f08d645 || { echo '源码 commit 不匹配，停止'; exit 1; }
 
+test ! -e runtime-deps/wheels/gr00t-client && test ! -L runtime-deps/wheels/gr00t-client || { echo '交付目录已存在，停止以避免覆盖'; exit 1; }
+mkdir -p runtime-deps/wheels
+ARCHIVE=runtime-deps/wheels/gr00t-client-1.0.0-834472eaa071.tar.gz
+CHECKSUM="$ARCHIVE.sha256"
+test ! -L "$ARCHIVE" && test ! -L "$CHECKSUM" || { echo '归档路径不能是符号链接'; exit 1; }
+if test -e "$ARCHIVE" && test -e "$CHECKSUM"; then
+  echo '使用已从授权工作站传入的归档和校验文件'
+elif test -e "$ARCHIVE" || test -e "$CHECKSUM"; then
+  echo '归档或校验文件不完整，停止以避免覆盖'; exit 1
+else
+  gh auth status --hostname github.com
+  gh release download gr00t-client-v1.0.0-834472eaa071 \
+    --repo relliant/mondo-wla-deploy \
+    --pattern 'gr00t-client-1.0.0-834472eaa071.tar.gz' \
+    --pattern 'gr00t-client-1.0.0-834472eaa071.tar.gz.sha256' \
+    --dir runtime-deps/wheels
+fi
+(cd runtime-deps/wheels && sha256sum -c gr00t-client-1.0.0-834472eaa071.tar.gz.sha256) || exit 1
+tar -xzf runtime-deps/wheels/gr00t-client-1.0.0-834472eaa071.tar.gz -C runtime-deps/wheels || exit 1
+
+uv python install 3.12 || exit 1
 uv run --no-project --python 3.12 python src/md_wla_deploy_kit/gr00t_client_environment.py \
-  --output runtime-deps/wheels/gr00t-client --verify-only
+  --output runtime-deps/wheels/gr00t-client --verify-only || exit 1
 
 test ! -e .venv-md-wla-gr00t-client || { echo '环境已存在，停止以避免覆盖'; exit 1; }
 uv run --no-project --python 3.12 python src/md_wla_deploy_kit/gr00t_client_environment.py \
@@ -297,10 +320,10 @@ python -I -c 'from gr00t.policy.server_client import PolicyClient; from gear_son
 deactivate
 ```
 
-安装器先校验绑定的依赖清单、五个 wheel 和配套 checkout 运行代码身份，再创建新环境；普通用户不需要四份外部源码。
+安装器先校验绑定的依赖清单、五个 wheel 和匹配 tag 的运行代码身份，再创建新环境；普通用户不需要四份外部源码。
 **不要再向这个环境安装本仓库包**，以免重叠命名空间。`uv run --no-project` 只用于运行仓库安装器。
-旧 v1 包依赖未绑定，只有显式提供经审核的 `--requirements` 才允许兼容安装；优先取得 v2 包。
-维护者的四源码构建、候选归档和发布检查见 [GR00T 客户端发布说明](docs/gr00t_client_release.md)。
+旧 v1 receipt 只有显式提供经审核的 `--requirements` 才允许兼容安装；应优先使用上述 v2 正式发布包。
+维护者构建和发布检查见 [GR00T 客户端发布说明](docs/gr00t_client_release.md)。
 
 **② policy server：根据机器架构执行下面其中一块**，先确保 Isaac checkout 为已批准的固定版本。
 

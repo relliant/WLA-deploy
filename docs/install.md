@@ -178,28 +178,61 @@ device; do not infer an aarch64 wheel from an x86 installation.
 
 ## 6. Thor GR00T client
 
-The ordinary-user input is one approved delivery directory, not four source checkouts. It contains
+The ordinary-user input is the formal private GitHub Release
+[`gr00t-client-v1.0.0-834472eaa071`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-834472eaa071),
+built from deployment source `ca958ceef0a0e222252a649b7c9eaa609f08d645`. Its archive contains
 exactly five client/runtime wheels, the dependency `requirements.txt`, and a v2
-`wheel-receipt.json`. Obtain the matching archive and its SHA-256 from the project owner through a
-trusted channel. There is currently no authorized public release URL; a locally built candidate is
-not a formal release, and the repository does not download or upload one automatically.
+`wheel-receipt.json`. Install [GitHub CLI](https://cli.github.com/) and authenticate an account with
+access to the private repository. Do not copy credentials to Thor: an authorized workstation may
+download and verify both assets and prepare a verified source bundle containing the release tag,
+then transfer those files to Thor instead.
 
 Keep the repository checkout because the entrypoints, helpers and viewer still run from it. The
 installer verifies the delivery files and the packaged `md_wla_common`/`md_wla_thor` source identity
-against that checkout; documentation-only edits do not change this identity. Verify before creating
-a venv, then install into a new Python 3.12 environment:
+against the matching tag. Refuse dirty checkouts and existing output rather than overwriting them:
 
 ```bash
 cd "$MD_WLA_SOURCE_ROOT"
-uv python install 3.12
-GR00T_RELEASE=/path/to/gr00t-client-release
-(cd "$GR00T_RELEASE" && sha256sum -c gr00t-client.tar.gz.sha256)
-mkdir -p runtime-deps/wheels
-tar -xzf "$GR00T_RELEASE/gr00t-client.tar.gz" -C runtime-deps/wheels
+test -z "$(git status --porcelain)" || {
+  echo 'REFUSED: checkout has uncommitted changes' >&2; exit 1;
+}
+git rev-parse --verify refs/tags/gr00t-client-v1.0.0-834472eaa071 >/dev/null 2>&1 || \
+  git fetch origin tag gr00t-client-v1.0.0-834472eaa071
+git checkout --detach gr00t-client-v1.0.0-834472eaa071
+test "$(git rev-parse HEAD)" = ca958ceef0a0e222252a649b7c9eaa609f08d645 || {
+  echo 'REFUSED: deployment source commit does not match release' >&2; exit 1;
+}
 
+test ! -e runtime-deps/wheels/gr00t-client && \
+  test ! -L runtime-deps/wheels/gr00t-client || {
+  echo 'REFUSED: extracted GR00T delivery already exists' >&2; exit 1;
+}
+mkdir -p runtime-deps/wheels
+ARCHIVE=runtime-deps/wheels/gr00t-client-1.0.0-834472eaa071.tar.gz
+CHECKSUM="$ARCHIVE.sha256"
+test ! -L "$ARCHIVE" && test ! -L "$CHECKSUM" || {
+  echo 'REFUSED: archive paths must not be symbolic links' >&2; exit 1;
+}
+if test -e "$ARCHIVE" && test -e "$CHECKSUM"; then
+  echo 'Using archive and checksum transferred from an authorized workstation'
+elif test -e "$ARCHIVE" || test -e "$CHECKSUM"; then
+  echo 'REFUSED: archive/checksum pair is incomplete' >&2; exit 1
+else
+  gh auth status --hostname github.com
+  gh release download gr00t-client-v1.0.0-834472eaa071 \
+    --repo relliant/mondo-wla-deploy \
+    --pattern 'gr00t-client-1.0.0-834472eaa071.tar.gz' \
+    --pattern 'gr00t-client-1.0.0-834472eaa071.tar.gz.sha256' \
+    --dir runtime-deps/wheels
+fi
+(cd runtime-deps/wheels && sha256sum -c gr00t-client-1.0.0-834472eaa071.tar.gz.sha256) || exit 1
+tar -xzf runtime-deps/wheels/gr00t-client-1.0.0-834472eaa071.tar.gz \
+  -C runtime-deps/wheels || exit 1
+
+uv python install 3.12 || exit 1
 uv run --no-project --python 3.12 python \
   src/md_wla_deploy_kit/gr00t_client_environment.py \
-  --output runtime-deps/wheels/gr00t-client --verify-only
+  --output runtime-deps/wheels/gr00t-client --verify-only || exit 1
 
 test ! -e .venv-md-wla-gr00t-client || {
   echo 'REFUSED: GR00T venv already exists' >&2; exit 1;
@@ -224,9 +257,15 @@ supported receipt, and do not install this repository package into the GR00T cli
 would overlap `md_wla_common` and `md_wla_thor`. Third-party dependencies are normally resolved by
 `uv` from the approved index, so this is not a complete offline dependency mirror.
 
-The four pinned source trees are needed only to build a delivery. Source authorization, explicit
-Revo2 input, candidate packaging and release checks are documented in
+Ordinary users install the published archive and do not need the four pinned build source trees.
+Maintainer build and release checks are documented in
 [GR00T client release](gr00t_client_release.md).
+
+The published archive also passed aarch64 acceptance with Python 3.12.3 and uv 0.11.28: 22
+installed distributions, `uv pip check`, 12 isolated imports, the documented `PolicyClient` plus
+`run_inference_loop` smoke import, and entrypoint `--help` passed. Separately, 24 focused installer
+tests passed on the build host. This is recorded client acceptance only; it does not assert current Thor connectivity, GPU inference, or
+hardware/robot validation.
 
 ## 7. GR00T model server
 
