@@ -1,32 +1,27 @@
 #!/usr/bin/env bash
-# Minimal Thor live entry: the deployed Revo2 bundle and both actuation permits
-# are fixed here, so the operator only types the instruction (and optionally a
-# duration).
-#
-#   bash tools/md_wla_thor_live.sh '<instruction>'
-#   bash tools/md_wla_thor_live.sh '<instruction>' 110
-#   bash tools/md_wla_thor_live.sh '<instruction>' 110 --observation-lease-ms 800
-#   MD_WLA_BUNDLE=releases/md_wla-revo2-job76385-step1000/bundle \
-#     bash tools/md_wla_thor_live.sh '<instruction>' 0
-#
-# The permits are spelled out on purpose: they are the operator's consent for the
-# body stream and the hands, so they live in a reviewed file instead of being
-# implied by a convenience flag. Anything after the instruction and duration is
-# forwarded verbatim to md_wla_thor_start.py. Run it on Thor; it activates the
-# bridge environment itself and needs no other setup.
-#
-# The bundle is the one exception: it names which trained model this run drives,
-# so it changes whenever the model service changes. It stays a reviewed default
-# and is overridden per run with MD_WLA_BUNDLE instead of being edited here. A
-# run whose bundle differs from the model service's receipt is refused by the
-# bridge before any action is published, so this can never silently pair a
-# policy with another model's normalization.
+# Minimal Thor live entry. Safety-relevant permits remain explicit below.
 set -euo pipefail
-root=${MD_WLA_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source_layout=false
+if [ -d "$script_dir/../../src/md_wla_thor" ]; then
+  source_root=$(cd "$script_dir/../.." && pwd)
+  source_layout=true
+else
+  source_root=$(cd "$script_dir/.." && pwd)
+fi
+root=${MD_WLA_ROOT:-$source_root}
+if [ ! -d "$root" ]; then
+  echo "MD_WLA_ROOT is not an existing directory: $root" >&2
+  exit 1
+fi
+export MD_WLA_ROOT=$root
+if $source_layout && [ -z "${MD_WLA_SOURCE_ROOT:-}" ]; then
+  export MD_WLA_SOURCE_ROOT=$source_root
+fi
 
 instruction=${1:-}
 if [ -z "$instruction" ]; then
-  echo "usage: bash tools/md_wla_thor_live.sh '<instruction>' [duration_s] [extra args]" >&2
+  echo "usage: bash md_wla_thor_live.sh '<instruction>' [duration_s] [extra args]" >&2
   exit 2
 fi
 shift
@@ -36,12 +31,25 @@ if [ $# -gt 0 ] && [[ $1 =~ ^[0-9]+([.][0-9]+)?$ ]]; then
   shift
 fi
 
-cd "$root"
-# shellcheck disable=SC1091
-source .venv-md_wla-bridge/bin/activate
-bundle=${MD_WLA_BUNDLE:-releases/md_wla-revo2-job76639-step540/bundle}
+# New checkout environment first; retain the deployed bridge name as fallback.
+python=${MD_WLA_THOR_PYTHON:-}
+if [ -z "$python" ]; then
+  for candidate in "$root/.venv-md-wla-thor-bridge/bin/python" \
+                   "$root/.venv-md_wla-bridge/bin/python"; do
+    if [ -x "$candidate" ]; then python=$candidate; break; fi
+  done
+fi
+if [ -z "$python" ] || [ ! -x "$python" ]; then
+  echo "missing Thor bridge interpreter; set MD_WLA_THOR_PYTHON or create $root/.venv-md-wla-thor-bridge" >&2
+  exit 1
+fi
+bundle=${MD_WLA_BUNDLE:-}
+if [ -z "$bundle" ]; then
+  echo "MD_WLA_BUNDLE must name the installed model bundle" >&2
+  exit 1
+fi
 echo "[live] bundle=${bundle} duration=${duration}s extra=${*:-none}" >&2
-exec python tools/run_entry.py md_wla_thor_start.py \
+exec "$python" -I -m md_wla_thor.md_wla_thor_start \
   --bundle "$bundle" \
   --instruction "$instruction" \
   --duration-s "$duration" \

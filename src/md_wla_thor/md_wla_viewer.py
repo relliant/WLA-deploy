@@ -36,8 +36,9 @@ import time
 import zlib
 from urllib.parse import parse_qs, urlsplit
 
-ROOT = Path(os.environ.get('MD_WLA_ROOT', Path.cwd())).resolve()
-STATIC_ROOT = Path(os.environ.get('MD_WLA_VIEWER_STATIC', ROOT / 'tools/web/viewer')).resolve()
+from md_wla_common.md_wla_site import ROOT, viewer_static_root
+
+STATIC_ROOT = viewer_static_root()
 DEFAULT_ASSETS_ROOT = ROOT / 'assets/viewer'
 DEFAULT_PORT_OFFSET = 1000
 MAX_HISTORY_ROWS = 3000

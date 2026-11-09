@@ -27,7 +27,11 @@ from md_wla_common.md_wla_site import ROOT, settings
 
 WORKSPACE = str(ROOT)
 HAND_ROOT = WORKSPACE + "/runtime/hand"
-VENV_PYTHON = HAND_ROOT + "/venv/bin/python"
+VENV_PYTHON = str(Path(os.environ.get(
+    'MD_WLA_G1_HAND_PYTHON',
+    str(ROOT / '.venv-md-wla-g1-hand/bin/python')
+    if (ROOT / '.venv-md-wla-g1-hand/bin/python').is_file()
+    else HAND_ROOT + "/venv/bin/python")).expanduser().resolve())
 CHECKOUT = HAND_ROOT + "/revo2-sonic-integration"
 RUN_ROOT = HAND_ROOT + "/runs"
 COMMAND_ENDPOINT = with_port('127.0.0.1', HAND_COMMAND_PORT)

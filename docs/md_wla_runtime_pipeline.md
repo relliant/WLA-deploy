@@ -4,7 +4,7 @@
 最后变成电机力矩，中间每一步的输入输出是什么形状、什么单位、由谁转换。**
 
 不讲仓库目录结构（那是 [部署链路分析](md_wla_deployment_chain.md)），也不讲怎么启动
-（那是 [README 快速开始](../README.md#快速开始)）。
+（那是 [README 快速开始](../README.md#quickstart)）。
 
 > **版本边界（2026-11-05）：** 下文身体接收端的 hold-last 语义需要重新构建并安装新版
 > native_v4；本次仅修改源码，不代表 G1 已更新。旧二进制仍执行原 token 超时回退。
@@ -527,7 +527,7 @@ viewer 单独显示 raw 数值、plan row、年龄及 active/inactive。当前 b
 ## 16. 相关文档
 
 - [部署链路分析](md_wla_deployment_chain.md) — 五层投递与验证
-- [README 快速开始](../README.md#快速开始) — 现场逐步操作
+- [README 快速开始](../README.md#quickstart) — 现场逐步操作
 - [正式控制器：SONIC 原生 protocol v4](md_wla_native_v4_controller.md) — 控制语义
 - [Revo2 手部命令链](md_wla_revo2_hand_control.md) — 手部契约与租约
 - [只读 Web 监控页](md_wla_web_viewer.md) — 观测与 CSV 回放

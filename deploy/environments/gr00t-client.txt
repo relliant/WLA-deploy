@@ -1,0 +1,20 @@
+# Thor CPU-only GR00T client dependency closure. Python 3.12.
+# First-party client wheels are built and hash-verified by
+# src/md_wla_deploy_kit/gr00t_client_environment.py.
+av==15.1.0
+docstring-parser==0.18.0
+markdown-it-py==4.2.0
+mdurl==0.1.2
+msgpack==1.1.0
+msgpack-numpy==0.4.8
+numpy==1.26.4
+opencv-python-headless==4.11.0.86
+pyarrow==24.0.0
+pygments==2.21.0
+pyyaml==6.0.3
+pyzmq==27.0.1
+rich==15.0.0
+shtab==1.13.0
+typeguard==4.6.0
+typing-extensions==4.16.0
+tyro==0.9.35

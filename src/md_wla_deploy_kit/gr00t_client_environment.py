@@ -16,11 +16,21 @@ import subprocess
 import tempfile
 
 
+EXPECTED_WHEEL_DISTRIBUTIONS = {
+    "gear_sonic_gr00t_client",
+    "isaac_gr00t_policy_client",
+    "md_wla_client_runtime",
+    "md_wla_gr00t_runtime",
+    "revo2_control_client",
+}
+
+
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_ISAAC = REPO.parent / "Isaac-GR00T"
 DEFAULT_SONIC = REPO.parent / "GROOT-WholeBodyControl"
 DEFAULT_MONDO_WLA = REPO.parent / "mondo_wla"
 DEFAULT_REVO2 = REPO / "assets/agx-sonic-source-20261012-r1/revo2/src/revo2_control"
+DEFAULT_REQUIREMENTS = REPO / "deploy/environments/gr00t-client.txt"
 MD_WLA_MODULES = (
     "contracts/actions.py",
     "contracts/state.py",
@@ -275,8 +285,9 @@ def build(args) -> dict:
             "1.0.0+placeholder",
         )
         for project in staged:
+            source_digest.update(project.name.encode() + b"\0")
             for path in sorted(project.rglob("*")):
-                if path.is_file() and path.name != "pyproject.toml":
+                if path.is_file():
                     source_digest.update(str(path.relative_to(project)).encode() + b"\0")
                     source_digest.update(path.read_bytes())
         version = f"1.0.0+{source_digest.hexdigest()[:12]}"
@@ -303,7 +314,14 @@ def build(args) -> dict:
                 check=True,
             )
     wheels = sorted(output.glob("*.whl"))
+    wheel_distributions = {wheel.name.split("-", 1)[0] for wheel in wheels}
+    if (len(wheels) != len(EXPECTED_WHEEL_DISTRIBUTIONS)
+            or wheel_distributions != EXPECTED_WHEEL_DISTRIBUTIONS):
+        raise SystemExit(
+            "unexpected wheel set: " + ", ".join(sorted(wheel_distributions))
+        )
     receipt = {
+        "schema": "md_wla.gr00t_client_wheels.v1",
         "sources": {
             "isaac": _source_identity(args.isaac.resolve()),
             "sonic": _source_identity(args.sonic.resolve()),
@@ -322,36 +340,70 @@ def build(args) -> dict:
     (output / "wheel-receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     (output / "requirements.txt").write_text(
         "# Install with gr00t_client_environment.py --venv; hashes are verified "
-        "from wheel-receipt.json before explicit wheel paths are passed to pip.\n"
+        "from wheel-receipt.json before explicit wheel paths are passed to uv.\n"
     )
     return receipt
 
 
 def install(args) -> None:
-    python = args.venv.resolve() / "bin/python"
-    if not python.exists():
-        subprocess.run([args.python, "-m", "venv", str(args.venv)], check=True)
+    venv = args.venv.resolve()
+    python = venv / "bin/python"
     receipt = json.loads((args.output.resolve() / "wheel-receipt.json").read_text())
+    if receipt.get("schema") != "md_wla.gr00t_client_wheels.v1":
+        raise SystemExit("unsupported or missing wheel receipt schema")
+    names = set(receipt.get("wheels", {}))
+    if any(Path(name).name != name or not name.endswith(".whl") for name in names):
+        raise SystemExit("unsafe wheel name in receipt")
+    distributions = {name.split("-", 1)[0] for name in names}
+    if (len(names) != len(EXPECTED_WHEEL_DISTRIBUTIONS)
+            or distributions != EXPECTED_WHEEL_DISTRIBUTIONS):
+        raise SystemExit("receipt does not contain exactly one of each expected wheel")
     for name, expected in receipt["wheels"].items():
         wheel = args.output.resolve() / name
+        if not wheel.is_file():
+            raise SystemExit(f"wheel missing: {name}")
         observed = hashlib.sha256(wheel.read_bytes()).hexdigest()
         if observed != expected:
             raise SystemExit(f"wheel hash mismatch: {name}")
-    verified_wheels = [str(args.output.resolve() / name) for name in sorted(receipt["wheels"])]
+    if python.exists():
+        conflict_check = subprocess.run(
+            [
+                args.uv,
+                "pip",
+                "show",
+                "--python",
+                str(python),
+                "md-wla-deployment",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if conflict_check.returncode == 0:
+            raise SystemExit(
+                "target venv already contains md-wla-deployment; use a fresh GR00T venv"
+            )
+    else:
+        subprocess.run([args.uv, "venv", "--python", args.python, str(venv)], check=True)
+    verified_wheels = [str(args.output.resolve() / name) for name in sorted(names)]
+    install_argv = [
+        args.uv,
+        "pip",
+        "install",
+        "--python",
+        str(python),
+        "--upgrade",
+        "--force-reinstall",
+        "--only-binary=:all:",
+    ]
+    requirements = getattr(args, "requirements", DEFAULT_REQUIREMENTS)
+    if requirements:
+        install_argv.extend(["--requirements", str(Path(requirements).resolve())])
+    install_argv.extend(verified_wheels)
     subprocess.run(
-        [
-            str(python),
-            "-m",
-            "pip",
-            "install",
-            "--upgrade",
-            "--force-reinstall",
-            "--only-binary=:all:",
-            *verified_wheels,
-        ],
+        install_argv,
         check=True,
     )
-    subprocess.run([str(python), "-m", "pip", "check"], check=True)
+    subprocess.run([args.uv, "pip", "check", "--python", str(python)], check=True)
 
 
 def main(argv=None) -> int:
@@ -364,6 +416,8 @@ def main(argv=None) -> int:
     parser.add_argument("--venv", type=Path)
     parser.add_argument("--install-only", action="store_true")
     parser.add_argument("--python", default="python3.12")
+    parser.add_argument("--uv", default="uv")
+    parser.add_argument("--requirements", type=Path, default=DEFAULT_REQUIREMENTS)
     args = parser.parse_args(argv)
     if args.install_only:
         if not args.venv:

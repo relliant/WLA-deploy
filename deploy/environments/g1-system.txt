@@ -1,0 +1,6 @@
+# G1 system/camera role input, not a complete device image.
+# Interpreter: the device-provided CPython 3.8 matching Unitree and RealSense ABI.
+# unitree_sdk2py and pyrealsense2 must come from the approved G1 image/SDK and are
+# intentionally not named here: substituting arbitrary PyPI wheels is unsafe.
+msgpack>=1,<2
+pyzmq>=25,<28

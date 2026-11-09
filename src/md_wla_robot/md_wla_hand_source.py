@@ -120,9 +120,8 @@ def _checkout_contract_validator():
     is absent (for example in a small test environment), callers use the strict
     local validator rather than accidentally importing an old installed package.
     """
-    root = Path(os.environ.get(
-        "MD_WLA_ROOT", str(Path.cwd()))).resolve()
-    source = root / "runtime" / "hand" / "revo2-sonic-integration" / "src"
+    from md_wla_common.md_wla_site import ROOT
+    source = ROOT / "runtime" / "hand" / "revo2-sonic-integration" / "src"
     expected = source / "revo2_control" / "sonic_contract.py"
     if not expected.is_file():
         return None

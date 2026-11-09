@@ -14,11 +14,12 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from md_wla_common.md_wla_addresses import CAMERA_PORT, HAND_FEEDBACK_PORT, ROBOT_ADDRESS, ipv4, with_port
+from md_wla_common.md_wla_site import ROOT
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=Path('/home/nvidia/lsy/md_wla_depoly/g1_brainco'))
+    parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--robot-address', type=ipv4,
                         help='explicit IPv4 of the robot wires to observe (default: ' + ROBOT_ADDRESS + ')')
     args = parser.parse_args()

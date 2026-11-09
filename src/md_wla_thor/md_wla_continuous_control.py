@@ -25,6 +25,7 @@ from md_wla_thor.md_wla_plan_bridge import BridgeError, SECOND_NS, read_json, sa
 from md_wla_thor.md_wla_revo2_live import Revo2HandCommandSender
 from md_wla_thor.md_wla_stream_runtime import InferencePump, ShadowSource, history_not_ready_types
 from md_wla_thor.md_wla_viewer_telemetry import body_target_fields, canonical_body_row
+from md_wla_common.md_wla_site import ROOT
 
 # Protocol-v4 body payload: a fixed 1280-byte JSON header holds the lease
 # metadata, so the token always starts at the same offset behind the topic.
@@ -347,7 +348,7 @@ def run(args, *, selection, refresh_clock):
         viewer = ViewerServer(ViewerStore(), port=requested,
                               bind=getattr(args, 'viewer_bind', '0.0.0.0'),
                               assets_root=getattr(args, 'viewer_assets', None)
-                              or (Path(os.environ.get('MD_WLA_ROOT', Path.cwd())).resolve() / 'assets/viewer'))
+                              or ROOT / 'assets/viewer')
         viewer.start()
         print('VIEWER_READ_ONLY ' + viewer.url, flush=True)
         print('VIEWER_READ_ONLY note: monitoring only; no control endpoint exists. '

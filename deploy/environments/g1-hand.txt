@@ -1,0 +1,5 @@
+# G1 Revo2 hand role input. Requires exactly CPython 3.10.
+# The authorized Revo2 SDK/source must be installed separately; no public package
+# source or compatible platform wheel is known, so it is not fabricated here.
+msgpack>=1,<2
+pyzmq>=25,<28

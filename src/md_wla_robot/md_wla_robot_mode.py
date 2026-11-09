@@ -19,15 +19,22 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import json
+import os
 import subprocess
 import sys
+
+from md_wla_common.md_wla_site import ROOT
 
 DEFAULT_INTERFACE = 'eth1'
 MOTION_SWITCHER_TIMEOUT_S = 5.0
 # The body controller publishes BODY diagnostic state on this port. The existing
 # hand venv interpreter is used because it has the required zmq+msgpack packages.
-WORKSPACE = Path('/home/unitree/lsy/md_wla_deploy')
-HAND_PYTHON = WORKSPACE / 'runtime/hand/venv/bin/python'
+WORKSPACE = ROOT
+HAND_PYTHON = Path(os.environ.get(
+    'MD_WLA_G1_HAND_PYTHON',
+    str((WORKSPACE / '.venv-md-wla-g1-hand/bin/python')
+        if (WORKSPACE / '.venv-md-wla-g1-hand/bin/python').is_file()
+        else WORKSPACE / 'runtime/hand/venv/bin/python'))).expanduser().resolve()
 BODY_HEARTBEAT_ENDPOINT = 'tcp://127.0.0.1:5557'
 BODY_HEARTBEAT_TOPIC = 'sonic_body_control'
 BODY_HEARTBEAT_TIMEOUT_S = 3.0

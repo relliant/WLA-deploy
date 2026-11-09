@@ -24,8 +24,7 @@ from datetime import datetime, timezone
 # by path exactly like run_entry.py does.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from md_wla_common.md_wla_addresses import BODY_OBSERVATION_PORT, BODY_TOKEN_PORT, THOR_ADDRESS, ipv4, parse_ipv4
-
-ROOT = Path('/home/unitree/lsy/md_wla_deploy')
+from md_wla_common.md_wla_site import ROOT
 # Promoted runtime payloads. They live under ROOT/assets/ (with a promotion.json
 # recording provenance and hashes) so that the whole experiments/ directory can be
 # deleted at any time without breaking this entry.

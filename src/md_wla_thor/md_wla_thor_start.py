@@ -5,11 +5,11 @@ Requires an operator-supplied instruction verbatim and explicit acknowledgement
 of host-observed diagnostic timestamps and a CONDITIONAL 100 ppm drift bound.
 Uses the explicitly selected compatible model and dispatches by its contract; never
 starts a model/controller, changes services, opens serial devices or automatically arms.
-Without an explicit permission this entry only observes and infers. Both contracts
-accept only the user-confirmed identity hand mapping deployed as
-md_wla_brainco_hand_mapping.json beside this script; the Revo2 contract additionally
-publishes revo2.command.v3 hand targets, and only under --permit-hand-actuation after
-the operator types arm and then enable (see docs/md_wla_revo2_hand_control.md).
+Without --permit-body-actuation this entry only observes and infers. Live actuation
+includes hand targets by default; --no-permit-hand-actuation disables hand publishing.
+Both contracts accept only the user-confirmed identity hand mapping. Revo2 hand
+commands do not wait for the robot's body handover key (see
+docs/md_wla_revo2_hand_control.md).
 The robot controller must already advertise action_session_matching=false.
 All inputs, clock evidence and reports are new files below experiments.
 """
@@ -62,13 +62,12 @@ from md_wla_thor.md_wla_plan_bridge import (
     save_json,
     validate_receipt,
 )
-from md_wla_common.md_wla_site import settings
+from md_wla_common.md_wla_site import ROOT, hand_mapping_path, settings
 import md_wla_thor.md_wla_stream_runtime as runtime
 from md_wla_thor.wla.wla_model_selection import ModelSelection, load_selection
 
 
-ROOT = Path('/home/nvidia/lsy/md_wla_depoly/g1_brainco')
-HAND_MAPPING = Path(os.environ.get('MD_WLA_HAND_MAPPING', ROOT / 'tools/md_wla_brainco_hand_mapping.json')).resolve()
+HAND_MAPPING = hand_mapping_path()
 def sources(robot_address=ROBOT_ADDRESS):
     """The three robot wires this host reads, at the operator's address.
 
@@ -435,8 +434,10 @@ def main(argv=None):
     parser.add_argument('--gr00t-policy-host',
                         help='use the official GR00T PolicyClient loop with the existing live session')
     parser.add_argument('--gr00t-policy-port', type=int, default=5550)
-    parser.add_argument('--permit-hand-actuation', action='store_true',
-                        help='publish fresh Revo2 hand targets during live body actuation; ignored '
+    parser.add_argument('--permit-hand-actuation', action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help='publish fresh Revo2 hand targets during live body actuation '
+                             '(default: enabled; --no-permit-hand-actuation disables); ignored '
                              'by capture mode and requires --permit-body-actuation')
     parser.add_argument('--hand-command-endpoint',
                         help='explicit tcp://<ipv4>:<port> bind the hand agent connects to '

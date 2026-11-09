@@ -38,8 +38,9 @@ python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
 | 2 | 跑上面那条命令 | 全程 40–75 分钟，拉取段占大头；每段都有进度行 |
 | 3 | 看回执 | `deployment.json` 里 `bundle_id`、`service.start`、`episode_waiver` 符合预期 |
 | 4 | 在 Thor 上起模型进程 | 照抄 `service.start` 在专用终端运行；加载完成后另开终端跑 `--verify-only --smoke` 复核 |
-| 5 | 现场起链路 | 机器人 `]` 站好 → Thor 起发送器（`MD_WLA_BUNDLE` 指同一个 release）→ 机器人 `[README 快速开始](../README.md#快速开始)；发送器默认
-`releases/md_wla-revo2-job76639-step540/bundle`，换模型时用 `MD_WLA_BUNDLE` 覆盖，不必改脚本。
+| 5 | 现场起链路 | 机器人按 `]` 站好 → 确认双手可安全动作后启动 Thor 发送器 → 机器人按 `[` 交权；详见 [README QUICKSTART](../README.md#quickstart) |
+
+服务与发送器必须显式选择同一个 bundle；发送器用 `MD_WLA_BUNDLE` 指定，不依赖历史默认 release。便利脚本包含手部动作许可，双手不等待身体交权即可动作。
 
 ## 3. 常用场景
 
@@ -236,7 +237,7 @@ cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
 ## 10. 相关
 
 - 部署分层与每层验证：[md_wla_deployment_chain.md](md_wla_deployment_chain.md)
-- 双机启动与现场门：[README 快速开始](../README.md#快速开始)
+- 双机启动与现场门：[README 快速开始](../README.md#quickstart)
 
 ---
 

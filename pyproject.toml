@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "md-wla-deployment"
+version = "0.1.0"
+description = "Deployment tooling and runtimes for the MD-WLA G1/Thor system"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["md_wla_common*", "md_wla_deploy_kit*", "md_wla_robot*", "md_wla_thor*"]
+namespaces = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

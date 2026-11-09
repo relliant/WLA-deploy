@@ -18,7 +18,7 @@ import stat
 import subprocess
 import sys
 
-ROOT = Path(os.environ.get('MD_WLA_ROOT', Path.cwd())).resolve()
+from md_wla_common.md_wla_site import ROOT
 USB = Path('/sys/bus/usb/devices')
 DRIVERS = Path('/sys/bus/usb/drivers')
 STATE = Path('/run/md-wla-revo2-ch343-test')

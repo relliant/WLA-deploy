@@ -1,0 +1,3 @@
+# Host-independent development/test role. Python 3.12.
+# Install the repository itself separately with `uv pip install --python ... -e .`
+pytest>=8,<10

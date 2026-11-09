@@ -25,13 +25,18 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import md_wla_robot.md_wla_robot_start as entry
 from md_wla_common.md_wla_addresses import HAND_COMMAND_PORT, HAND_FEEDBACK_PORT, THOR_ADDRESS, ipv4, parse_ipv4, with_port
-from md_wla_common.md_wla_site import ROOT, settings
+from md_wla_common.md_wla_site import ROOT, settings, tool_path
 
-HAND_PYTHON = ROOT / 'runtime/hand/venv/bin/python'
-HAND_LAUNCHER = ROOT / 'tools/revo2_physical_agent_launcher.py'
+HAND_PYTHON = Path(os.environ.get(
+    'MD_WLA_G1_HAND_PYTHON',
+    str((ROOT / '.venv-md-wla-g1-hand/bin/python')
+        if (ROOT / '.venv-md-wla-g1-hand/bin/python').is_file()
+        else ROOT / 'runtime/hand/venv/bin/python'))).expanduser().resolve()
+HAND_LAUNCHER = tool_path('revo2_physical_agent_launcher.py', 'g1')
 HAND_UNIT = 'revo2-physical-agent.service'
-HAND_SOURCE = ROOT / 'tools/md_wla_hand_source.py'
-HAND_HEALTH = ROOT / 'tools/md_wla_hand_health.py'
+HAND_SOURCE = tool_path('md_wla_hand_source.py', 'g1')
+HAND_HEALTH = tool_path('md_wla_hand_health.py', 'g1')
+CONTROLLER_ENTRY = tool_path('md_wla_robot_start.py', 'g1')
 SOURCE_READY_MARKERS = ('HAND_SOURCE_READY:',)
 CAMERA_PORT = 5555
 CAMERA_SERVICE = 'composed_camera_server.service'
@@ -511,7 +516,7 @@ def _main(argv=None, *, controller_profile='continuous'):
             print('would reuse and probe persistent unified hand service', flush=True)
         if args.hand_mode != 'disabled':
             print('would start hand source: ' + shlex.join(hand_source_argv(thor_address)), flush=True)
-        print('would run controller entry: python tools/md_wla_robot_start.py ' +
+        print('would run controller entry: python ' + str(CONTROLLER_ENTRY) + ' ' +
               shlex.join(forwarded_argv(args)), flush=True)
         if ok and controller_profile == 'continuous':
             return entry.main(forwarded_argv(args) + ['--dry-run'])

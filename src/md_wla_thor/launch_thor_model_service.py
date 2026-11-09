@@ -24,6 +24,7 @@ import uuid
 # are added; installed md_wla remains the sole source of model implementation.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from md_wla_thor.wla.wla_model_selection import load_selection
+from md_wla_common.md_wla_site import tool_path
 
 HOST = '127.0.0.1'
 PORT = 18077
@@ -243,12 +244,16 @@ def launch(root, bundle, model_path=None, python=None):
     os.close(root_fd)
     selection = load_selection(bundle)
     construction_mode, model_path = construction_for(selection, model_path)
-    python = Path(python or root / '.venv-md_wla-thor/bin/python').absolute()
+    if python is None:
+        candidates = (root / '.venv-md-wla-thor-bridge/bin/python',
+                      root / '.venv-md_wla-thor/bin/python')
+        python = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
+    python = Path(python).absolute()
     python_parent = open_directory(python.parent)
     os.close(python_parent)
     if not python.is_file() or not os.access(python, os.X_OK):
         raise ValueError('Missing executable isolated runtime interpreter')
-    runner = None
+    runner = tool_path('thor_model_service.py', 'thor')
     read_regular(runner)
     environment = architecture_environment(selection, os.environ)
     service_fd = service_directory(root)
@@ -326,7 +331,7 @@ def main(argv=None):
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--model-path', type=Path,
                         help='Explicit external backbone for legacy bundles only; rejected by Revo2 v2')
-    parser.add_argument('--python', type=Path, help='Existing runtime; default ROOT/.venv-md_wla-thor/bin/python')
+    parser.add_argument('--python', type=Path, help='Existing runtime; default ROOT/.venv-md-wla-thor-bridge/bin/python (legacy name accepted)')
     args = parser.parse_args(argv)
     try:
         launch(args.root, args.bundle, args.model_path, args.python)
