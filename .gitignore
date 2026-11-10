@@ -60,3 +60,9 @@ assets/
 /tests/native/*
 !/tests/native/test_native_v4_source_blend.py
 /tests/
+# Keep the WLA environment delivery regression test with its installer.
+!/tests/
+/tests/*
+!/tests/deploy_kit/
+/tests/deploy_kit/*
+!/tests/deploy_kit/test_wla_environment.py
