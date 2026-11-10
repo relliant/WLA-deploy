@@ -59,3 +59,4 @@ assets/
 !/tests/native/
 /tests/native/*
 !/tests/native/test_native_v4_source_blend.py
+/tests/

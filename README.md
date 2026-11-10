@@ -164,12 +164,14 @@ python entrypoints/thor/md_wla_thor_start.py \
 不复制工作站 venv、缓存或整台机器目录，也不要求手工阅读 manifest。
 
 ```bash
-git clone https://github.com/relliant/mondo-wla-deploy.git ~/md_wla_brainco
-cd ~/md_wla_brainco
-git checkout '<固定tag或commit>'
+git clone https://github.com/relliant/mondo-wla-deploy.git ~/md_wla_brainco || exit 1
+cd ~/md_wla_brainco || exit 1
 git rev-parse HEAD
 git status --short
 ```
+
+上述命令只获取源码、显示版本，不会自动固定两端版本。GR00T 客户端段落提供确切 tag/commit 校验；
+其他角色必须先按本站批准的版本统一两端 checkout，不能把默认分支最新提交视为已验证部署版本。
 
 按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装 uv。
 每个角色使用独立 venv；不要向系统 Python 运行 pip，不把不同 CUDA/SDK 栈强塞进一个环境。
@@ -177,64 +179,80 @@ git status --short
 ### 2. 开发机最小安装（可选，不是 G1 / GPU 运行环境）
 
 以下命令均在**新环境**执行，不覆盖已有 venv。每块先进入仓库再激活环境，`uv pip` 安装到当前激活的 venv。
-进入仓库后，下面的安装输入都使用**相对仓库根目录的路径**。先按需获取外部文件并放入下表位置；
-这些目录是统一存放约定，**不代表 Git 仓库自带这些文件**。`runtime-deps/` 和 `releases/` 均不纳入 Git。
+进入仓库后，下面的安装输入都使用**相对仓库根目录的路径**。`deploy/environments/` 中的清单随仓库提供；
+外部 wheel 和 bundle 则需另行获取并放入下表位置，**不能仅创建目录代替获取文件**。
+`runtime-deps/` 和 `releases/` 均不纳入 Git。
 
-| 外部输入 | 仓库内存放位置 |
+| 安装部分 | 干净 checkout 的实际交付状态 |
 | --- | --- |
-| 授权 Revo2 wheel | `runtime-deps/wheels/revo2/` |
-| WLA 精简 client wheel | `runtime-deps/wheels/wla-client/` |
-| WLA GPU 模型运行 wheel | `runtime-deps/wheels/wla-model/` |
-| 已批准的平台 GPU 依赖清单 | `runtime-deps/gpu/requirements.txt` |
-| 已批准的 GR00T 客户端交付包 | `runtime-deps/wheels/gr00t-client/` |
-| 已验证模型 bundle（示例） | `releases/my-model/bundle/` |
+| 开发机最小环境 | 清单与本仓库包齐全，可按下方安装 |
+| G1 系统/相机 | 公共依赖清单齐全；匹配镜像的 SDK 绑定和相机 publisher 另需准备 |
+| G1 Revo2 手部 | 已交付 [源码 bundle](deploy/components/revo2-source.bundle)；下方给出检出步骤，需按源码内流程构建 wheel 和获取锁定依赖 |
+| WLA bridge / GPU 模型 | 公共 bridge 清单、历史模型快照齐全；专用 client/model wheel 的可复现交付仍缺失 |
+| GR00T 客户端 | 已有固定私有 Release；有仓库权限的用户可按下方下载、验证、安装 |
+| GR00T GPU 服务端 | 上游可获取；本项目尚未提供服务端批准版本及完整模型资产的获取步骤 |
 
-保留 wheel 原始文件名（含版本及平台标签），不要重命名为占位文件名。各 wheel 目录只放该角色当前批准的包，
-不要混放不同版本/架构；命令中的 `*.whl` 会安装目录内全部 wheel。安装前按发布方提供的哈希逐项验证。
-文件未取得时应先完成获取步骤，创建空目录不能替代依赖。
+因此，这份仓库**尚不能仅靠 clone 完成所有角色的全新部署**。下文分别标明可安装部分、前置条件和阻塞项。
+QUICKSTART 中的 `releases/my-model/bundle/` 是已部署模型的示例路径，不是 Git 自带或会自动下载的模型。
+源码检出、导入和 `--help` 检查也不等于模型推理或硬件验收。
 
 ```bash
-cd ~/md_wla_brainco
-uv venv --python 3.12 .venv-md-wla-dev
-source .venv-md-wla-dev/bin/activate
-uv pip install -r deploy/environments/dev-test.txt -e .
-uv pip check
+cd ~/md_wla_brainco || exit 1
+test ! -e .venv-md-wla-dev && test ! -L .venv-md-wla-dev || exit 1
+uv venv --python 3.12 .venv-md-wla-dev || exit 1
+source .venv-md-wla-dev/bin/activate || exit 1
+uv pip install -r deploy/environments/dev-test.txt -e . || exit 1
+uv pip check || exit 1
 deactivate
 ```
 
 ### 3. 在 G1 上安装（系统环境 + 手部环境，两者都要）
 
-**① 系统/相机环境：使用设备镜像的 Python 3.8，继承匹配的 Unitree / RealSense 绑定。**
+**① 系统/相机环境：以下仅安装公共 Python 依赖和本仓库代码，不是空白 G1 镜像的完整安装。**
+
+前提是设备镜像已有 Python 3.8 及匹配的 Unitree / RealSense 绑定；仓库清单不提供这些绑定。
+先检查它们，再创建环境，缺少时停止：
 
 ```bash
-cd ~/md_wla_brainco
-/usr/bin/python3 -c 'import sys; assert sys.version_info[:2] == (3, 8)'
-uv venv --python /usr/bin/python3 --system-site-packages .venv-md-wla-g1-system
-source .venv-md-wla-g1-system/bin/activate
-uv pip install -r deploy/environments/g1-system.txt -e .
-uv pip check
-python -c 'import unitree_sdk2py, pyrealsense2, md_wla_robot'
+cd ~/md_wla_brainco || exit 1
+/usr/bin/python3 -c 'import sys; assert sys.version_info[:2] == (3, 8); import unitree_sdk2py, pyrealsense2' || exit 1
+test ! -e .venv-md-wla-g1-system && test ! -L .venv-md-wla-g1-system || exit 1
+uv venv --python /usr/bin/python3 --system-site-packages .venv-md-wla-g1-system || exit 1
+source .venv-md-wla-g1-system/bin/activate || exit 1
+uv pip install -r deploy/environments/g1-system.txt -e . || exit 1
+uv pip check || exit 1
+python -c 'import unitree_sdk2py, pyrealsense2, md_wla_robot' || exit 1
 deactivate
 ```
 
 缺少系统绑定时先按 [G1 平台前提](docs/install.md#system-unitree-and-camera-cpython-38) 安装对应 SDK，不能换用任意 PyPI wheel。
 **相机 publisher 也是独立组件**：仅能 import RealSense 不代表 5555 相机服务已安装。
 
-**② 手部环境：Python 3.10 + 经授权、匹配设备的 Revo2 运行包。**
+**② 手部环境：先从仓库自带的 Revo2 bundle 获取固定源码，再按其发布流程构建和安装。**
+
+不需要寻找不存在的 `runtime-deps/wheels/revo2/*.whl`。先在构建机执行以下源码准备命令
+（不会安装 SDK、启动服务或连接串口）：
 
 ```bash
-cd ~/md_wla_brainco
-uv venv --python 3.10 .venv-md-wla-g1-hand
-source .venv-md-wla-g1-hand/bin/activate
-uv pip install -r deploy/environments/g1-hand.txt
-uv pip install runtime-deps/wheels/revo2/*.whl -e .
-uv pip check
-python -c 'import revo2_control, md_wla_robot'
-deactivate
+cd ~/md_wla_brainco || exit 1
+printf '%s\n' '69ec34286f496c29d3e8ec04063ae31c44b55447b722a2fc057ca944a331e95e  deploy/components/revo2-source.bundle' | sha256sum -c - || exit 1
+git bundle verify deploy/components/revo2-source.bundle || exit 1
+test ! -e runtime-deps/sources/revo2_control && test ! -L runtime-deps/sources/revo2_control || { echo '源码目标已存在，停止'; exit 1; }
+mkdir -p runtime-deps/sources || exit 1
+git clone deploy/components/revo2-source.bundle runtime-deps/sources/revo2_control || exit 1
+cd runtime-deps/sources/revo2_control || exit 1
+test "$(git rev-parse HEAD)" = 895d45a7f8945dc398b280cdee9ce4040f3bd8ff || exit 1
 ```
 
-未取得 Revo2 SDK/运行包时，手部安装不能完成。随后还要准备 native/ONNX、相机 publisher 和手部服务配置；
-上述命令**不启动服务、不连接串口**。具体来源和配置见 [G1 安装说明](docs/install.md#4-g1-roles)。
+接着阅读检出源码中的 `docs/RELEASE_WHEEL.md`，依次完成：
+1. 准备其要求的 `build`、`setuptools`、`wheel`、venv 和 pip；用 `scripts/release_wheel.py` 从干净源码构建并验证不可变 wheel。
+2. 用 `scripts/g1_physical_wheelhouse.py` 获取并校验带 SHA-256 的 CPython 3.10/aarch64 依赖集，包含 BrainCo SDK；获取和使用须满足授权条件。
+3. 在 G1 的新 Python 3.10 环境中按该文档离线安装，并执行 physical-agent `--version-json` 来源/平台检查。
+
+**以上检出命令只是安装材料的准备，不是手部安装完成。** 通用 `g1-hand.txt` 不能代替源码内的
+`requirements-g1-physical-cp310-aarch64.lock`；普通 editable 安装也不能代替正式 physical-agent wheel。
+该流程要求 aarch64、CPython 3.10、glibc ≥ 2.31，不能用 x86 构建机上的导入成功代替 G1 验收。
+完成后仍需安装本仓库的 robot 代码、准备 native/ONNX、相机 publisher 和手部服务配置，见 [G1 安装说明](docs/install.md#4-g1-roles)。
 
 ### 4. 在 GPU 机器上安装（WLA / GR00T 二选一）
 
@@ -243,36 +261,49 @@ GPU 机器可以是 Jetson Thor，也可以是兼容的 x86 NVIDIA GPU 主机。
 
 #### A. WLA：桥接发送端 + GPU 模型
 
-**① 桥接发送端**：需要项目提供的精简 `md_wla` client wheel，不是完整训练仓库的 wheel。
+**① 桥接发送端：全新安装仍受 client wheel 交付阻塞。**
+
+[`deploy/environments/thor-bridge.txt`](deploy/environments/thor-bridge.txt) 只包含公共依赖，
+不包含运行时需要的精简 `md_wla` client。仓库尚未提供这个 wheel 的固定下载地址、哈希或已批准的构建流程，
+所以不能直接执行 `uv pip install runtime-deps/wheels/wla-client/*.whl`。
+仅安装公共清单和 `-e .` 也不构成可运行的 WLA bridge；完整训练仓库的 wheel 不能直接当精简 client 使用。
+先补齐授权 client 的可验证交付，具体缺项见 [WLA 安装说明](docs/install.md#5-thor-wla-environments)。
+
+**② GPU 模型环境：依赖清单已在仓库内，但全新环境安装所需的模型 wheel 尚未完整交付。**
+
+| 仓库已有清单 | 用途 |
+| --- | --- |
+| [`thor-bridge.txt`](deploy/environments/thor-bridge.txt) | 上述 CPU 桥接发送端的公共依赖，不包含 GPU 模型运行时 |
+| [`thor-runtime.txt`](deploy/environments/thor-runtime.txt) | 历史 WLA 模型环境的 74 包版本快照，包括 Torch 2.11、CUDA 13、`md-wla==0.1.1` |
+
+模型环境应以 `deploy/environments/thor-runtime.txt` 为版本核对依据，不需要自行寻找或创建另一份
+`runtime-deps/gpu/requirements.txt`。但**不能把这个历史快照直接当作已验证的联网安装锁文件**：
+
+- 文件头记录了额外的 `wheels-r1` / `wheels-cu13` 载荷，其中包含 `md_wla`、`md_wla_deploy`、
+  `causal_conv1d`、FLA 和 Triton 等 wheel；这些载荷并未随 Git 仓库交付，版本号不能代替下载来源与校验值。
+- 文件头明确记录：`md-wla` 元数据要求 Torch 2.8，但历史环境使用 Torch 2.11，并曾通过 `--no-deps`
+  绕过声明冲突。这不是普通依赖解析可直接复现的安装流程；不能将这种绕过作为新环境的默认安装命令。
+- 使用前还必须核实 wheel 的 Python / aarch64 或 x86_64 / CUDA 兼容性。仅凭文件名中的 `thor` 不能判断平台适配。
+
+**新部署目前的阻塞项**是匹配目标平台的授权模型 wheel、依赖冲突处理及可验证的获取方式，而不是缺少一个 txt。
+在这些安装输入补齐前，不要只创建空 `.venv-md_wla-thor` 就执行 QUICKSTART，也不要将 GR00T 客户端环境当作 WLA 模型环境。
+本仓库的 `-e .` 不安装 Torch 或 `md_wla` 模型依赖。
+
+对于**已经安装好模型依赖**的 `.venv-md_wla-thor`，先执行以下无模型启动的检查；这不是新环境安装命令：
 
 ```bash
 cd ~/md_wla_brainco
-uv venv --python 3.12 .venv-md-wla-thor-bridge
-source .venv-md-wla-thor-bridge/bin/activate
-uv pip install -r deploy/environments/thor-bridge.txt
-uv pip install runtime-deps/wheels/wla-client/*.whl -e .
-uv pip check
-python entrypoints/thor/md_wla_thor_start.py --help
-deactivate
-```
-
-**② GPU 模型环境**：先取得与目标架构、CUDA/JetPack、模型版本匹配的依赖清单与模型运行 wheel。
-下面是**取得这些输入之后**的安装命令，清单路径不是仓库自带文件；若清单规定了专用包索引，应使用发布方给出的索引参数。
-
-```bash
-cd ~/md_wla_brainco
-uv venv --python 3.12 .venv-md_wla-thor
+test -x .venv-md_wla-thor/bin/python || { echo 'WLA 模型环境未安装'; exit 1; }
 source .venv-md_wla-thor/bin/activate
-uv pip install -r runtime-deps/gpu/requirements.txt
-uv pip install runtime-deps/wheels/wla-model/*.whl -e .
-uv pip check
+python -c 'import torch, numpy, transformers, md_wla; print("torch:", torch.__version__, "CUDA build:", torch.version.cuda); print("md_wla:", md_wla.__file__)' || exit 1
+uv pip check || exit 1
 python entrypoints/thor/launch_thor_model_service.py --help
 deactivate
 ```
 
-模型示例沿用 QUICKSTART 的 `.venv-md_wla-thor` 名称。**目前没有经验证的通用 WLA GPU 联网安装清单**：
-授权 client/model wheel、适配 GPU 依赖以及 checkpoint/bundle 必须另外获取，缺失时不能宣称安装完成。
-历史 `thor-runtime.txt` 不能替代上述平台清单；详见 [WLA 环境与阻塞项](docs/install.md#5-thor-wla-environments)。
+导入失败或依赖检查失败时，先修复环境；不要跳过失败继续启动。`uv pip check` 在空环境也可能通过，
+`--help` 不会验证模型加载，因此两者不能单独作为模型环境安装成功的证据。以上检查也不代表 CUDA 推理或权重加载已通过。
+详见 [WLA 环境与阻塞项](docs/install.md#5-thor-wla-environments)。
 
 #### B. GR00T：精简客户端 + 官方 GPU policy server
 
@@ -320,10 +351,10 @@ uv run --no-project --python 3.12 python src/md_wla_deploy_kit/gr00t_client_envi
 test ! -e .venv-md-wla-gr00t-client || { echo '环境已存在，停止以避免覆盖'; exit 1; }
 uv run --no-project --python 3.12 python src/md_wla_deploy_kit/gr00t_client_environment.py \
   --output runtime-deps/wheels/gr00t-client --install-only \
-  --venv .venv-md-wla-gr00t-client --python "$(uv python find 3.12)"
-source .venv-md-wla-gr00t-client/bin/activate
-uv pip check
-python -I -c 'from gr00t.policy.server_client import PolicyClient; from gear_sonic.scripts.run_vla_inference import run_inference_loop; import md_wla_thor, revo2_control'
+  --venv .venv-md-wla-gr00t-client --python "$(uv python find 3.12)" || exit 1
+source .venv-md-wla-gr00t-client/bin/activate || exit 1
+uv pip check || exit 1
+python -I -c 'from gr00t.policy.server_client import PolicyClient; from gear_sonic.scripts.run_vla_inference import run_inference_loop; import md_wla_thor, revo2_control' || exit 1
 deactivate
 ```
 
@@ -332,34 +363,16 @@ deactivate
 旧 v1 receipt 只有显式提供经审核的 `--requirements` 才允许兼容安装；应优先使用上述 v2 正式发布包。
 维护者构建和发布检查见 [GR00T 客户端发布说明](docs/gr00t_client_release.md)。
 
-**② policy server：根据机器架构执行下面其中一块**，先确保 Isaac checkout 为已批准的固定版本。
+**② policy server：与上述客户端分开部署，本项目的全新服务端安装输入尚未齐备。**
 
-普通 **x86 NVIDIA GPU**（满足该版上游的 CUDA 要求）：
+完整服务端源码来自 [NVIDIA Isaac-GR00T](https://github.com/NVIDIA/Isaac-GR00T)，
+不是客户端 Release 的内容；`runtime-deps/sources/Isaac-GR00T` 也不会由 clone 本仓库自动生成。
+目前尚未给出与项目模型匹配、已批准的服务端 commit 及模型资产获取步骤，因此这里不再提供直接 `cd` 到不存在目录的安装命令。
 
-```bash
-cd ~/md_wla_brainco
-cd runtime-deps/sources/Isaac-GR00T
-uv sync --python 3.12
-source .venv/bin/activate
-python -c 'import gr00t'
-deactivate
-```
-
-**Jetson Thor / ARM64**（需匹配上游支持的 JetPack 镜像）：
-
-```bash
-cd ~/md_wla_brainco
-cd runtime-deps/sources/Isaac-GR00T
-bash scripts/deployment/thor/install_deps.sh
-source .venv/bin/activate
-source scripts/activate_thor.sh
-python -c 'import gr00t'
-```
-
-Thor 的 Isaac 环境激活后直接用 `python`，**不要用 `uv run` 重新同步 x86 lock**。
-平台安装脚本可能安装系统依赖，执行前应核对固定版本的官方说明。
-项目 G1/Revo2 checkpoint、processor、normalization 仍需授权获取；公开基础权重不能直接替代。
-完整来源与 server 启动命令见 [GR00T 安装说明](docs/install.md#7-gr00t-model-server)。
+部署前需固定上游源码版本，并按该版本官方说明选择 **x86 NVIDIA GPU** 或 **Jetson Thor / ARM64** 安装流程；
+Thor 还需匹配 JetPack，不能复用 x86 lock。平台脚本可能修改系统依赖，不能在未审核版本时直接执行。
+项目 G1/Revo2 checkpoint、processor、normalization 和 embodiment 身份仍需授权获取、核对版本与哈希；公开基础权重不能替代。
+客户端安装通过不代表服务端或模型已部署。平台前提和启动形态见 [GR00T 安装说明](docs/install.md#7-gr00t-model-server)。
 
 </details>
 
