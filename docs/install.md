@@ -1,16 +1,18 @@
 # Installation
 
-This document installs one repository checkout into separate role environments. It does not
-start a controller, connect to a robot, or grant actuation permission. Run all build output and
-caches under `/tmp`; never install into system Python.
+For routine installation on the existing G1, use the short [README procedure](../README.md#install)
+and reuse its system-level hand service. This document records platform prerequisites, delivery
+gaps, and optional maintainer/new-device procedures. None of these installation steps starts a
+controller or grants actuation permission. Use fresh paths for builds and environments, `/tmp` for
+optional package checks and caches, and never install into system Python.
 
 ## 1. Platform and Python matrix
 
 | Role | Environment | Python/ABI | What `uv` manages |
 |---|---|---|---|
 | Development/tests | `.venv-md-wla-dev` | CPython 3.12 | pytest and this repository |
-| G1 system/camera | `.venv-md-wla-g1-system` | device CPython 3.8 | pure-Python transport plus this repository |
-| G1 Revo2 hand | `.venv-md-wla-g1-hand` | exactly CPython 3.10 | pure-Python transport plus this repository |
+| G1 system/camera client | `.venv-md-wla-g1-system` | device CPython 3.8 | pure-Python transport plus this repository |
+| Existing G1 Revo2 service/runtime | preinstalled system service and `runtime/hand/venv` | deployed CPython 3.10 runtime | not a normal `uv` install target; reuse it |
 | Thor WLA bridge | `.venv-md-wla-thor-bridge` | CPython 3.12 | CPU client dependencies, authorized `md_wla`, this repository |
 | Thor WLA model | site-selected environment | Python/CUDA/JetPack must match wheel set | model stack and this repository |
 | Thor GR00T client | `.venv-md-wla-gr00t-client` | CPython 3.12 | five reduced client wheels and CPU dependencies |
@@ -24,8 +26,8 @@ kernel drivers are system prerequisites; `uv` does not replace them.
 ## 2. Network and `uv`
 
 Install `uv` from its [official instructions](https://docs.astral.sh/uv/getting-started/installation/).
-Configure only the proxy approved for this machine; leave the proxy variables unset for an approved
-direct connection. Fail before any install if the selected route cannot reach the required hosts:
+Use the proxy or package index approved for this machine. The following commands are optional
+network diagnostics when downloads fail, not additional steps in the normal installation flow:
 
 ```bash
 set -euo pipefail
@@ -44,7 +46,7 @@ before resolving. Where direct PyPI is approved, use `--default-index
 https://pypi.org/simple`; otherwise use the approved mirror. Do not change global configuration and
 do not run these commands against an existing venv.
 
-Set the checkout explicitly and use it as the site/asset root:
+For the maintainer examples below, set the checkout and existing asset/site/runtime root explicitly:
 
 ```bash
 export MD_WLA_SOURCE_ROOT=/absolute/path/to/md_wla_brainco
@@ -66,9 +68,7 @@ packages. Editable and ordinary installs are both supported:
 ```bash
 uv venv --python 3.12 .venv-md-wla-dev
 uv pip install --python .venv-md-wla-dev/bin/python \
-  -r deploy/environments/dev-test.txt
-uv pip install --python .venv-md-wla-dev/bin/python -e .
-uv pip check --python .venv-md-wla-dev/bin/python
+  -r deploy/environments/dev-test.txt -e .
 ```
 
 For a non-editable release-style check, build and install only under `/tmp`:
@@ -90,17 +90,13 @@ owns its hash-receipted runtime wheel and must not also receive `pip install -e 
 
 ### System, Unitree and camera (CPython 3.8)
 
-Use the G1 image's exact `/usr/bin/python3` and verify it before creating the venv:
+On an existing G1, create only the repository's client environment from the image-provided Python
+3.8 SDK environment:
 
 ```bash
-/usr/bin/python3 -c 'import sys; assert sys.version_info[:2] == (3, 8); print(sys.version)'
 uv venv --python /usr/bin/python3 --system-site-packages .venv-md-wla-g1-system
 uv pip install --python .venv-md-wla-g1-system/bin/python \
-  -r deploy/environments/g1-system.txt
-uv pip install --python .venv-md-wla-g1-system/bin/python .
-uv pip check --python .venv-md-wla-g1-system/bin/python
-.venv-md-wla-g1-system/bin/python -c \
-  'import unitree_sdk2py, pyrealsense2, md_wla_robot; print("G1 ABI imports OK")'
+  -r deploy/environments/g1-system.txt -e .
 ```
 
 `unitree_sdk2py` comes from [Unitree SDK2 Python](https://github.com/unitreerobotics/unitree_sdk2_python)
@@ -111,44 +107,133 @@ camera validation. The runtime also requires the site's port-5555 composed camer
 for that service. Missing that publisher, `unitree_sdk2py`, or `pyrealsense2` blocks a new G1
 installation—installing the camera ABI alone is insufficient.
 
-### Revo2 hand executor (CPython 3.10)
+### Existing Revo2 hand service (reuse by default)
 
-The repository tracks the complete Revo2 source bundle at
-`deploy/components/revo2-source.bundle`. It contains commit
-`895d45a7f8945dc398b280cdee9ce4040f3bd8ff`; the bundle SHA-256 is
-`69ec34286f496c29d3e8ec04063ae31c44b55447b722a2fc057ca944a331e95e`. The official
-`bc-stark-sdk==2.0.2` aarch64 wheel is available from PyPI through the source lock. On a networked
-G1 matching CPython 3.10, aarch64 and glibc 2.31 or newer, use the complete guarded build/install
-recipe in the [README](../README.md#3-在-g1-上安装系统环境--手部环境两者都要). It performs these real steps:
+The deployed G1 already uses the system unit `revo2-physical-agent.service`; normal installation
+must reuse it rather than build another hand environment or alter the unit. The fixed unit runs as
+`unitree`, with root and working directory `/home/unitree/lsy/md_wla_deploy`, and interpreter
+`/home/unitree/lsy/md_wla_deploy/runtime/hand/venv/bin/python`. This document does not assert that
+the service is currently online and does not instruct an installer to start, enable or restart it.
+See the checked-in [system unit](../deploy/services/revo2-physical-agent.service) and
+[hand operations guide](md_wla_revo2_hand_control.md) for the authoritative deployed behavior.
 
-1. verifies and clones the tracked bundle into `runtime-deps/sources/revo2_control` and checks its
-   commit;
-2. builds the immutable `revo2_control` wheel in a temporary build venv;
-3. downloads and verifies the four hash-locked CPython 3.10/aarch64 wheels (`bc-stark-sdk`,
-   `msgpack`, `pyzmq`, and pip 26.1.1) into `runtime-deps/wheels/revo2-g1`;
-4. installs that wheelhouse, the local Revo2 wheel, and this repository into a fresh
-   `.venv-md-wla-g1-hand`; and
-5. checks the embedded source commit, release-wheel hash and physical-runtime compatibility without
-   opening a serial adapter.
+A checkout elsewhere does not relocate those assets. Set `MD_WLA_ROOT` to the existing
+asset/site/runtime root before running a session. The session resolves the hand interpreter as
+`$MD_WLA_ROOT/.venv-md-wla-g1-hand/bin/python` when that file exists, otherwise
+`$MD_WLA_ROOT/runtime/hand/venv/bin/python`. Its policy source subprocess therefore continues to use
+the existing hand runtime. The standalone health client needs only `msgpack` and `pyzmq`, already
+listed in `deploy/environments/g1-system.txt`, so operators can run it from the G1 system client
+environment; follow the operations guide rather than turning that check into an installation step.
 
-The build source's `docs/RELEASE_WHEEL.md`, lock and helper scripts are part of that pinned bundle.
-Do not substitute its generic developer lock, an editable Revo2 install, or a wheel renamed to add a
-commit suffix. The pinned pip is required because the physical-agent preflight verifies the local
-wheel archive hash recorded in `direct_url.json`.
+### New-device Revo2 build (maintainers only)
 
-Copy the provided service template only after setting its user, checkout root, venv and serial
-identities. Discover and record both adapters; never guess `/dev/ttyUSB*`. First run the launcher
-with `--print-argv` and follow the commissioning/stop procedure in the operations documentation.
-Do not enable or start a service as an installation smoke test.
+This subsection is for constructing Python packages on a new CPython 3.10/aarch64 device with
+glibc 2.31 or newer. It is **not** an upgrade recipe for the fixed daemon above. It prepares a
+Python environment only: it does not provide site identities, serial commissioning, complete
+system-service installation, enablement, startup or physical acceptance.
+
+The repository tracks the source-only bundle `deploy/components/revo2-source.bundle` at commit
+`895d45a7f8945dc398b280cdee9ce4040f3bd8ff` (bundle SHA-256
+`69ec34286f496c29d3e8ec04063ae31c44b55447b722a2fc057ca944a331e95e`). On a networked matching
+G1, build the Revo2 wheel, download its locked physical wheelhouse, and install a new hand venv:
+
+```bash
+cd "$MD_WLA_SOURCE_ROOT"
+mkdir -p runtime-deps/sources runtime-deps/wheels
+printf '%s\n' '69ec34286f496c29d3e8ec04063ae31c44b55447b722a2fc057ca944a331e95e  deploy/components/revo2-source.bundle' | sha256sum -c -
+git clone deploy/components/revo2-source.bundle runtime-deps/sources/revo2_control
+test "$(git -C runtime-deps/sources/revo2_control rev-parse HEAD)" = \
+  895d45a7f8945dc398b280cdee9ce4040f3bd8ff
+uv venv --python 3.10 --seed .venv-revo2-build
+uv pip install --python .venv-revo2-build/bin/python build 'setuptools>=70' wheel
+.venv-revo2-build/bin/python runtime-deps/sources/revo2_control/scripts/release_wheel.py build \
+  --out-dir "$PWD/runtime-deps/wheels/revo2"
+.venv-revo2-build/bin/python -I -B \
+  runtime-deps/sources/revo2_control/scripts/g1_physical_wheelhouse.py download \
+  --out-dir "$PWD/runtime-deps/wheels/revo2-g1"
+.venv-revo2-build/bin/python -I -B \
+  runtime-deps/sources/revo2_control/scripts/g1_physical_wheelhouse.py verify \
+  "$PWD/runtime-deps/wheels/revo2-g1"
+
+uv venv --python 3.10 --seed .venv-md-wla-g1-hand
+.venv-md-wla-g1-hand/bin/python -m pip --isolated install --no-index --require-hashes \
+  --find-links runtime-deps/wheels/revo2-g1 \
+  -r runtime-deps/wheels/revo2-g1/requirements-g1-physical-cp310-aarch64.lock
+.venv-md-wla-g1-hand/bin/python -m pip --isolated install --no-index --no-deps \
+  runtime-deps/wheels/revo2/revo2_control-0.0.1-py3-none-any.whl
+uv pip install --python .venv-md-wla-g1-hand/bin/python .
+```
+
+The wheelhouse lock supplies `bc-stark-sdk==2.0.2`, `msgpack`, `pyzmq`, and pip 26.1.1. Do not
+substitute the generic developer lock, an editable Revo2 install, or a renamed wheel. The final
+Revo2 install must remain a direct local wheel install because the physical-agent preflight requires
+the archive hash in `direct_url.json`; `--no-deps` is valid only after installing the complete
+hash-locked wheelhouse. The bundle's `docs/RELEASE_WHEEL.md` is the detailed provenance reference.
+Before any later service commissioning, discover both adapters rather than guessing `/dev/ttyUSB*`,
+and follow the [hand operations guide](md_wla_revo2_hand_control.md).
 
 ## 5. Thor WLA environments
 
-Use [wla_environment.py](../src/md_wla_deploy_kit/wla_environment.py) to build a delivery,
-then use the [README install commands](../README.md#a-wla桥接发送端--gpu-模型) on the target.
-The builder reads source trees without editing them. Each delivery contains two project wheels,
-its pinned requirements, and `wla-receipt.json`; the model delivery also contains six native wheels
-and a bound resolver override. Keep the matching deployment checkout: verification compares its
-runtime source content with the receipt. Do not install this repository editable over those wheels.
+### Published CPU bridge prerelease
+
+The CPU bridge is available from the private prerelease
+[`wla-bridge-v1.0.0-1afcd1e4d858`](https://github.com/relliant/mondo-wla-deploy/releases/tag/wla-bridge-v1.0.0-1afcd1e4d858).
+Use the short [README download and installation procedure](../README.md#install), or the self-contained
+Release notes. Ordinary installers need neither the training workspace nor maintainer build steps.
+The matching tag predates this documentation update, so its older README is not the new download record.
+
+| Item | Published identity |
+|---|---|
+| Deployment checkout | `7c24c715f7552193a7b25cf39191da0c44273f63` |
+| Archive | `wla-bridge-1.0.0-1afcd1e4d858.tar.gz` — 558407 bytes |
+| Archive SHA-256 | `0e2a55e2184af5706bff8d13d44156606f0ba2873caee263900a985887e3b726` |
+| External checksum | `wla-bridge-1.0.0-1afcd1e4d858.tar.gz.sha256` |
+| Bridge wheel | `md_wla_bridge_runtime`, `1.0.0+1afcd1e4d858`, `py3-none-any` |
+| Deployment wheel | `md_wla_deployment_runtime`, `1.0.0+849957a2245a`, `py3-none-any` |
+
+The archive has one `wla-bridge/` directory with exactly two project wheels, pinned
+`requirements.txt`, `wla-receipt.json`, `NOTICE.txt`, `licenses/Sonic-LICENSE.txt`, and
+`licenses/Apache-2.0.txt`. The original Sonic notice and complete Apache-2.0 text are preserved.
+WLA/Revo2 authorization is for this private internal delivery, not a grant of public redistribution
+rights. Model weights, datasets, full source workspaces, machine/site configuration files, credentials,
+venvs and third-party wheel caches are excluded. Ordinary dependencies still come from the approved
+index; the archive is not an offline mirror and does not install Torch/CUDA or change the G1 hand service.
+
+The WLA input is the authorized **dirty worktree snapshot** on top of
+`5bd680a81a2cd2c85a0f6049390af455db740d39`, not that commit alone. Its 86 selected source modules hash to
+`4b08cee033fa1c8d452e8b9cb178c7887b22a91948c5d6fe69e1bfda3dd62d0c`.
+The three Sonic files match `3503bc2603cd63b45680889c36601f1bf8bdeaed`; unrelated untracked files are
+excluded. Revo2 comes from the tracked bundle at `895d45a7f8945dc398b280cdee9ce4040f3bd8ff`, not ignored
+assets. Its receipt revision is intentionally null because the selected package directory is not a
+repository root; `NOTICE.txt` records the independently verified containing commit and bundle hash.
+The receipt retains selected-content hashes and actual dirty/unknown status for all inputs.
+
+Keep the matching checkout for entrypoints and viewer resources: verification binds its runtime
+source content to the receipt. Do not install `-e .` over these wheels. This prerelease has x86_64
+software acceptance only, not ARM/Thor or hardware acceptance; see the checks below.
+
+### GPU model delivery remains pending
+
+The bridge prerelease does **not** complete a new WLA model installation. This build host lacks the
+complete six-wheel approved CPython 3.12/aarch64/CUDA 13 native input, and the recorded Thor candidate
+still fails the cuSPARSELt tag check under [Installation checks performed](#installation-checks-performed).
+The ignored `runtime-deps/20261014-local-reference` collection is historical CPython 3.11/x86/CUDA 12
+material, not a replacement. Git tracks no wheels; creating an empty delivery directory is insufficient.
+
+Only after the dependency blocker is resolved and a complete model delivery has separate target-platform
+acceptance may a maintainer use this conditional command from the matching checkout:
+
+```bash
+cd "$MD_WLA_SOURCE_ROOT"
+uv run --no-project --python 3.12 python src/md_wla_deploy_kit/wla_environment.py \
+  --role model --output /absolute/path/to/complete-accepted-wla-model-delivery \
+  --install-only --venv /absolute/path/to/site-selected-model-venv \
+  --python /absolute/path/to/compatible-python
+```
+
+The model delivery must contain two project wheels, pinned requirements, `wla-receipt.json`, all six
+approved native wheels, and the bound resolver override. Do not relabel wheels or ignore dependency
+conflicts to turn the pending model package into an apparently accepted delivery.
 
 ### Maintainer inputs
 
@@ -229,9 +314,10 @@ export MONDO_WLA_SOURCE="$HOME/lsy/mondo-wla-deploy/runtime-deps/20261110-wla-in
 ```
 
 On another authorized build host, transfer the complete verified input directory and source
-snapshot from the maintainer, then set the two variables to their destination paths. No new WLA
-Release is published by this repair. Ordinary installers receive the built delivery and do not
-need the source snapshots or original native-input directory.
+snapshot from the maintainer, then set the two variables to their destination paths. No WLA **model**
+Release has been published; the bridge prerelease above does not supply these native inputs.
+Ordinary installers receive an accepted built delivery and do not need the source snapshots or
+original native-input directory.
 
 ```bash
 cd "$MD_WLA_SOURCE_ROOT" || exit 1
@@ -254,8 +340,9 @@ The builder checks actual wheel tags and the patched FLA cumsum content hash
 The receipt's manylinux 2.27 target is nominal: Torch/Torchvision actually require manylinux 2.28,
 causal-conv1d is Linux aarch64, and FLA wheels are pure Python.
 
-For installation on this Thor, append `--find-links "$WLA_NATIVE_INPUT/wheels"` to the README's
-model install command to reuse the separately staged CUDA dependency wheelhouse. Normal dependency
+When maintainers test a model delivery on this Thor, pass `--find-links
+"$WLA_NATIVE_INPUT/wheels"` to the installer to reuse the separately staged CUDA dependency
+wheelhouse. This is build/acceptance input, not an ordinary-user download path. Normal dependency
 resolution remains enabled; other dependencies are fetched from the approved index.
 Torch's metadata declares Triton 3.6.0 while the retained matched binary set uses 3.7.1. The dedicated
 [wla-model-overrides.txt](../deploy/environments/wla-model-overrides.txt) scopes the resolver override;
@@ -265,8 +352,26 @@ installation/import check.
 
 ### Installation checks performed
 
-On 2026-11-10, a new local Python 3.12.13 environment installed the bridge delivery and its public
-dependencies (11 distributions). Both `uv pip check` and the structured metadata check were clean.
+**Published bridge prerelease, 2026-11-10:** both wheels were rebuilt from the approved snapshot;
+selected source hashes were unchanged before/after build, and the wheel Python bytes matched the
+staged selection exactly. The file allowlist and wheel RECORD hashes passed. Normalized tar/gzip
+metadata made repeated archiving of this same delivery byte-identical; this is not a claim about
+wheel reproducibility across build toolchains. Build tools were Python 3.12.13, uv 0.12.3,
+build 1.6.1, setuptools 84.2.1, and wheel 0.48.0.
+
+A fresh Linux x86_64 / CPython 3.12.13 environment installed the relocated archive: 11 distributions,
+clean `uv pip check`, no structured metadata violations, and no accepted exception. Seventeen
+isolated BrainCo/Revo2, Sonic, viewer and deployment imports resolved inside the new venv; Torch was
+neither installed nor imported. Direct module imports used explicit `MD_WLA_ROOT` and
+`MD_WLA_SOURCE_ROOT` for the matching checkout. No device connection or service startup occurred.
+The WLA/GR00T installer regression suite passed 44 tests. After upload, both the draft and published
+prerelease attachments were downloaded again: their bytes, SHA-256, file set and delivery verification
+matched the local candidate. The release is non-draft, remains a prerelease, and the repository remains
+private. These checks do not establish ARM, Thor, GPU, model inference, camera, DDS or robot acceptance.
+
+**Earlier installation work, 2026-11-10:** a separate local Python 3.12.13 environment installed a
+bridge candidate and its public dependencies (11 distributions). Both `uv pip check` and the
+structured metadata check were clean.
 Thirteen isolated BrainCo/Revo2 and deployment-runtime imports resolved inside that venv; Torch
 was absent. The source included the tracked Revo2 bundle, not a retained assets directory.
 A separate fresh development environment also passed installation, dependency checking and imports.
@@ -292,94 +397,34 @@ official wheel or a separately validated upstream-compatible stack before this c
 
 ## 6. Thor GR00T client
 
-The ordinary-user input is the formal private GitHub Release
+Follow the concise [README install flow](../README.md#install) to download, extract and install the
+recorded private Release. The recorded identity is Release
 [`gr00t-client-v1.0.0-834472eaa071`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-834472eaa071),
-built from deployment source `ca958ceef0a0e222252a649b7c9eaa609f08d645`. Its archive contains
-exactly five client/runtime wheels, the dependency `requirements.txt`, and a v2
-`wheel-receipt.json`. Install [GitHub CLI](https://cli.github.com/) and authenticate an account with
-access to the private repository. Do not copy credentials to Thor: an authorized workstation may
-download and verify both assets and prepare a verified source bundle containing the release tag,
-then transfer those files to Thor instead.
+archive `gr00t-client-1.0.0-834472eaa071.tar.gz`, and deployment source
+`ca958ceef0a0e222252a649b7c9eaa609f08d645`. Local release records describe a top-level
+`gr00t-client/` directory containing exactly five client/runtime wheels, `requirements.txt`, and a
+v2 `wheel-receipt.json`.
 
-Keep the repository checkout because the entrypoints, helpers and viewer still run from it. The
-installer verifies the delivery files and the packaged `md_wla_common`/`md_wla_thor` source identity
-against the matching tag. Refuse dirty checkouts and existing output rather than overwriting them:
+The repository is private and requires an authorized account. This documentation update could not
+resolve GitHub DNS and therefore did **not** verify that the attachment is currently available. That
+is an unverified live-attachment state, not evidence that the archive is absent. If an authorized
+account cannot see it, contact the maintainer rather than substituting another package. An
+authorized workstation may download the recorded archive and checksum and transfer them to Thor;
+do not copy credentials to Thor.
 
-```bash
-cd "$MD_WLA_SOURCE_ROOT"
-test -z "$(git status --porcelain)" || {
-  echo 'REFUSED: checkout has uncommitted changes' >&2; exit 1;
-}
-git rev-parse --verify refs/tags/gr00t-client-v1.0.0-834472eaa071 >/dev/null 2>&1 || \
-  git fetch origin tag gr00t-client-v1.0.0-834472eaa071
-git checkout --detach gr00t-client-v1.0.0-834472eaa071
-test "$(git rev-parse HEAD)" = ca958ceef0a0e222252a649b7c9eaa609f08d645 || {
-  echo 'REFUSED: deployment source commit does not match release' >&2; exit 1;
-}
-
-test ! -e runtime-deps/wheels/gr00t-client && \
-  test ! -L runtime-deps/wheels/gr00t-client || {
-  echo 'REFUSED: extracted GR00T delivery already exists' >&2; exit 1;
-}
-mkdir -p runtime-deps/wheels
-ARCHIVE=runtime-deps/wheels/gr00t-client-1.0.0-834472eaa071.tar.gz
-CHECKSUM="$ARCHIVE.sha256"
-test ! -L "$ARCHIVE" && test ! -L "$CHECKSUM" || {
-  echo 'REFUSED: archive paths must not be symbolic links' >&2; exit 1;
-}
-if test -e "$ARCHIVE" && test -e "$CHECKSUM"; then
-  echo 'Using archive and checksum transferred from an authorized workstation'
-elif test -e "$ARCHIVE" || test -e "$CHECKSUM"; then
-  echo 'REFUSED: archive/checksum pair is incomplete' >&2; exit 1
-else
-  gh auth status --hostname github.com
-  gh release download gr00t-client-v1.0.0-834472eaa071 \
-    --repo relliant/mondo-wla-deploy \
-    --pattern 'gr00t-client-1.0.0-834472eaa071.tar.gz' \
-    --pattern 'gr00t-client-1.0.0-834472eaa071.tar.gz.sha256' \
-    --dir runtime-deps/wheels
-fi
-(cd runtime-deps/wheels && sha256sum -c gr00t-client-1.0.0-834472eaa071.tar.gz.sha256) || exit 1
-tar -xzf runtime-deps/wheels/gr00t-client-1.0.0-834472eaa071.tar.gz \
-  -C runtime-deps/wheels || exit 1
-
-uv python install 3.12 || exit 1
-uv run --no-project --python 3.12 python \
-  src/md_wla_deploy_kit/gr00t_client_environment.py \
-  --output runtime-deps/wheels/gr00t-client --verify-only || exit 1
-
-test ! -e .venv-md-wla-gr00t-client || {
-  echo 'REFUSED: GR00T venv already exists' >&2; exit 1;
-}
-uv run --no-project --python 3.12 python \
-  src/md_wla_deploy_kit/gr00t_client_environment.py \
-  --output runtime-deps/wheels/gr00t-client --install-only \
-  --venv .venv-md-wla-gr00t-client --python "$(uv python find 3.12)" || exit 1
-source .venv-md-wla-gr00t-client/bin/activate || exit 1
-uv pip check || exit 1
-python -I -c \
-  'from gr00t.policy.server_client import PolicyClient; from gear_sonic.scripts.run_vla_inference import run_inference_loop; import md_wla_thor, revo2_control; print("GR00T client imports OK")' || exit 1
-deactivate
-```
-
-`--verify-only` itself performs no network or environment operation; `uv run --no-project` above
-only supplies the interpreter. The v2 receipt binds the included
-requirements, so `--requirements` cannot replace them. A legacy v1 receipt is supported only when
-an independently reviewed requirements file is supplied explicitly with `--requirements`; its
-dependencies remain unbound and the installer warns accordingly. Do not reuse packages without a
-supported receipt, and do not install this repository package into the GR00T client venv because it
-would overlap `md_wla_common` and `md_wla_thor`. Third-party dependencies are normally resolved by
-`uv` from the approved index, so this is not a complete offline dependency mirror.
-
-Ordinary users install the published archive and do not need the four pinned build source trees.
-Maintainer build and release checks are documented in
+Keep the matching repository checkout because entrypoints, helpers and viewer are not all packaged.
+The installer validates the delivery and packaged `md_wla_common`/`md_wla_thor` source identity. The
+v2 receipt binds its requirements; a legacy v1 receipt requires a separately reviewed requirements
+file and leaves dependencies unbound. Do not install this repository into the GR00T client venv,
+because it overlaps those packaged modules. Dependencies still resolve from the approved index, so
+the archive is not a complete offline mirror. Maintainer build and receipt details remain in
 [GR00T client release](gr00t_client_release.md).
 
-The published archive also passed aarch64 acceptance with Python 3.12.3 and uv 0.11.28: 22
-installed distributions, `uv pip check`, 12 isolated imports, the documented `PolicyClient` plus
-`run_inference_loop` smoke import, and entrypoint `--help` passed. Separately, 24 focused installer
-tests passed on the build host. This is recorded client acceptance only; it does not assert current Thor connectivity, GPU inference, or
-hardware/robot validation.
+Historical evidence records aarch64 acceptance with Python 3.12.3 and uv 0.11.28: 22 installed
+distributions, dependency checking, 12 isolated imports, the documented `PolicyClient` and
+`run_inference_loop` smoke import, and entrypoint help. Separately, 24 focused installer tests passed
+on the build host. This is historical package/layout acceptance only; it does not verify today's
+private attachment, current Thor connectivity, GPU inference or hardware/robot operation.
 
 ## 7. GR00T model server
 
@@ -388,20 +433,13 @@ The released client was developed against the official NVIDIA repository at sour
 overwriting an existing path:
 
 ```bash
-cd "$MD_WLA_SOURCE_ROOT" || exit 1
-(
-set -euo pipefail
-TARGET=runtime-deps/sources/Isaac-GR00T
-test ! -e "$TARGET" && test ! -L "$TARGET" || {
-  echo "REFUSED: $TARGET already exists" >&2; exit 1;
-}
+cd "$MD_WLA_SOURCE_ROOT"
 mkdir -p runtime-deps/sources
-git clone --recurse-submodules https://github.com/NVIDIA/Isaac-GR00T.git "$TARGET"
-git -C "$TARGET" checkout --detach 865292ad82b985c02c06f5c4c65a4deaa21e88f2
-git -C "$TARGET" submodule update --init --recursive
-test "$(git -C "$TARGET" rev-parse HEAD)" = 865292ad82b985c02c06f5c4c65a4deaa21e88f2
-test -z "$(git -C "$TARGET" status --porcelain)"
-)
+git clone --recurse-submodules https://github.com/NVIDIA/Isaac-GR00T.git \
+  runtime-deps/sources/Isaac-GR00T
+git -C runtime-deps/sources/Isaac-GR00T checkout --detach \
+  865292ad82b985c02c06f5c4c65a4deaa21e88f2
+git -C runtime-deps/sources/Isaac-GR00T submodule update --init --recursive
 ```
 
 This pins a reproducible **source reference**, not an approved project checkpoint or a claim that
@@ -414,26 +452,18 @@ For an x86 NVIDIA dGPU satisfying the pinned guide's CUDA and FFmpeg requirement
 source install is:
 
 ```bash
-cd "$MD_WLA_SOURCE_ROOT/runtime-deps/sources/Isaac-GR00T" || exit 1
-test "$(git rev-parse HEAD)" = 865292ad82b985c02c06f5c4c65a4deaa21e88f2 || exit 1
-test -z "$(git status --porcelain)" || exit 1
-uv sync --python 3.12 || exit 1
-source .venv/bin/activate || exit 1
-python -c 'import gr00t; print("GR00T server import OK")' || exit 1
-deactivate
+cd "$MD_WLA_SOURCE_ROOT/runtime-deps/sources/Isaac-GR00T"
+uv sync --python 3.12
 ```
 
 On Jetson Thor, use the pinned platform procedure instead of the x86 root lock. The upstream guide
 requires JetPack 7.2 / Jetson Linux 39.2, CUDA 13.2 and Python 3.12 at this revision:
 
 ```bash
-cd "$MD_WLA_SOURCE_ROOT/runtime-deps/sources/Isaac-GR00T" || exit 1
-test "$(git rev-parse HEAD)" = 865292ad82b985c02c06f5c4c65a4deaa21e88f2 || exit 1
-test -z "$(git status --porcelain)" || exit 1
+cd "$MD_WLA_SOURCE_ROOT/runtime-deps/sources/Isaac-GR00T"
 bash scripts/deployment/thor/install_deps.sh
 source .venv/bin/activate
 source scripts/activate_thor.sh
-python -c 'import gr00t; print("GR00T Thor server import OK")'
 ```
 
 Never use `uv run` after the Thor install: upstream warns that it re-syncs the x86 root lock and
