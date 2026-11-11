@@ -7,7 +7,8 @@ Uses the explicitly selected compatible model and dispatches by its contract; ne
 starts a model/controller, changes services, opens serial devices or automatically arms.
 Without --permit-body-actuation this entry only observes and infers. Live actuation
 includes hand targets by default; --no-permit-hand-actuation disables hand publishing.
-Both contracts accept only the user-confirmed identity hand mapping. Revo2 hand
+Revo2 uses native SDK-normalized observations without a historical mapping file.
+Explicit mappings and legacy contracts retain their validation. Revo2 hand
 commands do not wait for the robot's body handover key (see
 docs/md_wla_revo2_hand_control.md).
 The robot controller must already advertise action_session_matching=false.
@@ -67,7 +68,6 @@ import md_wla_thor.md_wla_stream_runtime as runtime
 from md_wla_thor.wla.wla_model_selection import ModelSelection, load_selection
 
 
-HAND_MAPPING = hand_mapping_path()
 def sources(robot_address=ROBOT_ADDRESS):
     """The three robot wires this host reads, at the operator's address.
 
@@ -266,6 +266,22 @@ def resolve_data_addresses(args):
     args.thor_address = parse_ipv4(args.thor_address or site.get('thor_address', THOR_ADDRESS), '--thor-address')
 
 
+def observation_mapping(args, selection):
+    """Use explicit legacy configuration, otherwise the selected native contract."""
+    path = getattr(args, 'hand_mapping', None)
+    if path is None and 'MD_WLA_HAND_MAPPING' in os.environ:
+        path = hand_mapping_path()
+    if path is None and selection is not None and selection.contract.name == 'revo2':
+        from md_wla_thor.md_wla_revo2_live import (
+            NativeRevo2IdentityMapping, native_observation_contract,
+        )
+        document = native_observation_contract()
+        data = json.dumps(document, sort_keys=True, separators=(',', ':')).encode('utf-8')
+        return data, NativeRevo2IdentityMapping(document), 'revo2_native_observation.json'
+    data = Path(path if path is not None else hand_mapping_path()).read_bytes()
+    return data, ConfirmedIdentityMapping(json.loads(data)), 'md_wla_brainco_hand_mapping.json'
+
+
 def run(args, *, selection: ModelSelection | None = None):
     check_options(args)  # even direct Namespace callers must acknowledge before any connection
     resolve_data_addresses(args)
@@ -278,7 +294,8 @@ def run(args, *, selection: ModelSelection | None = None):
     output = ROOT/'experiments'/('md_wla-thor-fixed-'+run_id)
     output.mkdir(parents=True, exist_ok=False)
     report = dict(schema='md_wla.thor_start.v1', completed=False,
-                  mode='body_only' if args.permit_body_actuation else 'SHADOW',
+                  mode=('body_and_hands' if args.permit_hand_actuation else 'body_only')
+                       if args.permit_body_actuation else 'SHADOW',
                   instruction=args.instruction, duration_s=args.duration_s,
                   body_transport_mode='fixed_endpoint', action_session_matching=False,
                   hand_commands_sent=0, controllers_started=0, model_workers_started=0,
@@ -294,12 +311,10 @@ def run(args, *, selection: ModelSelection | None = None):
     robot_ssh = args.robot_ssh or ('unitree@' + robot_address)
     code = 1
     try:
-        hand_mapping = getattr(args, 'hand_mapping', HAND_MAPPING)
-        calibration_bytes = hand_mapping.read_bytes()
-        mapping = ConfirmedIdentityMapping(json.loads(calibration_bytes))
-        mapping_path = output/'md_wla_brainco_hand_mapping.json'
+        calibration_bytes, mapping, mapping_name = observation_mapping(args, selection)
+        mapping_path = output/mapping_name
         with mapping_path.open('xb') as stream:
-            stream.write(calibration_bytes)  # preserve original confirmation bytes
+            stream.write(calibration_bytes)  # bind these exact bytes, including explicit legacy files
         report['hand_mapping_status'] = mapping.status
         if not getattr(args, 'gr00t_policy_host', None):
             validate_receipt(http_call('/receipt'), selection)
@@ -413,8 +428,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', type=Path,
                         help='legacy WLA model bundle (required unless --gr00t-policy-host is used)')
-    parser.add_argument('--hand-mapping', type=Path, default=HAND_MAPPING,
-                        help='confirmed hand mapping JSON (default: beside this module)')
+    parser.add_argument('--hand-mapping', type=Path, default=None,
+                        help='explicit confirmed mapping JSON; overrides MD_WLA_HAND_MAPPING. '
+                             'Revo2 defaults to native SDK observations; legacy/GR00T use the site mapping')
     parser.add_argument('--instruction', required=True)
     parser.add_argument('--duration-s', type=float, default=None,
                         help='0 runs continuously with measured clock renewal; positive values end normally')

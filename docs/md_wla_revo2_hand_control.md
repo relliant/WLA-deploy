@@ -153,6 +153,17 @@ python tools/md_wla_robot_session.py --thor-address 192.168.103.188
 
 5. **Thor·实时入口**：先跑不发动作的 live-shadow 确认三路观测与时钟，再加动作许可：
 
+   原生 Revo2 默认直接使用 SDK-normalized 手部观测，不再要求历史
+   `md_wla_brainco_hand_mapping.json`。运行目录自动保存原生观测契约描述，
+   供 site/binding 内容校验和时钟续期复用；不需要手工创建该文件。
+   显式 `--hand-mapping` 优先于 `MD_WLA_HAND_MAPPING`，显式配置仍严格验证，
+   缺失或格式错误不会自动回退。BrainCo/GR00T 的旧映射行为保持不变。
+   手部服务仍负责硬件和串口，发送器直接发布原生目标；反馈身份、六通道范围和时效检查不变。
+
+   手部发送默认开启，`--no-permit-hand-actuation` 可关闭；仅在允许身体执行时生效。
+   启动报告分别使用 `SHADOW`、`body_only`、`body_and_hands`，表示请求的执行模式，
+   不表示已经发送命令或完成物理验证。
+
    ```bash
    cd /home/nvidia/lsy/md_wla_depoly/g1_brainco
    source .venv-md_wla-bridge/bin/activate
@@ -176,7 +187,7 @@ python tools/md_wla_robot_session.py --thor-address 192.168.103.188
    推进，并打印 `hand arm: automatic (agent accepted_mode=…)`；`hold` 保持、`stop` 只 disarm 双手并关闭命令
    socket、`o` 是粘滞软件停止、`Ctrl+C` 结束整次运行。`Enter` 与 `p/n/r/q/e/i` 会 fault 本次 WLA 会话。
 
-`--permit-hand-actuation` 必须与 `--permit-body-actuation` 同时给出：双手动作依赖同一条计划行、
+手部动作仅在给出 `--permit-body-actuation` 时生效；`--permit-hand-actuation` 默认开启，无需重复给出：双手动作依赖同一条计划行、
 同一个会话，也依赖身体控制心跳。
 
 ### 3.1 run id 握手（现场最容易踩的一条）

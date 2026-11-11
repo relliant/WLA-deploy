@@ -534,7 +534,17 @@ class ShadowSource:
         if selection is not None and Path(self.profile['bundle']).resolve() != selection.bundle_path:
             raise BridgeError('site bundle differs from the immutable model selection')
         calibration = read_json(self.profile['calibration'])
-        if calibration.get('schema') == 'md_wla_brainco.user_confirmed_hand_mapping.v1':
+        from md_wla_thor.md_wla_revo2_live import (
+            NATIVE_OBSERVATION_SCHEMA, NativeRevo2IdentityMapping,
+        )
+        if calibration.get('schema') == NATIVE_OBSERVATION_SCHEMA:
+            if selection is None or self.contract.name != 'revo2':
+                raise BridgeError('native Revo2 observations require the Revo2 model contract')
+            if observation_binding is None:
+                raise BridgeError('native Revo2 observations require an explicit r3 binding')
+            mapping = NativeRevo2IdentityMapping(calibration)
+            self.hand_mapping_status = mapping.status
+        elif calibration.get('schema') == 'md_wla_brainco.user_confirmed_hand_mapping.v1':
             if observation_binding is None:
                 raise BridgeError('confirmed identity hand mapping requires an explicit r3 binding')
             from md_wla_thor.md_wla_brainco_confirmed_mapping import ConfirmedIdentityMapping

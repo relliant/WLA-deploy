@@ -60,7 +60,7 @@ def states_from_staged_layout(states):
     """Convert staged 43-slot rows into the Revo2 41-slot measured state.
 
     The caller must already have established that the hand values are the
-    confirmed SDK-normalized identity (no calibrated joint conversion): this
+    SDK-normalized identity contract (no calibrated joint conversion): this
     function only moves the identical twelve numbers and never rescales them.
     """
     value = np.asarray(states)
@@ -92,6 +92,38 @@ def normalized_target(values, label):
     if np.any(checked < 0.0) or np.any(checked > 1.0):
         raise BridgeError(label + ' must stay inside [0, 1]')
     return [float(value) for value in checked]
+
+
+NATIVE_OBSERVATION_SCHEMA = 'md_wla.revo2.native_observation.v1'
+
+
+def native_observation_contract():
+    """Describe native coordinates, not a physical calibration or approval."""
+    return dict(schema=NATIVE_OBSERVATION_SCHEMA, contract='revo2',
+                sides=['left', 'right'],
+                channels=['thumb_flex', 'thumb_opposition', 'index', 'middle', 'ring', 'pinky'],
+                units='normalized_0_1', state_field='raw_state41')
+
+
+class NativeRevo2IdentityMapping:
+    observation_ready = True
+    hand_commands_supported = False
+    status = 'sdk_normalized_identity'
+
+    def __init__(self, document):
+        if document != native_observation_contract():
+            raise BridgeError('native Revo2 observation contract mismatch')
+
+    def map_feedback(self, side, position_norm):
+        if side not in ('left', 'right'):
+            raise BridgeError('invalid hand side')
+        values = normalized_target(position_norm, side + ' measured hand')
+        result = np.asarray(values, dtype=np.float32)
+        result.flags.writeable = False
+        return result
+
+    def map_action(self, *_):
+        raise BridgeError('native observation mapping does not own hand commands')
 
 
 def hand_targets(row, side):

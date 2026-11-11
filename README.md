@@ -4,6 +4,22 @@
 **两端克隆同一份仓库、检出同一版本，按角色安装环境；设备上直接阅读相同源码。**
 Python 依赖用 uv 管理；当前 G1 复用已部署的系统级手部服务，系统 SDK、native 控制器和模型资产不随 clone 提供。
 
+## 从 NAS 拉取 WLA 模型
+
+在**开发机**执行，使用已配置的 `.venv-md-wla-dev`；将 `<run>`、`<step>` 换成目标 checkpoint。路径必须在 H100 上可访问。
+以下使用本站 Thor 项目根及其固定模型环境 `.venv-md_wla-thor`，不是在 Thor 上运行下载命令。
+
+```bash
+cd /home/sia_luo/Project/md_wla_brainco &&
+CHECKPOINT='/data/nas_ray/home/allen.he/md_wla_revo2_runs/<run>/checkpoints/step-<step>' &&
+.venv-md-wla-dev/bin/python -I -B src/md_wla_deploy_kit/relay_model_to_thor.py \
+  --checkpoint "$CHECKPOINT" \
+  --thor-root /home/nvidia/lsy/mondo-wla-deploy
+```
+
+末尾加 `--dry-run` 可只预览、不连接主机。默认不覆盖 H100 训练源码、不覆盖已有 release、不启停模型服务；成功后打印人工启动命令。
+链路为 **H100 读取 NAS → 导出 bundle → OSS → Thor**，详见 [模型中转说明](docs/model_relay_to_thor.md)。
+
 ## QUICKSTART
 
 **先完成 INSTALL。** 以下是现场运行步骤，不是安装验证：会连接设备，显式 permit 可授权动作。

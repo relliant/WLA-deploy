@@ -17,11 +17,11 @@ Every stage is a separate program on the host that must do the work:
 * ``relay_thor_puller.py`` runs on Thor with the standard library only, because
   Thor has no OSS SDK and must use the public endpoint.
 
-By default the exporter uses the existing H100 checkout without replacing it;
-its actual Git HEAD and ``src/``/``configs/`` dirty state are recorded. The
-explicit ``--sync-source`` option destructively replaces those two remote trees
-with the local copies and verifies their SHA-256 manifests. ``--adapter-source``
-is an assertion that must match the selected checkout or cached bundle.
+By default the exporter uses the existing H100 source tree without replacing it.
+The relay does not check Git HEAD or compare source revisions; provenance is
+retained from the exported or cached bundle. The explicit ``--sync-source``
+option destructively replaces ``src/`` and ``configs/`` with the local copies
+and verifies their SHA-256 manifests.
 
 Example (paths are always explicit and shell placeholders must be replaced)::
 
@@ -289,22 +289,6 @@ def run_shipped_program(stage_name, host, python, program_path, request,
 
 # --------------------------------------------------------------- source layers
 
-def git_state(repo_path, trees=SYNC_TREES):
-    def run(*arguments):
-        completed = subprocess.run(['git', '-C', str(repo_path), *arguments],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if completed.returncode != 0:
-            raise RelayError('source-sync', 'git %s failed in %s: %s'
-                             % (' '.join(arguments), repo_path, completed.stderr.strip()))
-        return completed.stdout
-
-    commit = run('rev-parse', 'HEAD').strip()
-    if not re.fullmatch(r'[0-9a-f]{40}', commit):
-        raise RelayError('source-sync', 'unexpected git revision: ' + repr(commit))
-    dirty = bool(run('status', '--porcelain', '--', *trees).strip())
-    return {'commit': commit, 'dirty': dirty}
-
-
 def tree_manifest(root, trees=SYNC_TREES):
     """Map every file under the given trees to its SHA-256, keyed by posix path."""
     root = Path(root)
@@ -461,16 +445,7 @@ import json, os, subprocess, sys, tempfile, time
 request = json.load(sys.stdin)
 environment = dict(os.environ)
 environment['PYTHONPATH'] = request['python_path']
-command = [request['python'], request['tool'],
-           '--checkpoint', request['checkpoint'],
-           '--output', request['output'],
-           '--model-config', request['model_config'],
-           '--backbone-config', request['backbone_config'],
-           '--adapter-source', request['adapter_source']]
-if request.get('adapter_dirty'):
-    command.append('--adapter-dirty')
-if request.get('allow_dirty_training_source'):
-    command.extend(['--allow-dirty-source', request['allow_dirty_training_source']])
+command = [request['python'], *request['arguments']]
 parent = os.path.dirname(request['output'].rstrip('/'))
 
 
@@ -690,29 +665,6 @@ print(json.dumps({'ok': True, 'python': str(Path(sys.executable).resolve()),
                   'load_selection': True}))
 '''
 
-REMOTE_GIT_DRIVER = r'''
-import json, os, re, subprocess, sys
-
-request = json.load(sys.stdin)
-environment = dict(os.environ)
-environment['GIT_OPTIONAL_LOCKS'] = '0'
-def run(*arguments):
-    completed = subprocess.run(['git', '-C', request['root'], *arguments],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, env=environment)
-    if completed.returncode:
-        print(json.dumps({'ok': False, 'error': 'git %s failed: %s' %
-                          (' '.join(arguments), completed.stderr.strip())}))
-        raise SystemExit(1)
-    return completed.stdout
-commit = run('rev-parse', 'HEAD').strip()
-if re.fullmatch(r'[0-9a-f]{40}', commit) is None:
-    print(json.dumps({'ok': False, 'error': 'unexpected git revision: ' + repr(commit)}))
-    raise SystemExit(1)
-dirty = bool(run('status', '--porcelain', '--', *request['trees']).strip())
-print(json.dumps({'ok': True, 'commit': commit, 'dirty': dirty}))
-'''
-
 SELECTION_DRIVER = r'''
 import json, pathlib, sys, traceback
 
@@ -807,7 +759,7 @@ def thor_layout_preflight(args):
     runtime = run_driver(
         'thor-runtime', args.thor_host, python, THOR_RUNTIME_DRIVER,
         request={'root': args.thor_root, 'python': python,
-                 'venv': posixpath.dirname(THOR_PYTHON)},
+                 'venv': posixpath.dirname(posixpath.dirname(THOR_PYTHON))},
         environment=environment, attempts=1)
     announce('Thor runtime %s; selector %s' %
              (runtime['python'], runtime['origins']['selector']))
@@ -947,12 +899,8 @@ def export_arguments(args, work_dir, bundle_dir, model_config, code):
 def export_bundle(args, work_dir, bundle_dir, model_config, code):
     request = {'python': args.export_python,
                'python_path': posixpath.join(args.training_source, 'src'),
-               'tool': export_tool_targets(work_dir)['tool'],
-               'checkpoint': args.checkpoint, 'output': bundle_dir,
-               'model_config': model_config, 'backbone_config': args.backbone_config,
-               'adapter_source': code['adapter_source'],
-               'adapter_dirty': code['dirty'],
-               'allow_dirty_training_source': args.allow_dirty_training_source}
+               'arguments': export_arguments(args, work_dir, bundle_dir, model_config, code),
+               'output': bundle_dir}
     announce('export bundle on %s (this reads the whole checkpoint)' % args.h100_host)
     report = run_driver('export', args.h100_host, args.export_python, EXPORT_DRIVER,
                         request=request, timeout=args.transfer_timeout, attempts=1)
@@ -1017,27 +965,44 @@ def probe_selection(args, release):
                       environment=environment)
 
 
-def remote_training_state(args):
-    return run_driver('source-identity', args.h100_host, args.export_python,
-                      REMOTE_GIT_DRIVER,
-                      request={'root': args.training_source, 'trees': list(SYNC_TREES)},
-                      attempts=1)
+def export_code(args):
+    """Read a declared revision for the bundle format, without checking source identity."""
+    source = args.adapter_source
+    metadata = '--adapter-source'
+    if source is None:
+        root = args.local_training_repo if args.sync_source else args.training_source
+        metadata = posixpath.join(root, 'CODE_REVISION')
+        if args.sync_source:
+            try:
+                source = Path(metadata).read_text(encoding='utf-8').strip()
+            except OSError as error:
+                raise RelayError('export-metadata', str(error)) from error
+        else:
+            driver = r'''
+import json, sys
+from pathlib import Path
+request = json.load(sys.stdin)
+try:
+    source = Path(request['path']).read_text(encoding='utf-8').strip()
+except OSError as error:
+    print(json.dumps({'ok': False, 'error': str(error)}))
+else:
+    print(json.dumps({'ok': True, 'adapter_source': source}))
+'''
+            report = run_driver('export-metadata', args.h100_host, args.export_python,
+                                driver, request={'path': metadata}, attempts=1)
+            source = report['adapter_source']
+    # The existing bundle schema requires a SHA. This is a declaration, not proof
+    # that the current source tree matches it; never mark unchecked content clean.
+    return {'commit': None, 'adapter_source': source, 'dirty': True,
+            'source_identity_checked': False, 'source_metadata': metadata}
 
 
-def assert_adapter_source(args, state):
-    if args.adapter_source and args.adapter_source != state['commit']:
-        raise RelayError('source-identity', '--adapter-source %s does not match selected source %s'
-                         % (args.adapter_source, state['commit']))
-    return {'commit': state['commit'], 'dirty': bool(state['dirty']),
-            'adapter_source': state['commit']}
-
-
-def bundle_code(args, report):
+def bundle_code(report):
+    """Preserve existing bundle metadata without asserting a source revision."""
     source = report.get('adapter_source')
-    if not isinstance(source, str) or re.fullmatch(r'[0-9a-f]{40}', source) is None:
-        raise RelayError('bundle', 'selected bundle has no valid adapter_source identity')
-    return assert_adapter_source(args, {'commit': source,
-                                        'dirty': bool(report.get('adapter_dirty'))})
+    return {'commit': source, 'adapter_source': source,
+            'dirty': report.get('adapter_dirty')}
 
 
 # ---------------------------------------------------------- service (manual run)
@@ -1143,13 +1108,10 @@ def deploy(args):
     cached_exists = bundle_manifest_exists(args, source_bundle)
     if args.cached_bundle and not cached_exists:
         raise RelayError('bundle', 'explicit cached bundle does not exist: ' + source_bundle)
+    code = None if cached_exists else export_code(args)
     if args.sync_source:
-        code = (None if cached_exists else
-                assert_adapter_source(args, git_state(args.local_training_repo)))
         sync_training_source(args)
     else:
-        code = (None if cached_exists else
-                assert_adapter_source(args, remote_training_state(args)))
         announce('source sync skipped (default; use --sync-source to replace remote trees)')
 
     ship_export_tool(args, work_dir)
@@ -1169,7 +1131,7 @@ def deploy(args):
     if cached_exists:
         announce('reusing cached bundle at %s' % source_bundle)
         source_report = probe_bundle(args, source_bundle)
-        code = bundle_code(args, source_report)
+        code = bundle_code(source_report)
         if source_report['schema'] == 'g1.revo2.bundle.v1':
             bundle_dir, bundle_report, migration_report = migrate_bundle(
                 args, work_dir, source_bundle, source_report)
@@ -1182,9 +1144,9 @@ def deploy(args):
     else:
         if not args.backbone_config:
             raise RelayError('export', '--backbone-config is required for a new export')
-        if code['dirty']:
-            announce('exporter tree is dirty; the bundle declares %s with adapter_dirty'
-                     % code['adapter_source'])
+        announce('source identity checks disabled; retaining declared revision %s from %s '
+                 'with adapter_dirty (source content not verified)'
+                 % (code['adapter_source'], code['source_metadata']))
         export_bundle(args, work_dir, bundle_dir, model_config, code)
         bundle_report = probe_bundle(args, bundle_dir, require_v2=True)
         delivery_action = 'export'
@@ -1250,7 +1212,6 @@ def verify_existing_release(args, release):
     thor_bundle = posixpath.join(args.thor_root, 'releases', release, 'bundle')
     bundle_report = run_driver('thor-bundle', args.thor_host, '/usr/bin/python3',
                                THOR_BUNDLE_DRIVER, request={'bundle': thor_bundle})
-    bundle_code(args, bundle_report)
     announce('existing bundle %s, %d files, %d bytes'
              % (bundle_report['schema'], bundle_report['files'], bundle_report['bytes']))
     selection_report = probe_selection(args, release)
@@ -1278,7 +1239,7 @@ def repair_release(args, release):
     installed = run_driver('thor-bundle', args.thor_host, '/usr/bin/python3',
                            THOR_BUNDLE_DRIVER, request={'bundle': thor_bundle})
     source_report = probe_bundle(args, source_bundle)
-    code = bundle_code(args, source_report)
+    code = bundle_code(source_report)
     if source_report['manifest_sha256'] != installed['manifest_sha256']:
         raise RelayError('repair', 'repair source does not match the installed release manifest identity')
     model_config = args.model_config or '<repair-preserves-existing-manifest>'
@@ -1344,9 +1305,10 @@ def parse_arguments(argv=None):
     parser.add_argument('--repair-source',
                         help='absolute h100 bundle previously uploaded for this release; repair only')
     parser.add_argument('--adapter-source',
-                        help='assert the selected exporter revision (must match observed HEAD)')
+                        help='declared exporter revision for new exports; defaults to CODE_REVISION; '
+                             'not checked against Git and ignored for existing bundles')
     parser.add_argument('--allow-dirty-exporter', action='store_true',
-                        help='compatibility flag; dirty state is always detected and recorded')
+                        help='compatibility flag; unchecked new exports always use adapter_dirty')
     parser.add_argument('--allow-dirty-training-source',
                         help='asset identity (SHA-256) approving a dirty training checkpoint')
     parser.add_argument('--oss-auth-file', default=DEFAULT_OSS_AUTH,
@@ -1443,21 +1405,14 @@ def main(argv=None):
     try:
         if args.dry_run:
             release = derive_release_name(args.checkpoint, args.release_name)
-            if args.sync_source:
-                try:
-                    source = git_state(args.local_training_repo)
-                except RelayError as error:
-                    source = {'commit': None, 'dirty': None, 'error': str(error)}
-            else:
-                source = {'commit': None, 'dirty': None,
-                          'note': 'remote source identity pending read-only query'}
             print(json.dumps({'release': release,
                               'work_dir': posixpath.join(args.work_root.rstrip('/'), release),
                               'thor_target': posixpath.join(args.thor_root, 'releases', release),
-                              'adapter_source': args.adapter_source or source['commit'],
+                              'adapter_source': args.adapter_source,
                               'backbone_config': args.backbone_config,
                               'construction_mode': 'bundle',
-                              'source_dirty': source['dirty'],
+                              'source_dirty': None,
+                              'source_identity_checked': False,
                               'sync_source': args.sync_source,
                               'verify_only': args.verify_only,
                               'smoke': args.smoke,
