@@ -18,7 +18,7 @@ import struct
 import time
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.wla.wla_model_selection import load_selection
 from md_wla_thor.md_wla_plan_bridge import (
     BridgeError, CONTROL_PERIOD_NS, INT64_MAX, PlanSession, SECOND_NS,

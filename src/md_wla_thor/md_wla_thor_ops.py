@@ -33,7 +33,7 @@ import subprocess
 import sys
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.wla.wla_model_selection import DEFAULT_MODEL_URL, load_selection
 from md_wla_thor.launch_thor_model_service import (
     AUTHORIZATION, HOST, PORT, LEGACY_SCHEMA, SCHEMA, open_directory,

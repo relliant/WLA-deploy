@@ -29,7 +29,7 @@ import time
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.md_wla_dataset_source import (HISTORY_OFFSETS_NS, PLAN_SCHEMA, RAW_STATE_WIDTH,
                                    ReplayError, _find_decoder_identity, sha256_file)
 

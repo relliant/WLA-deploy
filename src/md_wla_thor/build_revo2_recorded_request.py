@@ -30,7 +30,7 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+    sys.path.append(str(HERE))
 
 from md_wla_thor.wla.wla_model_selection import CONTRACT_BY_SCHEMA  # noqa: E402
 

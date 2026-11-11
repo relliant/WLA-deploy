@@ -7,7 +7,7 @@ intentionally unsupported: ordinary serving has no historical evidence gate.
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.launch_thor_model_service import main
 
 

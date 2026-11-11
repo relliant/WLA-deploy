@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.md_wla_viewer import DEFAULT_ASSETS_ROOT, ViewerServer, ViewerStore
 
 

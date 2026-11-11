@@ -26,7 +26,7 @@ import time
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.md_wla_plan_bridge import BridgeError, integer
 from md_wla_thor.md_wla_live_control import session_identity
 from md_wla_common.md_wla_addresses import HAND_COMMAND_PORT, THOR_ADDRESS, WIRE_PORTS, endpoint, with_port

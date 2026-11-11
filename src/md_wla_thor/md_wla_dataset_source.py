@@ -30,7 +30,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.md_wla_plan_bridge import BridgeError, read_json
 
 PLAN_SCHEMA = 'md_wla.dataset_replay.plan.v1'

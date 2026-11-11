@@ -36,7 +36,7 @@ import uuid
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.md_wla_dataset_source import (BODY_WIDTH, HISTORY_OFFSETS_NS, ActionMetrics,
                                    ReplayError, load_replay_plan,
                                    resolve_decoder_compatibility)

@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 import uuid
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_common.md_wla_addresses import (
     BODY_OBSERVATION_PORT,
     BODY_TOKEN_PORT,

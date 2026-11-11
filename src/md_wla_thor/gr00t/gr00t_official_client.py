@@ -19,7 +19,7 @@ import numpy as np
 
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE))
 from md_wla_thor.md_wla_live_control import MemorySink, encode_v4_packet  # noqa: E402
 
 

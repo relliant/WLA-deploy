@@ -27,7 +27,7 @@ import sys
 import numpy as np
 
 # Keep sibling tools importable when a caller runs this file by path.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.md_wla_plan_bridge import (
     MODEL_URL, BridgeError, PlanSession, SECOND_NS, http_call, integer,
     prepare_recorded_request, read_json, save_json, validate_receipt,

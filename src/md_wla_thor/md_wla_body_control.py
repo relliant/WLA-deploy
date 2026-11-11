@@ -30,7 +30,7 @@ import uuid
 
 # Keep sibling tools importable when a caller runs this file by path.
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.wla.wla_model_selection import ModelSelection, load_selection
 from md_wla_thor.md_wla_plan_bridge import BridgeError, SECOND_NS, http_call, read_json, save_json, validate_receipt
 from md_wla_thor.md_wla_live_control import ClockMapping, TOPIC, session_identity, load_clock

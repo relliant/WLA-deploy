@@ -22,7 +22,7 @@ import uuid
 
 # -I excludes the script directory. Only our explicitly located sibling scripts
 # are added; installed md_wla remains the sole source of model implementation.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.wla.wla_model_selection import load_selection
 from md_wla_common.md_wla_site import tool_path
 

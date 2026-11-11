@@ -15,7 +15,7 @@ import signal
 import sys
 import threading
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.wla.wla_model_selection import load_selection
 from md_wla_thor.launch_thor_model_service import (
     AUTHORIZATION, HOST, PORT, SCHEMA, construction_for, architecture_environment,

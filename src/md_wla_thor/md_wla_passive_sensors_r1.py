@@ -12,7 +12,7 @@ import sys
 import time
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_common.md_wla_addresses import CAMERA_PORT, HAND_FEEDBACK_PORT, ROBOT_ADDRESS, ipv4, with_port
 from md_wla_common.md_wla_site import ROOT
 

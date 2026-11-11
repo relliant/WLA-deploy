@@ -21,7 +21,7 @@ import uuid
 import sys
 
 # Isolated Python excludes the script directory; only add these shared tools.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 from md_wla_thor.wla.wla_model_selection import DEFAULT_MODEL_URL, ModelSelection, load_selection
 SECOND_NS = 1_000_000_000
 CONTROL_PERIOD_NS = 20_000_000
