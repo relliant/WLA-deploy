@@ -18,15 +18,18 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / "scripts"
+SRC = ROOT / "src"
+SCRIPTS = SRC / "md_wla_thor"
 PINNED_CONTRACT_SOURCE = ROOT / "assets/agx-sonic-source-20261012-r1/revo2/src"
 
-sys.path.insert(0, str(SCRIPTS))
-sys.path.insert(0, str(PINNED_CONTRACT_SOURCE))
+sys.path[:0] = [str(SRC), str(SCRIPTS), str(SRC / "md_wla_robot"),
+                str(PINNED_CONTRACT_SOURCE)]
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    path = (SRC / "md_wla_robot" / f"{name}.py"
+            if name == "revo2_physical_agent_launcher" else SCRIPTS / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -161,6 +164,145 @@ def test_measured_state_staging_is_only_used_without_a_calibrated_mapping():
     assert stream_runtime.ShadowSource.measured_state(calibrated, states) is states
     converted = stream_runtime.ShadowSource.measured_state(staged, states)
     assert converted.shape == (4, 41)
+
+
+def test_native_observation_descriptor_is_exact_and_stable():
+    assert revo2.native_observation_contract() == {
+        "schema": "md_wla.revo2.native_observation.v1",
+        "contract": "revo2",
+        "sides": ["left", "right"],
+        "channels": ["thumb_flex", "thumb_opposition", "index", "middle", "ring", "pinky"],
+        "units": "normalized_0_1",
+        "state_field": "raw_state41",
+    }
+
+
+def test_native_identity_mapping_preserves_values_shape_side_and_read_only_result():
+    mapping = revo2.NativeRevo2IdentityMapping(revo2.native_observation_contract())
+    for side in ("left", "right"):
+        values = [0.0, 0.125, 0.25, 0.5, 0.875, 1.0]
+        result = mapping.map_feedback(side, values)
+        assert result.shape == (6,) and result.dtype == np.float32
+        np.testing.assert_array_equal(result, np.asarray(values, dtype=np.float32))
+        assert result.flags.writeable is False
+    assert mapping.observation_ready is True
+    assert mapping.hand_commands_supported is False
+    assert mapping.status == "sdk_normalized_identity"
+
+
+@pytest.mark.parametrize("values", [
+    [False, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, True],
+    [0, 0, float("nan"), 0, 0, 0],
+    [0, 0, float("inf"), 0, 0, 0],
+    [-0.001, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 1.001],
+    [0, 0, 0, 0, 0],
+])
+def test_native_identity_mapping_rejects_bool_nonfinite_range_and_shape(values):
+    mapping = revo2.NativeRevo2IdentityMapping(revo2.native_observation_contract())
+    with pytest.raises(body_control.BridgeError):
+        mapping.map_feedback("left", values)
+
+
+def test_native_identity_mapping_rejects_wrong_side_schema_and_action_use():
+    descriptor = revo2.native_observation_contract()
+    tampered = dict(descriptor, units="radians")
+    with pytest.raises(body_control.BridgeError, match="contract mismatch"):
+        revo2.NativeRevo2IdentityMapping(tampered)
+    mapping = revo2.NativeRevo2IdentityMapping(descriptor)
+    with pytest.raises(body_control.BridgeError, match="invalid hand side"):
+        mapping.map_feedback("both", [0.5] * 6)
+    with pytest.raises(body_control.BridgeError, match="does not own hand commands"):
+        mapping.map_action("left", [0.5] * 6)
+
+
+def native_shadow_files(tmp_path, *, contract="revo2"):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    calibration = tmp_path / "native.json"
+    calibration.write_text(json.dumps(revo2.native_observation_contract()))
+    profile = {
+        "mode": "live_shadow",
+        "policy": {"url": stream_runtime.MODEL_URL, "argv": None},
+        "bundle": str(bundle),
+        "calibration": str(calibration),
+    }
+    site = tmp_path / "site.json"
+    site.write_text(json.dumps(profile))
+    selection = types.SimpleNamespace(
+        bundle_path=bundle.resolve(),
+        contract=types.SimpleNamespace(name=contract, hand_mapping_module=None),
+    )
+    return site, selection
+
+
+def install_shadow_runtime_stubs(monkeypatch):
+    packages = ["md_wla", "md_wla.deploy", "md_wla.deploy.brainco"]
+    for name in packages:
+        module = types.ModuleType(name)
+        module.__path__ = []
+        monkeypatch.setitem(sys.modules, name, module)
+    hand_mapping = types.ModuleType("md_wla.deploy.brainco.hand_mapping")
+    hand_mapping.HandMapping = object
+    live = types.ModuleType("md_wla.deploy.brainco.live")
+    live.LiveSensors = object
+    site = types.ModuleType("md_wla.deploy.brainco.site")
+    site.validate_site_profile = lambda *_args, **_kwargs: None
+    monkeypatch.setitem(sys.modules, hand_mapping.__name__, hand_mapping)
+    monkeypatch.setitem(sys.modules, live.__name__, live)
+    monkeypatch.setitem(sys.modules, site.__name__, site)
+    return site
+
+
+def test_shadow_source_dispatches_native_schema_only_to_revo2_with_binding(monkeypatch, tmp_path):
+    install_shadow_runtime_stubs(monkeypatch)
+    import md_wla_thor.md_wla_observations as md_wla_observations
+
+    site, selection = native_shadow_files(tmp_path)
+    captured = {}
+
+    class Sensors:
+        def start(self):
+            captured["started"] = True
+
+        def close(self):
+            captured["closed"] = True
+
+    def make_sensors(profile, mapping, binding, clock, **kwargs):
+        captured.update(profile=profile, mapping=mapping, binding=binding, clock=clock,
+                        kwargs=kwargs)
+        return Sensors()
+
+    monkeypatch.setattr(md_wla_observations, "make_r3_sensors", make_sensors)
+    binding, clock = {"schema": "binding"}, object()
+    source = stream_runtime.ShadowSource(
+        site, selection=selection, observation_binding=binding, clock=clock)
+    try:
+        assert type(captured["mapping"]).__name__ == "NativeRevo2IdentityMapping"
+        np.testing.assert_array_equal(
+            captured["mapping"].map_feedback("left", [0.25] * 6),
+            np.asarray([0.25] * 6, dtype=np.float32))
+        assert captured["binding"] is binding and captured["clock"] is clock
+        assert captured["started"] is True
+        assert source.hand_mapping_status == "sdk_normalized_identity"
+    finally:
+        source.close()
+    assert captured["closed"] is True
+
+
+def test_shadow_source_native_schema_rejects_non_revo2_and_missing_binding(monkeypatch, tmp_path):
+    install_shadow_runtime_stubs(monkeypatch)
+    site, revo2_selection = native_shadow_files(tmp_path)
+    with pytest.raises(body_control.BridgeError, match="explicit r3 binding"):
+        stream_runtime.ShadowSource(site, selection=revo2_selection)
+    brainco = types.SimpleNamespace(
+        bundle_path=revo2_selection.bundle_path,
+        contract=types.SimpleNamespace(name="brainco", hand_mapping_module="legacy"),
+    )
+    with pytest.raises(body_control.BridgeError, match="require the Revo2 model contract"):
+        stream_runtime.ShadowSource(
+            site, selection=brainco, observation_binding={}, clock=object())
 
 
 @pytest.mark.parametrize("mode", ["disarm", "arm", "hold", "stop"])
