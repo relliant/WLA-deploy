@@ -20,8 +20,10 @@ def feedback_identity(packet):
     if not isinstance(packet, dict) or packet.get('schema') != 'revo2.feedback.v3':
         raise ValueError('expected unified revo2.feedback.v3')
     caps = packet.get('capabilities')
-    if (not isinstance(caps, dict) or set(caps) != set(CAPABILITIES)
-            or any(caps[key] is not value for key, value in CAPABILITIES.items())):
+    if (not isinstance(caps, dict)
+            or any(not isinstance(key, str) or not key or type(value) is not bool
+                   for key, value in caps.items())
+            or any(caps.get(key) is not value for key, value in CAPABILITIES.items())):
         raise ValueError('running agent lacks unified executor capabilities')
     boot, seq, now = (packet.get(key) for key in ('agent_boot_id', 'feedback_seq', 'agent_monotonic_ns'))
     if not isinstance(boot, str) or not boot or type(seq) is not int or seq < 0:

@@ -96,6 +96,13 @@ token；部署新版目标遥测后可以另外读到机器人产生的关节目
 显式 `--hand-mapping` 优先于 `MD_WLA_HAND_MAPPING`，两者仍按旧确认格式严格验证。
 手部反馈的身份、时效、故障和数值校验不变；命令发送器不使用这份观测描述转换目标。
 
+反馈 envelope 可带 `capabilities` 能力元数据。仓库内 `feedback_contract_compat` 统一用于
+启动发现、绑定连续观测、无绑定 LiveSensors 和被动诊断：先按安装的协议原样解析，
+仅在旧解析器明确报 `unknown=['capabilities']` 时，对副本去掉该字段再完整校验。
+能力元数据只要求字符串名称和 boolean 值，不作为读取测量的额外许可；其余解析错误不被吞掉。
+这不改命令协议，也不修改环境里的 `revo2_control`；直接调用第三方 `FeedbackCache.accept_wire()`
+不在此兼容范围内，当前仓库连续路径使用已解析 packet 的 `accept()`。
+
 > 注意：**手部实测值进入模型输入**。模型看到当前手张开多少，才决定下一步给多少。
 > 手部反馈断了，模型输入就不完整，请求会被拒（`history_valid` 不全）。
 

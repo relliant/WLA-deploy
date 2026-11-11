@@ -31,7 +31,6 @@ HAND_PYTHON = hand_python(ROOT)
 HAND_LAUNCHER = tool_path('revo2_physical_agent_launcher.py', 'g1')
 HAND_UNIT = 'revo2-physical-agent.service'
 HAND_SOURCE = tool_path('md_wla_hand_source.py', 'g1')
-HAND_HEALTH = tool_path('md_wla_hand_health.py', 'g1')
 CONTROLLER_ENTRY = tool_path('md_wla_robot_start.py', 'g1')
 SOURCE_READY_MARKERS = ('HAND_SOURCE_READY:',)
 CAMERA_PORT = 5555
@@ -166,17 +165,6 @@ def hand_source_argv(thor_address):
     host = parse_ipv4(thor_address, '--thor-address')
     return [str(HAND_PYTHON), '-I', '-B', str(HAND_SOURCE),
             '--source', 'policy', '--input-endpoint', with_port(host, HAND_COMMAND_PORT)]
-
-
-def hand_service_health(timeout_s):
-    """Probe fresh feedback and running executor capability, not systemd state."""
-    argv = [str(HAND_PYTHON), '-I', '-B', str(HAND_HEALTH), '--timeout-s', str(timeout_s)]
-    try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s + 5)
-    except (OSError, subprocess.SubprocessError) as error:
-        return False, 'hand health probe failed: ' + str(error)
-    detail = (result.stdout or result.stderr).strip()
-    return result.returncode == 0, detail or 'hand health probe returned no detail'
 
 
 class HandAgent:
@@ -398,10 +386,6 @@ class SourceSessionHooks(SessionHooks):
                               services_changed=False, hand_agent_reused=True)
             else:
                 super().before_controller(report, out)
-            ok, detail = hand_service_health(self.ready_timeout_s)
-            report.update(hand_service_healthy=ok, hand_service_health=detail)
-            if not ok:
-                raise ValueError('unified hand service is not healthy: ' + detail)
             self.source = HandAgent(self.source_argv, Path(out) / 'hand-source.log')
             self.source.ready_markers = SOURCE_READY_MARKERS
             self.source.start()
@@ -425,48 +409,14 @@ class SourceSessionHooks(SessionHooks):
                 super().after_controller(report, out)
 
 
-INTERPRETER_CHECK = ('import sys; import zmq, msgpack; print(sys.prefix)')
-
-
-def hand_interpreter_imports(python=None, runner=subprocess.run):
-    """(ok, detail): the selected interpreter must carry zmq and msgpack itself.
-
-    Every hand probe runs with -I, so a base interpreter that merely happens to be
-    found first cannot borrow another environment's packages. Naming the path and
-    prefix here keeps that failure from resurfacing as a camera or hand-service
-    fault several checks later.
-    """
-    python = HAND_PYTHON if python is None else Path(python)
-    argv = [str(python), '-I', '-B', '-c', INTERPRETER_CHECK]
-    try:
-        result = runner(argv, capture_output=True, text=True, timeout=30.0)
-    except (OSError, subprocess.SubprocessError) as error:
-        return False, ('hand interpreter could not run: ' + str(python) + ': '
-                       + type(error).__name__ + ': ' + str(error))
-    if result.returncode != 0:
-        lines = [line for line in (result.stderr or result.stdout).strip().splitlines() if line]
-        return False, ('hand interpreter ' + str(python) + ' cannot import zmq/msgpack: '
-                       + (lines[-1] if lines else 'rc=' + str(result.returncode))
-                       + '\nrun the hand venv interpreter by its own path (a resolved symlink '
-                         'starts the base CPython without the venv site-packages); set '
-                         'MD_WLA_G1_HAND_PYTHON to override')
-    prefix = (result.stdout or '').strip()
-    return True, 'hand interpreter ' + str(python) + ' (prefix ' + prefix + ')'
-
-
 def check_session_preconditions(*, hand_mode, expect_controller):
     """Everything the controller entry does not already check for itself."""
     if hand_mode == 'agent' and unit_is_active():
         raise ValueError('systemd already runs ' + HAND_UNIT + ': the hand ports have one '
                          'owner at a time; reuse that agent with --hand-mode reuse '
                          '(the controller session will not stop the service)')
-    if hand_mode != 'disabled':
-        for path in (HAND_PYTHON, HAND_SOURCE, HAND_HEALTH):
-            if not path.is_file():
-                raise ValueError('missing hand tool ' + str(path))
-        ok, detail = hand_interpreter_imports()
-        if not ok:
-            raise ValueError(detail)
+    if hand_mode != 'disabled' and not HAND_SOURCE.is_file():
+        raise ValueError('missing hand tool ' + str(HAND_SOURCE))
     if hand_mode == 'agent' and not HAND_LAUNCHER.is_file():
         raise ValueError('missing hand launcher ' + str(HAND_LAUNCHER))
 
@@ -513,9 +463,6 @@ def _main(argv=None, *, controller_profile='continuous'):
                         help='forwarded to the controller entry (0 = wait indefinitely)')
     parser.add_argument('--session',
                         help='legacy bound-session mode; forwarded to the controller entry')
-    parser.add_argument('--no-camera-frames-check', action='store_true',
-                        help='only require the camera port to listen, do not require frames')
-    parser.add_argument('--frames-timeout-s', type=float, default=DEFAULT_CAMERA_FRAMES_TIMEOUT_S)
     parser.add_argument('--hand-ready-timeout-s', type=float, default=DEFAULT_HAND_READY_TIMEOUT_S)
     parser.add_argument('--hand-stop-timeout-s', type=float, default=DEFAULT_HAND_STOP_TIMEOUT_S)
     parser.add_argument('--dry-run', action='store_true',
@@ -524,7 +471,7 @@ def _main(argv=None, *, controller_profile='continuous'):
     if args.hand_mode == 'none':
         print('--hand-mode none is deprecated; using reuse (not body-only)', file=sys.stderr)
         args.hand_mode = 'reuse'
-    for name in ('frames_timeout_s', 'hand_ready_timeout_s', 'hand_stop_timeout_s'):
+    for name in ('hand_ready_timeout_s', 'hand_stop_timeout_s'):
         value = getattr(args, name)
         if not 0 < value < float('inf'):
             parser.error(name.replace('_', '-') + ' must be positive and finite')
@@ -535,28 +482,17 @@ def _main(argv=None, *, controller_profile='continuous'):
         configure(False, target_entry=entry)
 
     if args.dry_run:
-        # The camera probe runs under the hand interpreter, so say which one was
-        # chosen before its result can be mistaken for a publisher fault.
-        if args.hand_mode != 'disabled':
-            interpreter_ok, interpreter_detail = hand_interpreter_imports()
-            print('hand interpreter: ' + ('ok - ' if interpreter_ok else 'FAILED - ')
-                  + interpreter_detail, flush=True)
-            if not interpreter_ok:
-                return 1
-        ok, detail = camera_check(frames_timeout_s=args.frames_timeout_s,
-                                  probe_frames=not args.no_camera_frames_check)
-        print('camera check: ' + ('ok - ' if ok else 'FAILED - ') + detail, flush=True)
         if args.hand_mode == 'agent':
             print('would start hand agent: ' + shlex.join(hand_agent_argv()), flush=True)
         elif args.hand_mode == 'reuse':
-            print('would reuse and probe persistent unified hand service', flush=True)
+            print('would reuse persistent unified hand executor', flush=True)
         if args.hand_mode != 'disabled':
             print('would start hand source: ' + shlex.join(hand_source_argv(thor_address)), flush=True)
         print('would run controller entry: python ' + str(CONTROLLER_ENTRY) + ' ' +
               shlex.join(forwarded_argv(args)), flush=True)
-        if ok and controller_profile == 'continuous':
+        if controller_profile == 'continuous':
             return entry.main(forwarded_argv(args) + ['--dry-run'])
-        return 0 if ok else 1
+        return 0
 
     # The session entry is the operator's explicit start action; the controller
     # entry still requires its own permit, and this entry always forwards one.
@@ -565,11 +501,6 @@ def _main(argv=None, *, controller_profile='continuous'):
     # publishes nothing without its own --permit-body-actuation.
     try:
         check_session_preconditions(hand_mode=args.hand_mode, expect_controller=True)
-        ok, detail = camera_check(frames_timeout_s=args.frames_timeout_s,
-                                  probe_frames=not args.no_camera_frames_check)
-        print('camera check: ' + ('ok - ' if ok else 'FAILED - ') + detail, flush=True)
-        if not ok:
-            return 1
         hooks = None
         if args.hand_mode != 'disabled':
             hooks = SourceSessionHooks(

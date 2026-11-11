@@ -26,20 +26,20 @@
 
 ## 只读检查与录制输入检查
 
-手部健康检查只订阅反馈，不打开串口、不发送目标、不启停服务：
+可选的手部健康诊断只订阅反馈，不打开串口、不发送目标、不启停服务，也不是正常会话的启动前置：
 
 ```bash
 .venv-md-wla-g1-hand/bin/python -B entrypoints/g1/md_wla_hand_health.py --timeout-s 30
 ```
 
-必须得到 `healthy: true`。要求配套 feedback capabilities、连续递增且新鲜的双手实测。租约过期后的 `stop/stopped`、`valid=false` 是命令状态，不等同于测量缺失；但缺失/过期实测不得由目标或零值替代。
+诊断得到 `healthy: true` 表示看到已知 capabilities 语义和连续递增且新鲜的双手实测；额外 boolean capability 可以共存。诊断失败用于排障，不阻断 session 自身启动；运行时仍会拒绝缺失或过期观测。租约过期后的 `stop/stopped`、`valid=false` 是命令状态，不等同于测量缺失；测量不得由目标或零值替代。
 
 ```bash
 .venv-md-wla-g1-system/bin/python -B entrypoints/g1/md_wla_robot_session.py \
   --enable-hands --hand-mode reuse --thor-address "$THOR_IP" --dry-run
 ```
 
-`--dry-run` 会读取相机帧及身份、验证 native 参数，**不是离线安装 smoke**，也不代替常驻手部健康检查。它不启动控制器、执行器或 policy source。
+`--dry-run` 只打印会话计划并调用控制器已有的不动作参数校验；不连接相机或手部反馈，也不运行健康诊断。它不启动控制器、执行器或 policy source。
 
 WLA 模型服务启动后，在另一 Thor 终端检查。以下 `$MODEL_PYTHON` 是安装说明中准备好的 GPU 模型环境解释器绝对路径，必须安装本仓库包；报告目录需先创建：
 

@@ -99,8 +99,8 @@ def checked_hands(raw):
     from revo2_control.sonic_contract import (
         TopologyFeedbackPacket,
         feedback_hand,
-        validate_feedback,
     )
+    from md_wla_thor.feedback_contract_compat import validate_feedback
     packet = validate_feedback(raw)
     if not isinstance(packet, TopologyFeedbackPacket):
         raise BridgeError('hand feedback must be a topology packet')

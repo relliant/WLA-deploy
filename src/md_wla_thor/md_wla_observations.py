@@ -281,8 +281,8 @@ class R3SensorMixin:
         from revo2_control.sonic_contract import (
             TopologyFeedbackPacket,
             feedback_hand,
-            validate_feedback,
         )
+        from md_wla_thor.feedback_contract_compat import validate_feedback
         self.clock_map.require(time.monotonic_ns(),self.binding['robot_boot_id'])
         if not hasattr(self, 'body_status'):
             self.body_status=None

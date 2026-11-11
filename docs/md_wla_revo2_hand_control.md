@@ -4,11 +4,11 @@
 >
 > - 通用 physical executor 固定订阅 `tcp://127.0.0.1:5560`；launcher 不接受 `--command-source`、`--body-control-run-id` 或 `--thor-address`，也不读取身体心跳。
 > - 独立 `tools/md_wla_hand_source.py` 每次只选一个上游：policy 连接 `tcp://<Thor数据面IPv4>:5560`，glove 连接 `tcp://<AGX数据面IPv4>:5560`。切源只停旧 source、起新 source，不关闭 USB；source/session 停止会清缓存，不 heartbeat 重发旧目标。
-> - session 默认 `--hand-mode reuse`；`none` 是 deprecated 别名，`agent` 创建临时 executor child，`disabled` 为纯身体。reuse 通过 `tools/md_wla_hand_health.py` 要求严格的新 feedback `capabilities` 和连续新鲜实测。该 capabilities 是 strict v3 扩展，与旧 strict validator 双向不兼容，必须配套更新 G1 runtime 与 Thor `sonic_contract.py`。
+> - session 默认 `--hand-mode reuse`；`none` 是 deprecated 别名，`agent` 创建临时 executor child，`disabled` 为纯身体。正常 session 不调用 `md_wla_hand_health.py` 作为启动门；它只启动并等待自己拥有的 policy source。健康工具保留为显式只读诊断，可接受额外 boolean capability，但已知 capability 的语义值仍须匹配。实际反馈和观测错误继续由运行时拒绝。
 > - 显式 `--permit-hand-actuation` 后，每个新计划行单发一次；不要求 body permit、身体心跳、DDS write 或 `arm → enable`。200 ms 从 physical 在本机收到并出队有效命令后起算，到期启动 cancel 并等待有界 SDK move/stop 调用；它不是跨主机端到端年龄，也不保证 200 ms 内硬件已停止或保持。不发送零目标，不关闭串口；无同步时钟时不能用 `sender_monotonic_ns` 证明队列/网络年龄。
 > - `scripts/publish_hand_feedback_5561.py` 只是旧观测 producer，不能替代统一执行器或 health probe，且不得为其伪造 `direct_enable=true`。
 > - system/user unit 使用同一无参数入口、均 `Restart=no`，只能启动一个。系统级单元带 `[Install] WantedBy=multi-user.target`，可 `sudo systemctl enable` 开机自启；用户级模板仍为 `static`。tools 同步只提供 selector、health 与 unit 模板，不安装、不 enable、不启动服务。
-> - 新 feedback 字段是严格协议扩展，部署必须同时更新 G1 runtime 与 Thor 环境的 `sonic_contract.py`；仅同步 tools 不足。
+> - checkout 的 Thor 启动发现、绑定/非绑定连续观测和被动诊断通过仓库内窄兼容入口处理可选 `capabilities`；此类旧解析器拒绝已知扩展字段的问题不需要手工修改 site-packages。其他未知字段和错误核心值仍由原协议拒绝，命令协议仍使用既有安装依赖。
 
 当前常驻执行器 + policy 会话。系统级单元已 `enable`，开机自启，正常流程无需手工 start；
 下面仅用于确认状态或维护时单次启动：

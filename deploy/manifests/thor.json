@@ -247,6 +247,12 @@
       "source": "src/md_wla_thor/build_revo2_recorded_request.py"
     },
     {
+      "destination": "lib/md_wla_thor/feedback_contract_compat.py",
+      "required": true,
+      "role": "runtime",
+      "source": "src/md_wla_thor/feedback_contract_compat.py"
+    },
+    {
       "destination": "lib/md_wla_thor/gr00t/__init__.py",
       "required": true,
       "role": "runtime",

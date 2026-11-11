@@ -53,10 +53,10 @@ python entrypoints/thor/launch_thor_model_service.py \
 ### 2. G1：检查并启动前台会话
 
 相机 publisher 须已配置、启动且就绪。本站 [手部部署说明](docs/md_wla_revo2_hand_control.md)记录
-`revo2-physical-agent.service` 已配置为系统级开机自启服务。正常流程直接复用，不重新构建、创建或重启执行器；当前健康状态仍以下面的探测为准。
+`revo2-physical-agent.service` 已配置为系统级开机自启服务。正常流程直接复用，不重新构建、创建或重启执行器；实际观测不可用会由运行时等待或拒绝。
 纯身体运行时，G1 加 `--hand-mode disabled`，Thor 发送器加 `--no-permit-hand-actuation`。
 
-**G1 终端**：在系统环境中检查手部健康，再启动会话，无需切换手部环境。
+**G1 终端**：在系统环境中直接启动会话，无需切换手部环境。
 下面使用本站已记录的 G1 部署根；若现场路径不同，只替换 `MD_WLA_ROOT`。
 它指向既有资产、site 和手部 runtime，不改变系统服务配置。
 
@@ -64,14 +64,11 @@ python entrypoints/thor/launch_thor_model_service.py \
 cd ~/md_wla_brainco
 export MD_WLA_ROOT=/home/unitree/lsy/md_wla_deploy
 source .venv-md-wla-g1-system/bin/activate
-python entrypoints/g1/md_wla_hand_health.py --timeout-s 30
-
-# 仅在 healthy: true 后继续
 python entrypoints/g1/md_wla_robot_session.py \
   --thor-address '<Thor数据面IPv4>'
 ```
 
-健康检查失败不要继续。保持交互终端打开，**按 `]` 才开始进入默认站姿**；按键前不是站立保持。
+保持交互终端打开，**按 `]` 才开始进入默认站姿**；按键前不是站立保持。可选的只读手部健康诊断见 [操作说明](docs/operations.md#只读检查与录制输入检查)，不是会话启动许可证。
 确认站稳、双手周围安全后再启动发送器。
 
 ### 3. Thor：启动发送器
@@ -134,14 +131,12 @@ python entrypoints/thor/launch_thor_model_service.py \
   --root "$PWD" --bundle "$PWD/releases/my-model/bundle" --python "$(command -v python)"
 ```
 
-**② G1 交互终端**（健康检查失败即停；进入会话后按 `]`，确认站稳）：
+**② G1 交互终端**（进入会话后按 `]`，确认站稳）：
 
 ```bash
 cd ~/md_wla_brainco
 export MD_WLA_ROOT=/home/unitree/lsy/md_wla_deploy
 source .venv-md-wla-g1-system/bin/activate
-python entrypoints/g1/md_wla_hand_health.py --timeout-s 30
-# 仅在 healthy: true 后执行以下命令
 python entrypoints/g1/md_wla_robot_session.py \
   --thor-address 192.168.123.222
 ```

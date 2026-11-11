@@ -522,7 +522,7 @@ class ShadowSource:
             selection is not None and selection.contract.hand_mapping_module is not None
         )
         from md_wla.deploy.brainco.hand_mapping import HandMapping
-        from md_wla.deploy.brainco.live import LiveSensors
+        from md_wla_thor.feedback_contract_compat import make_compatible_live_sensors
         self.profile = read_json(path)
         if selection is not None:
             from md_wla.deploy.brainco.site import validate_site_profile
@@ -568,7 +568,7 @@ class ShadowSource:
                                            observation_lease_ms=observation_lease_ms,
                                            hand_state_hold_ms=hand_state_hold_ms)
         else:
-            self.sensors = LiveSensors(self.profile, mapping)
+            self.sensors = make_compatible_live_sensors(self.profile, mapping)
         self.sensors.start()
 
     def poll(self):

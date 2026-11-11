@@ -28,7 +28,8 @@ def main():
     import msgpack_numpy
     import zmq
     from gear_sonic.camera.sensor_server import ImageMessageSchema
-    from revo2_control.sonic_contract import validate_feedback, feedback_actuated_sides, feedback_hand
+    from revo2_control.sonic_contract import feedback_actuated_sides, feedback_hand
+    from md_wla_thor.feedback_contract_compat import validate_feedback
 
     out = args.root / 'experiments/passive-sensors' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
