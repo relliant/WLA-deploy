@@ -23,15 +23,11 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from md_wla_common.md_wla_addresses import HAND_COMMAND_PORT, endpoint, with_port
-from md_wla_common.md_wla_site import ROOT, settings
+from md_wla_common.md_wla_site import ROOT, hand_python, settings
 
 WORKSPACE = str(ROOT)
 HAND_ROOT = WORKSPACE + "/runtime/hand"
-VENV_PYTHON = str(Path(os.environ.get(
-    'MD_WLA_G1_HAND_PYTHON',
-    str(ROOT / '.venv-md-wla-g1-hand/bin/python')
-    if (ROOT / '.venv-md-wla-g1-hand/bin/python').is_file()
-    else HAND_ROOT + "/venv/bin/python")).expanduser().resolve())
+VENV_PYTHON = str(hand_python(ROOT))
 CHECKOUT = HAND_ROOT + "/revo2-sonic-integration"
 RUN_ROOT = HAND_ROOT + "/runs"
 COMMAND_ENDPOINT = with_port('127.0.0.1', HAND_COMMAND_PORT)

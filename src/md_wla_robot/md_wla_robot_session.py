@@ -25,13 +25,9 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import md_wla_robot.md_wla_robot_start as entry
 from md_wla_common.md_wla_addresses import HAND_COMMAND_PORT, HAND_FEEDBACK_PORT, THOR_ADDRESS, ipv4, parse_ipv4, with_port
-from md_wla_common.md_wla_site import ROOT, settings, tool_path
+from md_wla_common.md_wla_site import ROOT, hand_python, settings, tool_path
 
-HAND_PYTHON = Path(os.environ.get(
-    'MD_WLA_G1_HAND_PYTHON',
-    str((ROOT / '.venv-md-wla-g1-hand/bin/python')
-        if (ROOT / '.venv-md-wla-g1-hand/bin/python').is_file()
-        else ROOT / 'runtime/hand/venv/bin/python'))).expanduser().resolve()
+HAND_PYTHON = hand_python(ROOT)
 HAND_LAUNCHER = tool_path('revo2_physical_agent_launcher.py', 'g1')
 HAND_UNIT = 'revo2-physical-agent.service'
 HAND_SOURCE = tool_path('md_wla_hand_source.py', 'g1')
@@ -429,6 +425,35 @@ class SourceSessionHooks(SessionHooks):
                 super().after_controller(report, out)
 
 
+INTERPRETER_CHECK = ('import sys; import zmq, msgpack; print(sys.prefix)')
+
+
+def hand_interpreter_imports(python=None, runner=subprocess.run):
+    """(ok, detail): the selected interpreter must carry zmq and msgpack itself.
+
+    Every hand probe runs with -I, so a base interpreter that merely happens to be
+    found first cannot borrow another environment's packages. Naming the path and
+    prefix here keeps that failure from resurfacing as a camera or hand-service
+    fault several checks later.
+    """
+    python = HAND_PYTHON if python is None else Path(python)
+    argv = [str(python), '-I', '-B', '-c', INTERPRETER_CHECK]
+    try:
+        result = runner(argv, capture_output=True, text=True, timeout=30.0)
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, ('hand interpreter could not run: ' + str(python) + ': '
+                       + type(error).__name__ + ': ' + str(error))
+    if result.returncode != 0:
+        lines = [line for line in (result.stderr or result.stdout).strip().splitlines() if line]
+        return False, ('hand interpreter ' + str(python) + ' cannot import zmq/msgpack: '
+                       + (lines[-1] if lines else 'rc=' + str(result.returncode))
+                       + '\nrun the hand venv interpreter by its own path (a resolved symlink '
+                         'starts the base CPython without the venv site-packages); set '
+                         'MD_WLA_G1_HAND_PYTHON to override')
+    prefix = (result.stdout or '').strip()
+    return True, 'hand interpreter ' + str(python) + ' (prefix ' + prefix + ')'
+
+
 def check_session_preconditions(*, hand_mode, expect_controller):
     """Everything the controller entry does not already check for itself."""
     if hand_mode == 'agent' and unit_is_active():
@@ -439,6 +464,9 @@ def check_session_preconditions(*, hand_mode, expect_controller):
         for path in (HAND_PYTHON, HAND_SOURCE, HAND_HEALTH):
             if not path.is_file():
                 raise ValueError('missing hand tool ' + str(path))
+        ok, detail = hand_interpreter_imports()
+        if not ok:
+            raise ValueError(detail)
     if hand_mode == 'agent' and not HAND_LAUNCHER.is_file():
         raise ValueError('missing hand launcher ' + str(HAND_LAUNCHER))
 
@@ -507,6 +535,14 @@ def _main(argv=None, *, controller_profile='continuous'):
         configure(False, target_entry=entry)
 
     if args.dry_run:
+        # The camera probe runs under the hand interpreter, so say which one was
+        # chosen before its result can be mistaken for a publisher fault.
+        if args.hand_mode != 'disabled':
+            interpreter_ok, interpreter_detail = hand_interpreter_imports()
+            print('hand interpreter: ' + ('ok - ' if interpreter_ok else 'FAILED - ')
+                  + interpreter_detail, flush=True)
+            if not interpreter_ok:
+                return 1
         ok, detail = camera_check(frames_timeout_s=args.frames_timeout_s,
                                   probe_frames=not args.no_camera_frames_check)
         print('camera check: ' + ('ok - ' if ok else 'FAILED - ') + detail, flush=True)

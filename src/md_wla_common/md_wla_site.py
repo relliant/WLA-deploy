@@ -126,6 +126,31 @@ def hand_mapping_path():
                      'MD_WLA_HAND_MAPPING or MD_WLA_SOURCE_ROOT')
 
 
+def hand_python(root=None):
+    """Return the hand-runtime interpreter path, never its resolved target.
+
+    A venv's bin/python is a symlink to the base CPython, and CPython locates
+    pyvenv.cfg beside the path it was invoked with. Resolving that symlink
+    therefore starts the base interpreter with the base prefix: the hand venv's
+    site-packages (pyzmq, msgpack, revo2_control) disappear, and every probe run
+    with it fails as if the service were broken. `-I` in those probes removes
+    every other fallback, so the unresolved path is the only correct argv.
+    """
+    root = Path(ROOT if root is None else root)
+    explicit = os.environ.get('MD_WLA_G1_HAND_PYTHON')
+    if explicit is not None:
+        if not explicit.strip():
+            raise ValueError('MD_WLA_G1_HAND_PYTHON must name an absolute interpreter')
+        path = Path(explicit).expanduser()
+        if not path.is_absolute():
+            raise ValueError('MD_WLA_G1_HAND_PYTHON must be an absolute path: ' + explicit)
+        return path
+    checkout_venv = root / '.venv-md-wla-g1-hand/bin/python'
+    if checkout_venv.is_file():
+        return checkout_venv
+    return root / 'runtime/hand/venv/bin/python'
+
+
 def settings():
     path = ROOT / 'deploy/site.json'
     if not path.is_file():

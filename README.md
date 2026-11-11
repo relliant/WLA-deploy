@@ -14,12 +14,12 @@ Python 依赖用 uv 管理；当前 G1 复用已部署的系统级手部服务�
 
 ### 1. Thor：选择模型（WLA / GR00T 二选一）
 
-**WLA · Thor 终端 1**：激活已安装 GPU 模型依赖的环境，启动前台模型服务。
-模型环境路径按本站安装结果填写；bundle 必须已经获取并验证。
+**WLA · Thor 终端 1**：激活按 INSTALL 创建的版本化 GPU 模型环境，启动前台模型服务。
+模型 bundle 必须另行获取并验证；它不包含在模型软件归档中。
 
 ```bash
 cd ~/md_wla_brainco
-source .venv-md_wla-thor/bin/activate
+source .venv-md-wla-thor-model-b0efc55e720b/bin/activate
 python entrypoints/thor/launch_thor_model_service.py \
   --root "${MD_WLA_ROOT:-$PWD}" --bundle releases/my-model/bundle \
   --python "$(command -v python)"
@@ -102,7 +102,7 @@ viewer 只读，不改变动作使能、暂停或交权流程，也不是执行�
 ### 示例：一次 WLA 双端启动
 
 假设两端源码均位于 `~/md_wla_brainco`；Thor 地址为 `192.168.123.222`，G1 为 `192.168.123.164`。
-Thor 的资产/site 在仓库内，模型环境已安装到 `.venv-md_wla-thor`，已验证的模型放在 `releases/my-model/bundle`；
+Thor 的资产/site 在仓库内，模型环境已安装到 `.venv-md-wla-thor-model-b0efc55e720b`，已验证的模型放在 `releases/my-model/bundle`；
 G1 继续使用现有部署根 `/home/unitree/lsy/md_wla_deploy` 中的资产/site 和手部 runtime。
 **这些是示例配置，不代表 clone 自带环境、模型或手部 runtime。** 相机、常驻手部服务和安装验收须已完成。
 
@@ -113,7 +113,7 @@ G1 继续使用现有部署根 `/home/unitree/lsy/md_wla_deploy` 中的资产/si
 
 ```bash
 cd ~/md_wla_brainco
-source .venv-md_wla-thor/bin/activate
+source .venv-md-wla-thor-model-b0efc55e720b/bin/activate
 python entrypoints/thor/launch_thor_model_service.py \
   --root "$PWD" --bundle "$PWD/releases/my-model/bundle" --python "$(command -v python)"
 ```
@@ -169,7 +169,7 @@ python entrypoints/thor/md_wla_thor_start.py \
 | 本仓库与普通 Python 依赖 | Git clone；依赖由 uv 从配置的软件源安装 |
 | 当前 G1 手部服务、SDK 和运行环境 | 复用设备上的既有部署，无需下载或构建 |
 | WLA 桥接端 wheel | **已发布私有预发布包**，按下文下载，无需训练源码或自行构建 |
-| WLA 模型端 wheel | **仍待交付**；缺完整 native 输入，cuSPARSELt 依赖验收阻塞未解决 |
+| WLA 模型端 wheel | **已发布私有预发布包**；用于 Linux aarch64 / CPython 3.12 / NVIDIA Thor / CUDA 13，模型 bundle 另行提供 |
 | GR00T 精简客户端 | 已记录私有 Release，按下文下载；本次未重新下载核验其附件 |
 | GR00T GPU 服务端 | 获取固定版本的官方源码，按 x86 / Thor 分别安装 |
 | 模型 checkpoint、native/ONNX、site 配置 | 复用已有资产或由项目维护者提供，不随 Python 安装获得 |
@@ -216,7 +216,7 @@ uv pip install --python .venv-md-wla-g1-system/bin/python -r deploy/environments
 
 发送端 CPU 环境与模型 GPU 环境分开；x86 NVIDIA GPU 与 ARM Thor 使用各自平台的 GPU 依赖。
 
-#### A. WLA：桥接包可下载，模型端仍待交付
+#### A. WLA：桥接端与 Thor GPU 模型端
 
 **① CPU 桥接端：下载私有预发布包**
 [`wla-bridge-v1.0.0-1afcd1e4d858`](https://github.com/relliant/mondo-wla-deploy/releases/tag/wla-bridge-v1.0.0-1afcd1e4d858)。
@@ -245,8 +245,48 @@ uv run --no-project --python 3.12 python src/md_wla_deploy_kit/wla_environment.p
 这是授权当前源码快照的私有预发布，已通过 x86_64 软件安装与导入检查，**不代表 Thor/ARM 或实机验收**。
 发布身份、验收范围和维护者构建见 [详细说明](docs/install.md#5-thor-wla-environments)；配套 tag 中的旧文档尚未记录此发布时，以该 Release 的完整安装步骤为准。
 
-**② GPU 模型端仍未交付。** 还需要完整的六个批准 native wheel，且 cuSPARSELt 0.8.0 wheel 平台标记问题未解决，
-见 [已知安装问题](docs/install.md#installation-checks-performed)。已有经现场验证的模型环境可继续使用；不能把本桥接包当作完整 WLA 模型安装，也不要用历史 wheel 缓存或另一台机器的 venv 替代缺件。
+**② Thor GPU 模型端：下载私有预发布包**
+[`wla-model-v1.0.0-b0efc55e720b`](https://github.com/relliant/mondo-wla-deploy/releases/tag/wla-model-v1.0.0-b0efc55e720b)。
+配套源码 commit 为 `c1bf65d9f370df6c48566f4ef207de020c523b1e`；目标平台为 Linux aarch64 / CPython 3.12 / NVIDIA Thor / CUDA 13，不适用于 x86_64。
+
+先安装 [GitHub CLI](https://cli.github.com/) 并用有私有仓库权限的账号登录：
+
+```bash
+gh auth login --hostname github.com --git-protocol https --web
+```
+
+若终端没有打开浏览器，访问 <https://github.com/login/device> 并输入 CLI 显示的一次性代码；不要复制凭据文件到 Thor。也可在授权工作站下载归档、校验文件及配套源码后传入 Thor。
+切换版本前保存本地修改；目标 venv 必须不存在，已有同名环境时换用新路径并同步修改激活命令。以下命令失败即停，不覆盖旧交付：
+
+```bash
+cd ~/md_wla_brainco || exit 1
+(
+set -euo pipefail
+git fetch origin tag wla-model-v1.0.0-b0efc55e720b
+git checkout --detach wla-model-v1.0.0-b0efc55e720b
+mkdir -p runtime-deps/wheels
+DELIVERY=$(mktemp -d "$PWD/runtime-deps/wheels/wla-model-b0efc55e720b.XXXXXX")
+gh release download wla-model-v1.0.0-b0efc55e720b \
+  --repo relliant/mondo-wla-deploy \
+  --pattern 'wla-model-1.0.0-b0efc55e720b.tar.gz*' --dir "$DELIVERY"
+(cd "$DELIVERY" && sha256sum -c wla-model-1.0.0-b0efc55e720b.tar.gz.sha256)
+tar -xzf "$DELIVERY/wla-model-1.0.0-b0efc55e720b.tar.gz" -C "$DELIVERY"
+uv python install 3.12
+uv run --no-project --python 3.12 python src/md_wla_deploy_kit/wla_environment.py \
+  --role model --output "$DELIVERY/wla-model" --install-only \
+  --venv .venv-md-wla-thor-model-b0efc55e720b --python "$(uv python find 3.12)"
+)
+```
+
+仅在安装成功后激活：
+
+```bash
+source .venv-md-wla-thor-model-b0efc55e720b/bin/activate
+```
+
+安装器验证九个 wheel 的 receipt、SHA-256、实际本地安装来源和依赖结果。Torch 2.11.0 要求 Triton 3.6.0 / cuSPARSELt 0.8.0，而批准版本为 Triton 3.7.1 / 官方 cuSPARSELt 0.8.1.post1；因此 `uv pip check` 返回 1、报告为 `clean=false`，安装器只接受这两项精确例外，任何额外问题都会失败。没有改写第三方 metadata、wheel tag 或使用 `--no-deps`。
+
+归档是选定的 Python 软件，包含训练相关 Python 模块，但不包含完整训练工作区、训练权重/数据或模型 bundle。普通依赖仍从批准的软件源获取，**这不是完整离线镜像**。不要向此环境再安装 `-e .`。安装不会启动模型服务、连接机器人或改动 G1 系统 SDK、相机 publisher、控制器及现有 Revo2 手部服务。发布身份与验收边界见 [详细说明](docs/install.md#5-thor-wla-environments)。
 
 #### B. GR00T：精简客户端 + 官方 GPU policy server
 

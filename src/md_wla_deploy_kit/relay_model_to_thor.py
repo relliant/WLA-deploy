@@ -17,19 +17,18 @@ Every stage is a separate program on the host that must do the work:
 * ``relay_thor_puller.py`` runs on Thor with the standard library only, because
   Thor has no OSS SDK and must use the public endpoint.
 
-Training source first: the exporting host only has the checkout the operator
-keeps there, so this tool replaces its ``src/`` and ``configs/`` trees with the
-local ones (one tar stream over ssh) and then compares SHA-256 manifests on both
-sides before going on. ``--no-sync-source`` skips that. ``--adapter-source``
-defaults to the local git HEAD of that repository, which is the code that
-actually produced the bundle.
+By default the exporter uses the existing H100 checkout without replacing it;
+its actual Git HEAD and ``src/``/``configs/`` dirty state are recorded. The
+explicit ``--sync-source`` option destructively replaces those two remote trees
+with the local copies and verifies their SHA-256 manifests. ``--adapter-source``
+is an assertion that must match the selected checkout or cached bundle.
 
-Example (paths are always explicit)::
+Example (paths are always explicit and shell placeholders must be replaced)::
 
-    python3 src/md_wla_deploy_kit/relay_model_to_thor.py \
-      --checkpoint /data/nas_ray/home/allen.he/md_wla_revo2_runs/<run>/checkpoints/step-540 \
-      --release-name md_wla-revo2-job76639-step540 \
-      --thor-root /home/nvidia/lsy/md_wla_depoly/g1_brainco
+    .venv-md-wla-dev/bin/python -I -B src/md_wla_deploy_kit/relay_model_to_thor.py \
+      --checkpoint /absolute/checkpoint/path \
+      --release-name my-release \
+      --thor-root /home/nvidia/lsy/mondo-wla-deploy
 
 Nothing is written into this repository: reports go to Thor
 ``experiments/relay-<stamp>/`` and the h100 work directory is removed after a
@@ -72,6 +71,11 @@ DEFAULT_INTERNAL_ENDPOINT = 'https://oss-cn-shanghai-internal.aliyuncs.com'
 DEFAULT_PUBLIC_ENDPOINT = 'https://oss-cn-shanghai.aliyuncs.com'
 
 THOR_PYTHON = '.venv-md_wla-thor/bin/python'
+THOR_ENTRYPOINTS = {
+    'launcher': 'entrypoints/thor/launch_thor_model_service.py',
+    'ops': 'entrypoints/thor/md_wla_thor_ops.py',
+    'service': 'entrypoints/thor/thor_model_service.py',
+}
 RECORDED_REQUEST = 'assets/inputs/recorded-request.json'
 RECEIPT_SCHEMA = 'wla.deploy.relay_receipt.v1'
 SYNC_TREES = ('src', 'configs')
@@ -127,6 +131,16 @@ def derive_release_name(checkpoint, override=None):
     return validate_release_name(candidate)
 
 
+def thor_environment(args, *, waiver=None):
+    values = [('MD_WLA_SOURCE_ROOT', args.thor_root), ('MD_WLA_ROOT', args.thor_root)]
+    if waiver:
+        values.append(('MD_WLA_ALLOW_MISSING_REVO2_EPISODES', waiver))
+    if args.allow_dirty_training_source:
+        values.append(('MD_WLA_ALLOW_DIRTY_REVO2_SOURCE',
+                       args.allow_dirty_training_source))
+    return ' '.join('%s=%s' % (name, shlex.quote(value)) for name, value in values) + ' '
+
+
 def service_commands(args, release, waiver=None, bundle_schema='g1.revo2.bundle.v2'):
     """The exact shell lines that serve this release as a foreground process.
 
@@ -148,23 +162,20 @@ def service_commands(args, release, waiver=None, bundle_schema='g1.revo2.bundle.
         model_path = args.model_path
         construction_mode = 'legacy_external'
     python = posixpath.join(root, THOR_PYTHON)
-    environment = []
-    if waiver:
-        environment.append('MD_WLA_ALLOW_MISSING_REVO2_EPISODES=' + waiver)
-    if args.allow_dirty_training_source:
-        environment.append('MD_WLA_ALLOW_DIRTY_REVO2_SOURCE='
-                           + args.allow_dirty_training_source)
+    environment = thor_environment(args, waiver=waiver)
     start = ' '.join([
         'cd', shlex.quote(root), '&&',
-        ' '.join(environment + [
-            shlex.quote(python), '-B', 'tools/launch_thor_model_service.py',
+        environment + ' '.join([
+            shlex.quote(python), '-I', '-B',
+            shlex.quote(posixpath.join(root, THOR_ENTRYPOINTS['launcher'])),
             '--root', shlex.quote(root),
             '--bundle', shlex.quote(bundle),
             *([] if model_path is None else ['--model-path', shlex.quote(model_path)]),
             '--python', shlex.quote(python)])])
     stop = ' '.join([
         'cd', shlex.quote(root), '&&',
-        ' '.join([shlex.quote(python), '-B', 'tools/md_wla_thor_ops.py', 'stop',
+        environment + ' '.join([shlex.quote(python), '-I', '-B',
+                  shlex.quote(posixpath.join(root, THOR_ENTRYPOINTS['ops'])), 'stop',
                   '--root', shlex.quote(root),
                   '--bundle', shlex.quote(bundle),
                   '--output', shlex.quote(posixpath.join(root, 'experiments',
@@ -625,12 +636,88 @@ print(json.dumps({'ok': True, 'bundle': str(bundle), 'schema': manifest.get('sch
                   'statistics_hash': normalization.get('statistics_hash')}))
 '''
 
+THOR_LAYOUT_DRIVER = r'''
+import json, os, sys
+from pathlib import Path
+
+request = json.load(sys.stdin)
+root = Path(request['root'])
+required = {'root': root, 'releases': root / 'releases',
+            'python': root / request['python']}
+required.update({name: root / relative for name, relative in request['entrypoints'].items()})
+missing = [name + '=' + str(path) for name, path in required.items()
+           if not (path.is_dir() if name in ('root', 'releases') else path.is_file())]
+if not missing and not os.access(required['python'], os.X_OK):
+    missing.append('python-not-executable=' + str(required['python']))
+if missing:
+    print(json.dumps({'ok': False, 'error': 'missing Thor layout: ' + ', '.join(missing)}))
+    raise SystemExit(1)
+print(json.dumps({'ok': True, 'root': str(root),
+                  'python': str(required['python']),
+                  'entrypoints': {name: str(required[name]) for name in request['entrypoints']}}))
+'''
+
+THOR_RUNTIME_DRIVER = r'''
+import json, sys
+from pathlib import Path
+
+request = json.load(sys.stdin)
+root = Path(request['root']).resolve()
+try:
+    import md_wla_common.md_wla_site as site
+    import md_wla_thor.wla.wla_model_selection as selector
+    load_selection = selector.load_selection
+    if not callable(load_selection):
+        raise RuntimeError('selector load_selection is not callable')
+    origins = {'selector': str(Path(selector.__file__).resolve()),
+               'site': str(Path(site.__file__).resolve())}
+    if site.SOURCE_ROOT is None or Path(site.SOURCE_ROOT).resolve() != root:
+        raise RuntimeError('runtime source root is not selected Thor root: %r' % (site.SOURCE_ROOT,))
+    for name, origin in origins.items():
+        if not Path(origin).is_relative_to(root):
+            raise RuntimeError('%s imported outside selected Thor root: %s' % (name, origin))
+    expected_prefix = (root / request['venv']).resolve()
+    actual_prefix = Path(sys.prefix).resolve()
+    if actual_prefix != expected_prefix:
+        raise RuntimeError('runtime prefix is not fixed Thor venv: %s != %s' %
+                           (actual_prefix, expected_prefix))
+except Exception as error:
+    print(json.dumps({'ok': False, 'error': type(error).__name__ + ': ' + str(error)}))
+    raise SystemExit(1)
+print(json.dumps({'ok': True, 'python': str(Path(sys.executable).resolve()),
+                  'python_invoked': request['python'],
+                  'prefix': str(Path(sys.prefix).resolve()), 'origins': origins,
+                  'load_selection': True}))
+'''
+
+REMOTE_GIT_DRIVER = r'''
+import json, os, re, subprocess, sys
+
+request = json.load(sys.stdin)
+environment = dict(os.environ)
+environment['GIT_OPTIONAL_LOCKS'] = '0'
+def run(*arguments):
+    completed = subprocess.run(['git', '-C', request['root'], *arguments],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, env=environment)
+    if completed.returncode:
+        print(json.dumps({'ok': False, 'error': 'git %s failed: %s' %
+                          (' '.join(arguments), completed.stderr.strip())}))
+        raise SystemExit(1)
+    return completed.stdout
+commit = run('rev-parse', 'HEAD').strip()
+if re.fullmatch(r'[0-9a-f]{40}', commit) is None:
+    print(json.dumps({'ok': False, 'error': 'unexpected git revision: ' + repr(commit)}))
+    raise SystemExit(1)
+dirty = bool(run('status', '--porcelain', '--', *request['trees']).strip())
+print(json.dumps({'ok': True, 'commit': commit, 'dirty': dirty}))
+'''
+
 SELECTION_DRIVER = r'''
 import json, pathlib, sys, traceback
 
 request = json.load(sys.stdin)
-sys.path.insert(0, request['tools'])
-from wla_model_selection import load_selection
+from md_wla_thor.wla.wla_model_selection import load_selection
 
 try:
     selection = load_selection(pathlib.Path(request['bundle']))
@@ -698,15 +785,33 @@ def thor_write(args, path, payload, mode=0o644):
 
 def thor_operations(args, command, bundle, extra=()):
     output = posixpath.join(args.thor_root, 'experiments', 'operations')
-    arguments = [posixpath.join(args.thor_root, THOR_PYTHON), '-B',
-                 'tools/md_wla_thor_ops.py', command,
+    arguments = [posixpath.join(args.thor_root, THOR_PYTHON), '-I', '-B',
+                 posixpath.join(args.thor_root, THOR_ENTRYPOINTS['ops']), command,
                  '--root', args.thor_root, '--bundle', bundle, '--output', output, *extra]
     line = 'cd %s && %s' % (shlex.quote(args.thor_root),
-                            approval_environment(args) +
+                            thor_environment(args) +
                             ' '.join(shlex.quote(argument) for argument in arguments))
     completed = ssh_run(args.thor_host, line, timeout=args.operation_timeout, attempts=2)
     report = parse_report(completed, 'thor-ops-' + command)
     return report, completed.returncode
+
+
+def thor_layout_preflight(args):
+    """Validate the selected checkout and its isolated package runtime, read-only."""
+    layout = run_driver(
+        'thor-layout', args.thor_host, '/usr/bin/python3', THOR_LAYOUT_DRIVER,
+        request={'root': args.thor_root, 'python': THOR_PYTHON,
+                 'entrypoints': THOR_ENTRYPOINTS}, attempts=1)
+    python = posixpath.join(args.thor_root, THOR_PYTHON)
+    environment = thor_environment(args)
+    runtime = run_driver(
+        'thor-runtime', args.thor_host, python, THOR_RUNTIME_DRIVER,
+        request={'root': args.thor_root, 'python': python,
+                 'venv': posixpath.dirname(THOR_PYTHON)},
+        environment=environment, attempts=1)
+    announce('Thor runtime %s; selector %s' %
+             (runtime['python'], runtime['origins']['selector']))
+    return {'layout': layout, 'runtime': runtime}
 
 
 def thor_preflight(args, release, expected_bytes, stage_name='thor-preflight'):
@@ -876,14 +981,17 @@ print(json.dumps({'ok': True, 'credentials': {'access_key_id': identifier,
     return report['credentials']
 
 
-def upload_bundle(args, work_dir, release, bundle_dir, model_config, code, checkpoint):
+def upload_bundle(args, work_dir, release, bundle_dir, model_config, code, checkpoint,
+                  *, exported=False):
     request = {'bundle_dir': bundle_dir, 'release': release,
                'bucket': args.bucket, 'endpoint': args.endpoint_internal,
                'prefix': args.prefix, 'auth_file': args.oss_auth_file,
                'checkpoint': args.checkpoint, 'model_config': model_config,
                'code': code,
-               'export_command': [args.export_python] +
-                                 export_arguments(args, work_dir, bundle_dir, model_config, code),
+               'export_command': ([args.export_python] +
+                                  export_arguments(args, work_dir, bundle_dir,
+                                                   model_config, code)
+                                  if exported else None),
                'training_revisions': checkpoint.get('revisions')}
     announce('upload bundle to oss://%s/%s/%s (internal endpoint)'
              % (args.bucket, args.prefix, release))
@@ -902,11 +1010,34 @@ def pull_release(args, release, expected_bytes, credentials):
 
 
 def probe_selection(args, release):
-    request = {'tools': posixpath.join(args.thor_root, 'tools'),
-               'bundle': posixpath.join(args.thor_root, 'releases', release, 'bundle')}
+    request = {'bundle': posixpath.join(args.thor_root, 'releases', release, 'bundle')}
+    environment = thor_environment(args)
     return run_driver('selection', args.thor_host, posixpath.join(args.thor_root, THOR_PYTHON),
                       SELECTION_DRIVER, request=request, timeout=300,
-                      environment=approval_environment(args))
+                      environment=environment)
+
+
+def remote_training_state(args):
+    return run_driver('source-identity', args.h100_host, args.export_python,
+                      REMOTE_GIT_DRIVER,
+                      request={'root': args.training_source, 'trees': list(SYNC_TREES)},
+                      attempts=1)
+
+
+def assert_adapter_source(args, state):
+    if args.adapter_source and args.adapter_source != state['commit']:
+        raise RelayError('source-identity', '--adapter-source %s does not match selected source %s'
+                         % (args.adapter_source, state['commit']))
+    return {'commit': state['commit'], 'dirty': bool(state['dirty']),
+            'adapter_source': state['commit']}
+
+
+def bundle_code(args, report):
+    source = report.get('adapter_source')
+    if not isinstance(source, str) or re.fullmatch(r'[0-9a-f]{40}', source) is None:
+        raise RelayError('bundle', 'selected bundle has no valid adapter_source identity')
+    return assert_adapter_source(args, {'commit': source,
+                                        'dirty': bool(report.get('adapter_dirty'))})
 
 
 # ---------------------------------------------------------- service (manual run)
@@ -1007,16 +1138,19 @@ def deploy(args):
         return verify_existing_release(args, release)
     if args.repair_release:
         return repair_release(args, release)
+    thor_layout_preflight(args)
 
-    code = git_state(args.local_training_repo)
-    code['adapter_source'] = args.adapter_source or code['commit']
-    if code['dirty']:
-        announce('exporter tree is dirty; the bundle declares %s with adapter_dirty'
-                 % code['adapter_source'])
+    cached_exists = bundle_manifest_exists(args, source_bundle)
+    if args.cached_bundle and not cached_exists:
+        raise RelayError('bundle', 'explicit cached bundle does not exist: ' + source_bundle)
     if args.sync_source:
+        code = (None if cached_exists else
+                assert_adapter_source(args, git_state(args.local_training_repo)))
         sync_training_source(args)
     else:
-        announce('source sync skipped (--no-sync-source)')
+        code = (None if cached_exists else
+                assert_adapter_source(args, remote_training_state(args)))
+        announce('source sync skipped (default; use --sync-source to replace remote trees)')
 
     ship_export_tool(args, work_dir)
     checkpoint = probe_checkpoint(args, work_dir)
@@ -1032,9 +1166,10 @@ def deploy(args):
     thor_preflight(args, release, estimate_bundle_bytes(checkpoint['bytes']))
 
     migration_report = None
-    if bundle_manifest_exists(args, source_bundle):
+    if cached_exists:
         announce('reusing cached bundle at %s' % source_bundle)
         source_report = probe_bundle(args, source_bundle)
+        code = bundle_code(args, source_report)
         if source_report['schema'] == 'g1.revo2.bundle.v1':
             bundle_dir, bundle_report, migration_report = migrate_bundle(
                 args, work_dir, source_bundle, source_report)
@@ -1042,11 +1177,14 @@ def deploy(args):
         else:
             bundle_report = require_revo2_v2(source_report)
             delivery_action = 'reuse'
+        # Migration preserves the selected source bundle provenance; do not relabel
+        # it from the current checkout or from migration execution details.
     else:
-        if args.cached_bundle:
-            raise RelayError('bundle', 'explicit cached bundle does not exist: ' + source_bundle)
         if not args.backbone_config:
             raise RelayError('export', '--backbone-config is required for a new export')
+        if code['dirty']:
+            announce('exporter tree is dirty; the bundle declares %s with adapter_dirty'
+                     % code['adapter_source'])
         export_bundle(args, work_dir, bundle_dir, model_config, code)
         bundle_report = probe_bundle(args, bundle_dir, require_v2=True)
         delivery_action = 'export'
@@ -1055,7 +1193,7 @@ def deploy(args):
 
     thor_preflight(args, release, bundle_report['bytes'], stage_name='thor-space')
     upload_report = upload_bundle(args, work_dir, release, bundle_dir, model_config, code,
-                                  checkpoint)
+                                  checkpoint, exported=delivery_action == 'export')
     credentials = open_ssh_credentials(args)
     pull_report = pull_release(args, release, bundle_report['bytes'], credentials)
     selection_report = probe_selection(args, release)
@@ -1108,9 +1246,11 @@ def verify_existing_release(args, release):
     selection module; it contacts Thor alone, so it still works when the exporting
     host is unreachable.
     """
+    thor_layout_preflight(args)
     thor_bundle = posixpath.join(args.thor_root, 'releases', release, 'bundle')
     bundle_report = run_driver('thor-bundle', args.thor_host, '/usr/bin/python3',
                                THOR_BUNDLE_DRIVER, request={'bundle': thor_bundle})
+    bundle_code(args, bundle_report)
     announce('existing bundle %s, %d files, %d bytes'
              % (bundle_report['schema'], bundle_report['files'], bundle_report['bytes']))
     selection_report = probe_selection(args, release)
@@ -1131,14 +1271,14 @@ def repair_release(args, release):
     match), then verifies every file against that manifest and transfers only the
     ones that are absent or fail their checksum.
     """
+    thor_layout_preflight(args)
     work_dir = work_dir_for(args, release)
     source_bundle = args.repair_source or posixpath.join(work_dir, 'bundle')
     thor_bundle = posixpath.join(args.thor_root, 'releases', release, 'bundle')
     installed = run_driver('thor-bundle', args.thor_host, '/usr/bin/python3',
                            THOR_BUNDLE_DRIVER, request={'bundle': thor_bundle})
-    code = git_state(args.local_training_repo)
-    code['adapter_source'] = args.adapter_source or code['commit']
     source_report = probe_bundle(args, source_bundle)
+    code = bundle_code(args, source_report)
     if source_report['manifest_sha256'] != installed['manifest_sha256']:
         raise RelayError('repair', 'repair source does not match the installed release manifest identity')
     model_config = args.model_config or '<repair-preserves-existing-manifest>'
@@ -1177,14 +1317,18 @@ def parse_arguments(argv=None):
                         help='absolute checkpoint directory on the exporting host')
     parser.add_argument('--release-name', help='release directory name; derived from the path')
     parser.add_argument('--thor-root', required=True,
-                        help='absolute Thor deployment root (contains releases/ and tools/)')
+                        help='absolute Thor checkout root (contains releases/ and entrypoints/thor/)')
     parser.add_argument('--thor-host', default=DEFAULT_THOR_HOST)
     parser.add_argument('--h100-host', default=DEFAULT_H100_HOST)
     parser.add_argument('--local-training-repo', default=DEFAULT_LOCAL_TRAINING_REPO)
     parser.add_argument('--training-source', default=DEFAULT_TRAINING_SOURCE,
                         help='training checkout on the exporting host (exported from here)')
-    parser.add_argument('--no-sync-source', dest='sync_source', action='store_false',
-                        help='skip replacing src/ and configs/ on the exporting host')
+    source_sync = parser.add_mutually_exclusive_group()
+    source_sync.add_argument('--sync-source', dest='sync_source', action='store_true',
+                             help='destructively replace src/ and configs/ on the exporting host')
+    source_sync.add_argument('--no-sync-source', dest='sync_source', action='store_false',
+                             help='do not replace src/ and configs/ on the exporting host (default)')
+    parser.set_defaults(sync_source=False)
     parser.add_argument('--export-python', default=DEFAULT_EXPORT_PYTHON,
                         help='interpreter on the exporting host that has torch and oss2')
     parser.add_argument('--work-root', default=DEFAULT_WORK_ROOT,
@@ -1199,9 +1343,10 @@ def parse_arguments(argv=None):
                         help='absolute existing bundle on h100; decouples cache identity from release name')
     parser.add_argument('--repair-source',
                         help='absolute h100 bundle previously uploaded for this release; repair only')
-    parser.add_argument('--adapter-source', help='exporter revision; default is local git HEAD')
+    parser.add_argument('--adapter-source',
+                        help='assert the selected exporter revision (must match observed HEAD)')
     parser.add_argument('--allow-dirty-exporter', action='store_true',
-                        help='allow uncommitted src/ or configs/ and record --adapter-dirty')
+                        help='compatibility flag; dirty state is always detected and recorded')
     parser.add_argument('--allow-dirty-training-source',
                         help='asset identity (SHA-256) approving a dirty training checkpoint')
     parser.add_argument('--oss-auth-file', default=DEFAULT_OSS_AUTH,
@@ -1298,10 +1443,14 @@ def main(argv=None):
     try:
         if args.dry_run:
             release = derive_release_name(args.checkpoint, args.release_name)
-            try:
-                source = git_state(args.local_training_repo)
-            except RelayError as error:
-                source = {'commit': None, 'dirty': None, 'error': str(error)}
+            if args.sync_source:
+                try:
+                    source = git_state(args.local_training_repo)
+                except RelayError as error:
+                    source = {'commit': None, 'dirty': None, 'error': str(error)}
+            else:
+                source = {'commit': None, 'dirty': None,
+                          'note': 'remote source identity pending read-only query'}
             print(json.dumps({'release': release,
                               'work_dir': posixpath.join(args.work_root.rstrip('/'), release),
                               'thor_target': posixpath.join(args.thor_root, 'releases', release),
