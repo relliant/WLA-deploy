@@ -15,6 +15,12 @@ spec.loader.exec_module(environment)
 APPROVED_NATIVE_SHA256 = environment.APPROVED_NATIVE_SHA256.copy()
 
 
+def test_deployment_stage_ships_feedback_compatibility(tmp_path):
+    project = environment._stage_deployment(tmp_path, "0.0.1", "0.0.1", "bridge")
+    relative = Path("md_wla_thor/feedback_contract_compat.py")
+    assert (project / relative).read_bytes() == (environment.REPO / "src" / relative).read_bytes()
+
+
 @pytest.fixture(autouse=True)
 def _restore_approved_native_hashes():
     environment.APPROVED_NATIVE_SHA256 = APPROVED_NATIVE_SHA256.copy()

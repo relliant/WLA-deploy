@@ -77,6 +77,11 @@ def test_staged_wheels_own_disjoint_namespaces(tmp_path):
     assert "gr00t_policy.py" not in {path.name for path in projects[0].rglob("*.py")}
     assert "run_vla_inference.py" in {path.name for path in projects[1].rglob("*.py")}
     assert "live.py" in {path.name for path in projects[2].rglob("*.py")}
+    compatibility = [path for project in projects
+                     for path in project.rglob("md_wla_thor/feedback_contract_compat.py")]
+    assert len(compatibility) == 1
+    assert compatibility[0].read_bytes() == (
+        environment.REPO / "src/md_wla_thor/feedback_contract_compat.py").read_bytes()
 
 
 def test_build_refuses_nonempty_output(tmp_path):

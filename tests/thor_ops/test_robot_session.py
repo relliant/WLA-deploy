@@ -24,20 +24,10 @@ import time
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(ROOT / "src"))
 
-
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-session = load("md_wla_robot_session")
-entry = sys.modules["md_wla_robot_start"]
+session = importlib.import_module("md_wla_robot.md_wla_robot_session")
+entry = importlib.import_module("md_wla_robot.md_wla_robot_start")
 
 
 def write_proc_net(root, port=None):
@@ -167,6 +157,43 @@ def test_frames_probe_runs_under_the_hand_venv_and_parses_json(monkeypatch, tmp_
                             argv, 1, "", "Traceback\nTypeError: boom"))
     frames, metadata, error = session.camera_frames()
     assert "TypeError: boom" in error
+
+
+def test_the_hand_interpreter_keeps_the_venv_path_it_will_run_from(tmp_path, monkeypatch):
+    """A venv's bin/python is a symlink; resolving it starts the base CPython.
+
+    CPython finds pyvenv.cfg beside the path it was invoked with, so the resolved
+    base interpreter loses the hand venv's pyzmq/msgpack. The selected argv must
+    stay the venv path -- this is the 2026-11-11 camera-probe failure.
+    """
+    base = tmp_path / 'runtimes/cpython-3.10/bin/python3.10'
+    base.parent.mkdir(parents=True)
+    base.write_text('')
+    deployed = tmp_path / 'runtime/hand/venv/bin/python'
+    deployed.parent.mkdir(parents=True)
+    deployed.symlink_to(base)
+    assert session.hand_python(tmp_path) == deployed
+
+    # A checkout-local hand venv wins over the deployed runtime, as documented.
+    checkout = tmp_path / '.venv-md-wla-g1-hand/bin/python'
+    checkout.parent.mkdir(parents=True)
+    checkout.write_text('')
+    assert session.hand_python(tmp_path) == checkout
+
+    monkeypatch.setenv('MD_WLA_G1_HAND_PYTHON', str(deployed))
+    assert session.hand_python(tmp_path) == deployed
+    monkeypatch.setenv('MD_WLA_G1_HAND_PYTHON', 'runtime/hand/venv/bin/python')
+    with pytest.raises(ValueError, match='absolute'):
+        session.hand_python(tmp_path)
+
+
+def test_preconditions_do_not_require_health_script_or_probe_interpreter(monkeypatch, tmp_path):
+    source = tmp_path / 'md_wla_hand_source.py'
+    source.write_text('')
+    monkeypatch.setattr(session, 'HAND_SOURCE', source)
+    monkeypatch.setattr(session, 'HAND_PYTHON', tmp_path / 'missing-python')
+    monkeypatch.setattr(session, 'unit_is_active', lambda *a, **k: False)
+    session.check_session_preconditions(hand_mode='reuse', expect_controller=True)
 
 
 @pytest.mark.skipif(not hasattr(os, 'fork'), reason='POSIX process-group ownership')
@@ -337,7 +364,7 @@ def test_hooks_stop_the_agent_when_it_never_becomes_ready(monkeypatch, tmp_path)
     assert created[0].stopped == 3.0
 
 
-def test_reuse_hooks_probe_executor_and_own_only_source_relay(monkeypatch, tmp_path):
+def test_reuse_hooks_own_only_source_relay(monkeypatch, tmp_path):
     created = []
 
     def factory(argv, log_path):
@@ -346,7 +373,6 @@ def test_reuse_hooks_probe_executor_and_own_only_source_relay(monkeypatch, tmp_p
         return agent
 
     monkeypatch.setattr(session, 'HandAgent', factory)
-    monkeypatch.setattr(session, 'hand_service_health', lambda timeout: (True, 'fresh feedback'))
     hooks = session.SourceSessionHooks(
         argv=['executor'], source_argv=['source'], reuse=True,
         ready_timeout_s=2.0, stop_timeout_s=3.0)
@@ -358,7 +384,7 @@ def test_reuse_hooks_probe_executor_and_own_only_source_relay(monkeypatch, tmp_p
     assert report['hand_agent_started'] is False
     assert report['hand_agent_reused'] is True
     assert report['serial_ports_opened'] is False
-    assert report['hand_service_healthy'] is True
+    assert 'hand_service_healthy' not in report
     assert report['hand_source_started'] is True
 
     hooks.after_controller(report, tmp_path)
@@ -367,25 +393,7 @@ def test_reuse_hooks_probe_executor_and_own_only_source_relay(monkeypatch, tmp_p
     assert 'hand_agent_stop' not in report
 
 
-def test_reuse_health_failure_starts_no_relay_or_executor(monkeypatch, tmp_path):
-    created = []
-    monkeypatch.setattr(session, 'HandAgent', lambda *args: created.append(args))
-    monkeypatch.setattr(session, 'hand_service_health',
-                        lambda timeout: (False, 'feedback is stale'))
-    hooks = session.SourceSessionHooks(
-        argv=['executor'], source_argv=['source'], reuse=True,
-        ready_timeout_s=2.0, stop_timeout_s=3.0)
-    report = {}
-
-    with pytest.raises(ValueError, match='not healthy'):
-        hooks.before_controller(report, tmp_path)
-    assert created == []
-    assert hooks.source is None and hooks.agent is None
-    assert report['hand_service_healthy'] is False
-    assert 'hand_source_started' not in report
-
-
-def test_health_failure_cleans_up_a_temporary_executor(monkeypatch, tmp_path):
+def test_temporary_executor_ready_then_source_starts_and_both_are_cleaned(monkeypatch, tmp_path):
     created = []
 
     def factory(argv, log_path):
@@ -394,19 +402,14 @@ def test_health_failure_cleans_up_a_temporary_executor(monkeypatch, tmp_path):
         return agent
 
     monkeypatch.setattr(session, 'HandAgent', factory)
-    monkeypatch.setattr(session, 'hand_service_health', lambda timeout: (False, 'stale'))
     hooks = session.SourceSessionHooks(
         argv=['executor'], source_argv=['source'], reuse=False,
         ready_timeout_s=2.0, stop_timeout_s=5.0)
     report = {}
-
-    with pytest.raises(ValueError, match='not healthy'):
-        hooks.before_controller(report, tmp_path)
-    assert len(created) == 1 and created[0].argv == ['executor']
-    assert created[0].stopped == 5.0
-    assert report['hand_agent_stop'] == 'stopped_by_sigterm'
-    assert report['hand_agent_returncode'] == 0
-    assert hooks.source is None
+    hooks.before_controller(report, tmp_path)
+    assert [agent.argv for agent in created] == [['executor'], ['source']]
+    hooks.after_controller(report, tmp_path)
+    assert all(agent.stopped == 5.0 for agent in created)
 
 
 def test_relay_readiness_failure_is_cleaned_without_stopping_reused_executor(monkeypatch, tmp_path):
@@ -419,7 +422,6 @@ def test_relay_readiness_failure_is_cleaned_without_stopping_reused_executor(mon
         return agent
 
     monkeypatch.setattr(session, 'HandAgent', factory)
-    monkeypatch.setattr(session, 'hand_service_health', lambda timeout: (True, 'healthy'))
     hooks = session.SourceSessionHooks(
         argv=['executor'], source_argv=['source'], reuse=True,
         ready_timeout_s=2.0, stop_timeout_s=4.0)
@@ -449,15 +451,16 @@ def test_dry_run_prints_both_argv_sets_and_starts_nothing(monkeypatch, capsys):
     started = []
     monkeypatch.setattr(session, "check_session_preconditions",
                         lambda **kwargs: started.append("preconditions"))
-    monkeypatch.setattr(session, "camera_check", lambda **kwargs: (True, "3 camera frames"))
+    monkeypatch.setattr(session, "camera_check",
+                        lambda **kwargs: pytest.fail('dry-run must not probe camera'))
     monkeypatch.setattr(session, "HandAgent", lambda *a, **k: started.append("agent"))
     monkeypatch.setattr(entry, "main", lambda argv, hooks=None: started.append(("controller", argv)) or 0)
     code = session.main(["--dry-run", "--body-control-run-id", "a" * 32,
                          "--thor-address", "192.168.123.222"])
     out = capsys.readouterr().out
     assert code == 0
-    assert "camera check: ok" in out
-    assert 'would reuse and probe persistent unified hand service' in out
+    assert "camera check:" not in out
+    assert 'would reuse persistent unified hand executor' in out
     assert 'would start hand source:' in out
     assert '--input-endpoint tcp://192.168.123.222:5560' in out
     assert '--body-control-run-id ' + 'a' * 32 in out
@@ -469,7 +472,8 @@ def test_dry_run_prints_both_argv_sets_and_starts_nothing(monkeypatch, capsys):
 def test_dry_run_uses_the_shared_run_id_when_none_is_given(monkeypatch, capsys):
     monkeypatch.setattr(entry, 'main', lambda argv, hooks=None: 0)
     monkeypatch.setattr(session, "check_session_preconditions", lambda **kwargs: None)
-    monkeypatch.setattr(session, "camera_check", lambda **kwargs: (True, "3 camera frames"))
+    monkeypatch.setattr(session, "camera_check",
+                        lambda **kwargs: pytest.fail('dry-run must not probe camera'))
     code = session.main(["--dry-run"])
     out = capsys.readouterr().out
     assert code == 0
@@ -478,16 +482,15 @@ def test_dry_run_uses_the_shared_run_id_when_none_is_given(monkeypatch, capsys):
     assert "--body-control-run-id " + session.DEFAULT_BODY_CONTROL_RUN_ID in out.split("would run controller entry:", 1)[1]
 
 
-def test_a_failed_camera_check_starts_nothing(monkeypatch, capsys):
+def test_camera_preflight_failure_does_not_block_session(monkeypatch):
     started = []
     monkeypatch.setattr(session, "check_session_preconditions", lambda **kwargs: None)
     monkeypatch.setattr(session, "camera_check",
-                        lambda **kwargs: (False, "no camera listener on port 5555"))
+                        lambda **kwargs: pytest.fail('session must not probe camera'))
     monkeypatch.setattr(entry, "main", lambda argv, hooks=None: started.append("controller") or 0)
     code = session.main(["--permit-controller-start", "--body-control-run-id", "a" * 32])
-    assert code == 1
-    assert started == []
-    assert "FAILED" in capsys.readouterr().out
+    assert code == 0
+    assert started == ["controller"]
 
 
 def test_session_passes_hooks_to_the_controller_entry(monkeypatch):

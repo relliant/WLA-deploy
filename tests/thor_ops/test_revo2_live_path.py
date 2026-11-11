@@ -768,7 +768,8 @@ def test_startup_hand_discovery_does_not_require_measurements_ready(monkeypatch)
     hand = types.SimpleNamespace(measured_agent_monotonic_ns=99,
                                  measurement_valid=False, fault="not-ready")
     monkeypatch.setitem(sys.modules, "revo2_control.sonic_contract", types.SimpleNamespace(
-        TopologyFeedbackPacket=Packet, validate_feedback=lambda raw: raw,
+        ContractError=ValueError, TopologyFeedbackPacket=Packet,
+        validate_feedback=lambda raw: raw,
         feedback_hand=lambda packet, side: hand))
     assert start.checked_hands(packet) == {
         "hand_session_id": "relay", "hand_agent_boot_id": "boot"}
@@ -799,7 +800,8 @@ def test_feedback_poll_accepts_new_session_and_boot(monkeypatch):
         "md_wla.deploy.brainco.live": types.SimpleNamespace(raw_state_from_feedback=None),
         "md_wla.deploy.brainco.transport": types.SimpleNamespace(FeedbackCache=Cache),
         "revo2_control.sonic_contract": types.SimpleNamespace(
-            TopologyFeedbackPacket=Packet, validate_feedback=lambda raw: raw,
+            ContractError=ValueError, TopologyFeedbackPacket=Packet,
+            validate_feedback=lambda raw: raw,
             feedback_hand=lambda packet, side: types.SimpleNamespace(measured_agent_monotonic_ns=1)),
     }
     for name, module in modules.items():
