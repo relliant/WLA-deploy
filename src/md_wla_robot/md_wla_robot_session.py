@@ -163,7 +163,8 @@ def hand_agent_argv():
 
 def hand_source_argv(thor_address):
     host = parse_ipv4(thor_address, '--thor-address')
-    return [str(HAND_PYTHON), '-I', '-B', str(HAND_SOURCE),
+    # The SDK-free relay uses the session's system environment, not the executor's.
+    return [sys.executable, '-I', '-B', str(HAND_SOURCE),
             '--source', 'policy', '--input-endpoint', with_port(host, HAND_COMMAND_PORT)]
 
 
