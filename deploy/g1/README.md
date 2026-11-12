@@ -37,14 +37,16 @@
 | `restore.py` | 旧载荷的只读历史检查入口；当前恢复会在任何写入前 fail closed |
 | `install-native-v4.sh` | **已迁移**到 `deploy/environments/install-native-v4.sh`；本历史目录不再提供该路径 |
 
-**当前发布版本：`md_wla-g1-controller-native-v4`（release `native-v4`）**，
-二进制 `a47055f5…`、5,772,176 字节，已在机器人上编译并经操作者现场确认身体 token 交权可用。
-发布清单见 `assets/native-controller/manifest.json`；历史验收记录已移至
-`../../docs/archive_index.md` 所列仓库外本地归档。
+**本目录是历史归档，不是当前安装。** 归档内的 `assets/native-controller/` 是 2026-10-26 的
+`b5ce53a4…`（5,777,120 字节），与 `manifest.json` 一致；机器人上当前运行的是 2026-11-12
+构建的 `73fa071c…`（5,782,256 字节），说明见
+[正式控制器文档](../../docs/md_wla_native_v4_controller.md)。
+`a47055f5…`（5,772,176 字节）是 2026-10-21 经现场确认身体 token 交权的版本。
+历史验收记录已移至 `../../docs/archive_index.md` 所列仓库外本地归档。
 
-归档已完整：`assets/native-controller/g1_deploy_onnx_ref`（5,772,176 字节，`a47055f5…`）
-与发布清单逐字节一致，`restore.py` 的结构检查通过。二进制是打过 `$ORIGIN/lib` 补丁的版本，
-`NEEDED` 只含 soname，可随目录迁移。
+归档内的 `assets/native-controller/g1_deploy_onnx_ref`（5,777,120 字节，`b5ce53a4…`）
+与归档 `manifest.json` 逐字节一致，`restore.py` 的结构检查通过。二进制是打过 `$ORIGIN/lib`
+补丁的版本，`NEEDED` 只含 soname，可随目录迁移。
 
 **未验证**：双手动作、`o`/`O` 停止、长时间运行、跨机器人迁移。断流回退已验证。
 

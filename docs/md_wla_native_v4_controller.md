@@ -9,10 +9,10 @@ protocol v4 token 输入；Thor 只负责推理并发布 token，不再有任何
 > hand permit 后新行单发，无 arm/body interlock，200 ms 超时 cancel + SDK stop。当前手部说明见
 > [Revo2 手部命令链](md_wla_revo2_hand_control.md)；下方旧段落只保留作控制器历史背景。
 
-> **身体 token 策略更新（2026-11-05，源码能力，尚未部署）：** 新 native_v4 不再因 token
-> 年龄自动回退。交权并收到新 token 后，断流仍使用最后 token；`p/P` 仍禁止 Thor token，
-> 手臂保持实测姿态、腿腰本地平衡，`[` 恢复必须收到按键后的新 token。
-> 保持 token 不是保持关节位置。旧二进制仍使用原超时，必须重新构建安装才生效。
+> **身体 token 策略更新（2026-11-05 源码，2026-11-12 已随切源插值一起部署）：** 新 native_v4
+> 不再因 token 年龄自动回退。交权并收到新 token 后，断流仍使用最后 token；`p/P` 仍禁止
+> Thor token，手臂保持实测姿态、腿腰本地平衡，`[` 恢复必须收到按键后的新 token。
+> 保持 token 不是保持关节位置。当前安装的构建信息报告 `token_timeout_supported=false`。
 > 手部 200 ms 租约、Thor 的 1 秒计划窗及观测/时钟检查均不变。
 
 ## 0.1 SONIC 版本：v1.1
@@ -80,25 +80,37 @@ deprecated/ignored，不以它触发本地回退。`token_age_ms` 仍报告真�
 
 ## 0.2 验收状态
 
-**当前安装（2026-11-01）：发布名仍为 `md_wla-g1-controller-native-v4`，profile `native_v4`。**
-二进制为 `eb6ca0aef06b0a7f09b1648ca233aedbb67e317d2716126af5028ff22ccb72cd`、
-5,790,784 字节，正式路径仍是 `assets/native-controller/g1_deploy_onnx_ref`。
-已完成机器人本机构建、库路径检查、encoder/decoder CUDA graph 自检与入口 dry-run，
-没有启动控制器或发送动作。目标遥测能力 `body_targets_telemetry=true`。
-本次部署记录见 [deploy/logs/diagnose/native-v4-arm-feedback-20261101.json](../deploy/logs/diagnose/native-v4-arm-feedback-20261101.json)。
-旧控制器保留在机器人 `assets/native-controller-rollback-20261101-arm-feedback-r1`。
+**当前安装（2026-11-12）：发布名仍为 `md_wla-g1-controller-native-v4`，profile `native_v4`。**
+二进制为 `73fa071c4ad5a5583f68868fe09548b9c0fd2f6ab6287986c59614a080496e41`、
+5,782,256 字节，正式路径仍是 `assets/native-controller/g1_deploy_onnx_ref`。
+已完成机器人本机构建、库路径检查、契约与引擎无设备自检、入口 dry-run 与原子替换；
+部署过程没有启动控制器、没有发送动作。操作者随后实机交权确认切入 Thor 时的动作跳变消失。
+本次部署记录见
+[deploy/logs/diagnose/native-v4-source-handover-20261112.json](../deploy/logs/diagnose/native-v4-source-handover-20261112.json)。
+上一版（2026-11-05 构建，`f589c9de…`，5,807,592 字节）保留在机器人
+`assets/native-controller-rollback-20261112`。
+
+上一版（2026-11-01）的部署记录见
+[deploy/logs/diagnose/native-v4-arm-feedback-20261101.json](../deploy/logs/diagnose/native-v4-arm-feedback-20261101.json)，
+对应二进制 `eb6ca0ae…`（5,790,784 字节），回退目录 `assets/native-controller-rollback-20261101-arm-feedback-r1`。
 
 2026-11-01 操作者报告 `p` 后身体失去支撑。旧实现将腿/腰的实时策略输出与一个冻结目标
-做 3 秒混合，起始权重为 0，削弱了闭环平衡修正。当前实现只混合手臂 15–28 号电机，
-腿/腰 0–14 号电机直接使用当次策略输出；暂停时手臂仍保持按键时测量姿态。
-此前构建信息为 `source_blend_scope=arms_only`、`base_target_filter=unfiltered_live_policy`。
-当前源码候选在 **local→Thor** 的来源边沿另对腿腰 0–14 加 0.5 秒 smoothstep
+做 3 秒混合，起始权重为 0，削弱了闭环平衡修正。当前实现稳态只混合手臂 15–28 号电机，
+腿/腰 0–14 号电机直接使用当次策略输出（只在 local→Thor 边沿的 0.5 秒内加偏移消退，
+见下）；暂停时手臂仍保持按键时测量姿态。
+上一版构建信息为 `source_blend_scope=arms_only`、`base_target_filter=unfiltered_live_policy`。
+当前安装的构建在 **local→Thor** 的来源边沿另对腿腰 0–14 加 0.5 秒 smoothstep
 初始偏移消退：`delta0=live_first-origin`，输出 `live_now-(1-alpha)*delta0`。首帧严格等于
 切换前起点，末帧严格等于当时 live 目标；Thor 计划中途换 chunk 不触发，回本地或暂停立即取消。
 该方案不是持续 slew/rate limit；live 目标变化在代数上不缩放，但这不证明时序导数相等，
-更不证明物理支撑或平衡安全。0.5 秒只是候选参数，源码尚未构建、部署或实机验证。
+更不证明物理支撑或平衡安全。
 构建信息因此改报 `base_target_filter=bounded_source_handover_offset`，不得再解释为腿腰全程未过滤。
 手臂 15–28 的既有 3 秒 `PolicyHandover` 与暂停姿态覆盖保持不变。
+
+**2026-11-12 现场观察：** 操作者按下 `[` 交权时不再看到原先的大幅跳变。这是对
+“切入瞬间跳变”这一具体现象的观察，不等于全身平衡安全验收；0.5 秒仍是候选参数，
+构建信息保留 `base_source_handover_physical_balance_verified=false`。
+尚未记录切源前后的 decoded/commanded 遥测，因此没有量化残余跳变幅度。
 
 **历史身体 token 交权验收（2026-10-21）** 对应旧二进制 `a47055f5…`、5,772,176 字节，
 不是本次新构建的物理验收。历史记录已移至 `docs/archive_index.md` 所列仓库外本地归档。
@@ -106,7 +118,7 @@ deprecated/ignored，不以它触发本地回退。`token_age_ms` 仍报告真�
 历史构建现场验证的两项：身体 token 交权，以及**断流回退**——Thor 发送器退出后，控制器在 token
 过期后自动回到本地静止参考闭环，身体保持授权，无故障无停机。
 
-**新构建尚未验证，不得视为通过**：实机交权/回退、三路实时遥测、双手实际动作、
+**本构建尚未验收的项目**：断流回退、三路实时遥测、双手实际动作、
 `o`/`O` 停止、长时间运行、跨机器人迁移。
 这些项目需要单独验收，本页其余内容描述设计意图，不是验收结论。
 
@@ -184,7 +196,7 @@ flowchart TD
   这不是固定关节姿态：decoder 仍结合实时反馈输出目标。
 - **来源切换保留 3 秒手臂混合。** 起点优先取新鲜的切换前命令（这不冒称 DDS 已接受），
   否则取新鲜实测关节位置；两者都不可用或非有限时本次命令 fail closed，不静默放行 Thor 目标。
-  当前未部署候选还在 local→Thor 边沿给腿腰 0–14 加 0.5 秒初始偏移消退；稳态与计划
+  同一来源边沿还给腿腰 0–14 加 0.5 秒初始偏移消退；稳态与计划
   chunk 替换不触发。仅 token 变旧不会触发来源切换。
 - **身体侧不看跨机时间戳。** Thor 仍用时钟映射配对观测；续期处理阻塞会间接造成断流。
 
@@ -336,11 +348,12 @@ python3 src/md_wla_deploy_kit/build_md_wla_native_remote.py \
 生成器只组装源码，构建在机器人上完成。构建产物**不能直接拷进** `assets/native-controller/`：
 CMake 会把构建树的依赖目录写进 RUNPATH，`/tmp` 清理后二进制就起不来。必须先改成随包库路径。
 
-优先使用本仓库 `deploy/g1/install-native-v4.sh`，它拒绝覆盖既有 staging/rollback，
-修正 RUNPATH，校验 v1.1 载荷身份，并在切换前运行契约与引擎无设备检查：
+优先使用本仓库 [`deploy/environments/install-native-v4.sh`](../deploy/environments/install-native-v4.sh)，
+它拒绝覆盖既有 staging/rollback，修正 RUNPATH，校验 v1.1 载荷身份，并在切换前运行契约与
+引擎无设备检查：
 
 ```bash
-bash install-native-v4.sh /tmp/md_wla-native-<新时间戳>
+bash deploy/environments/install-native-v4.sh /tmp/md_wla-native-<新时间戳>
 ```
 
 它同时把三件 v1.1 载荷装到 `assets/sonic-v1_1/`，`assets/sonic/`（v1.0）保持不动。
@@ -388,13 +401,19 @@ mv "$STAGE" "$A/native-controller"
 
 迭代与网络受阻记录已移至 `docs/archive_index.md` 所列仓库外本地归档。
 
-归档 `deploy/g1/assets/native-controller/` 已包含这个二进制，与发布清单的 sha256 和字节数
-一致；`restore.py` 的结构检查通过。归档里的是打过 `$ORIGIN/lib` 补丁的版本。
+**2026-11-12 安装没有更新本地归档**：`deploy/g1/assets/native-controller/` 仍是
+2026-10-26 的 `b5ce53a4…`，不是当前在机器人上运行的二进制。以
+[deploy/logs/diagnose/native-v4-source-handover-20261112.json](../deploy/logs/diagnose/native-v4-source-handover-20261112.json)
+和机器人自身 `--md-wla-build-info` 为准。机器人部署根下没有
+`assets/native-controller/manifest.json`，本次也未创建。
 
 ## 9. 回退
 
-本次遥测更新的上一版是机器人 `assets/native-controller-rollback-20261026/`，
-同为 `native_v4`，缺少可选目标遥测时当前 Thor 接收器仍兼容。回退前必须停止所有
+当前安装的上一版是机器人 `assets/native-controller-rollback-20261112/`（2026-11-05 构建，
+`f589c9de…`，5,807,592 字节），它仍是 `source_blend_scope=arms_only`、
+`base_target_filter=unfiltered_live_policy`，回退后切入 Thor 的跳变会重新出现。
+更早的 `assets/native-controller-rollback-20261026/` 同为 `native_v4`，
+缺少可选目标遥测时当前 Thor 接收器仍兼容。回退前必须停止所有
 身体控制器，保留当前载荷，不覆盖既有回退目录。新构建的物理验收不沿用旧结论。
 
 更早改造前的链路保存在 `deploy/g1/snapshots/pre-native-v4-20261021/`，回退必须同时替换

@@ -6,9 +6,10 @@
 不讲仓库目录结构（那是 [部署链路分析](md_wla_deployment_chain.md)），也不讲怎么启动
 （那是 [README 快速开始](../README.md#quickstart)）。
 
-> **版本边界（2026-11-05）：** 下文身体接收端的 hold-last 语义需要重新构建并安装新版
-> native_v4；本次仅修改源码，不代表 G1 已更新。旧二进制仍执行原 token 超时回退。
-> 新版取消的只是身体 token 年龄自动回退，Thor 计划/时钟校验及手部 200 ms 租约不变。
+> **版本边界（2026-11-12）：** 下文身体接收端的 hold-last 语义已随 2026-11-12 的构建
+> 安装到 G1（构建信息 `token_timeout_supported=false`）。取消的只是身体 token 年龄自动回退，
+> Thor 计划/时钟校验及手部 200 ms 租约不变。上一版（2026-11-05）仍执行原 token 超时回退，
+> 保留在 `assets/native-controller-rollback-20261112/`。
 
 ---
 
