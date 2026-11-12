@@ -11,6 +11,13 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
+
+# Importing the runtime start module pulls the packaged runtime dependencies
+# (numpy among them).  Without them the subprocess fails before it can say
+# anything about path precedence, so run this only where they are installed.
+pytest.importorskip("numpy")
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 
