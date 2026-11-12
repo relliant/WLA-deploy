@@ -460,18 +460,21 @@ fresh relocated Thor installation, not a post-publication attachment-byte verifi
 ## 6. Thor GR00T client
 
 Follow the concise [README install flow](../README.md#install) to download, extract and install the
-recorded private Release. The recorded identity is Release
-[`gr00t-client-v1.0.0-834472eaa071`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-834472eaa071),
-archive `gr00t-client-1.0.0-834472eaa071.tar.gz`, and deployment source
-`ca958ceef0a0e222252a649b7c9eaa609f08d645`. Local release records describe a top-level
-`gr00t-client/` directory containing exactly five client/runtime wheels, `requirements.txt`, and a
-v2 `wheel-receipt.json`.
+recorded private Release. The current identity is Release
+[`gr00t-client-v1.0.0-0bacead0d0c3`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-0bacead0d0c3),
+archive `gr00t-client-1.0.0+0bacead0d0c3.tar.gz` (SHA-256
+`072050e2b3fe9da621b13e1c7204881a71201299e91529c3656f06106d8bc9e9`), and deployment source
+`9ecc8823eb99df89abec19934d959fd248821c09`. It supersedes
+`gr00t-client-v1.0.0-834472eaa071`, whose `md_wla_gr00t_runtime` wheel put its own package directory
+first on `sys.path`; that directory contains a regular `gr00t` package, so it shadowed the installed
+NVIDIA `gr00t` and `gr00t.policy` could not be imported. Only that wheel changed; the other four are
+byte-identical. The archive has a top-level `gr00t-client/` directory containing exactly five
+client/runtime wheels, `requirements.txt`, and a v2 `wheel-receipt.json`.
 
-The repository is private and requires an authorized account. This documentation update could not
-resolve GitHub DNS and therefore did **not** verify that the attachment is currently available. That
-is an unverified live-attachment state, not evidence that the archive is absent. If an authorized
-account cannot see it, contact the maintainer rather than substituting another package. An
-authorized workstation may download the recorded archive and checksum and transfer them to Thor;
+The repository is private and requires an authorized account. The archive, its `.sha256` sidecar and
+`thor-acceptance.json` were re-downloaded after publication and matched the built bytes. If an
+authorized account cannot see the release, contact the maintainer rather than substituting another
+package. An authorized workstation may download the archive and checksum and transfer them to Thor;
 do not copy credentials to Thor.
 
 Keep the matching repository checkout because entrypoints, helpers and viewer are not all packaged.
@@ -482,11 +485,14 @@ because it overlaps those packaged modules. Dependencies still resolve from the 
 the archive is not a complete offline mirror. Maintainer build and receipt details remain in
 [GR00T client release](gr00t_client_release.md).
 
-Historical evidence records aarch64 acceptance with Python 3.12.3 and uv 0.11.28: 22 installed
-distributions, dependency checking, 12 isolated imports, the documented `PolicyClient` and
-`run_inference_loop` smoke import, and entrypoint help. Separately, 24 focused installer tests passed
-on the build host. This is historical package/layout acceptance only; it does not verify today's
-private attachment, current Thor connectivity, GPU inference or hardware/robot operation.
+Current release acceptance records a fresh Thor aarch64 installation with Python 3.12.13 and uv
+0.11.28: 22 installed distributions, dependency checking, 12 isolated imports, the documented
+`PolicyClient` and `run_inference_loop` smoke import, and entrypoint help. Four pre-existing
+environments were preserved. Separately, 64 focused tests (installer, import-path and GR00T
+client/adapter/viewer/recorded-replay) passed on the build host; the import-path test is the
+regression guard for the `gr00t` shadowing this release fixes. This is package/layout acceptance
+only; it does not imply GPU inference or hardware/robot operation. The earlier
+`1.0.0+834472eaa071` acceptance used Python 3.12.3 and recorded the same distribution count.
 
 ## 7. GR00T model server
 

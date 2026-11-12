@@ -35,10 +35,15 @@ python scripts/run_entry.py gr00t_official_client.py \
 
 Thor uses an independent ordinary-wheel environment and does not use `PYTHONPATH`. Ordinary users
 install the formal private Release
-[`gr00t-client-v1.0.0-834472eaa071`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-834472eaa071),
+[`gr00t-client-v1.0.0-0bacead0d0c3`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-0bacead0d0c3),
 which contains five wheels, `requirements.txt`, and `wheel-receipt.json`; they do not need the four
-build source trees. The repository must be clean and checked out at the matching tag/source
-`ca958ceef0a0e222252a649b7c9eaa609f08d645` for the packaged code-identity check.
+build source trees. The repository must be checked out at the matching tag/source
+`9ecc8823eb99df89abec19934d959fd248821c09` for the packaged code-identity check; the identity covers
+`md_wla_common`/`md_wla_thor` runtime content only, so unrelated tracked edits elsewhere do not
+change it. The superseded `gr00t-client-v1.0.0-834472eaa071` left the runtime package directory first
+on `sys.path`; the `gr00t` package inside it then shadowed the installed NVIDIA `gr00t` and made
+`from gr00t.policy.server_client import PolicyClient` fail with `ModuleNotFoundError: No module named
+'gr00t.policy'`. Use the current release.
 
 Follow [Thor GR00T client installation](install.md#6-thor-gr00t-client) for the guarded authenticated
 download, external checksum verification, extraction to `runtime-deps/wheels/gr00t-client`, and

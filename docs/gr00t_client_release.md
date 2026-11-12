@@ -6,13 +6,17 @@ not need these four source trees; they install the resulting five-wheel director
 
 A successful build is not by itself permission to redistribute it. The approved formal delivery is
 the private GitHub Release
-[`gr00t-client-v1.0.0-834472eaa071`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-834472eaa071),
-built from deployment source `ca958ceef0a0e222252a649b7c9eaa609f08d645`. Its assets are
-`gr00t-client-1.0.0-834472eaa071.tar.gz` and the external
-`gr00t-client-1.0.0-834472eaa071.tar.gz.sha256`. Ordinary authenticated download, checkout,
-checksum, extraction, and installation instructions are in [Installation](install.md#6-thor-gr00t-client).
-Any newly rebuilt output remains a **local candidate** until separately approved; do not upload it
-or describe it as the published release.
+[`gr00t-client-v1.0.0-0bacead0d0c3`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-0bacead0d0c3),
+built from deployment source `9ecc8823eb99df89abec19934d959fd248821c09`. Its assets are
+`gr00t-client-1.0.0+0bacead0d0c3.tar.gz` (SHA-256
+`072050e2b3fe9da621b13e1c7204881a71201299e91529c3656f06106d8bc9e9`), the external
+`gr00t-client-1.0.0+0bacead0d0c3.tar.gz.sha256`, and `thor-acceptance.json`. Ordinary authenticated
+download, checkout, checksum, extraction, and installation instructions are in
+[Installation](install.md#6-thor-gr00t-client). It supersedes
+`gr00t-client-v1.0.0-834472eaa071`, which put the runtime package directory first on `sys.path`; the
+`gr00t` package there shadowed the installed NVIDIA client. Any newly rebuilt output remains a
+**local candidate** until separately approved; do not upload it or describe it as the published
+release.
 
 ## 1. Inputs and boundaries
 
@@ -57,10 +61,11 @@ done
 
 The v2 receipt records the actual source identities and content hashes used by the builder.
 `tracked_dirty` covers changes to tracked files only; use the separately recorded full worktree and
-untracked-file status as well, and never interpret unknown status as clean. If any source is dirty,
-retain that fact in the candidate evidence. Such a package may be useful for local validation but
-must not be described as a clean or formal release. Never substitute old cached wheels for the
-recorded source inputs.
+untracked-file status as well, and never interpret unknown status as clean. Dirty or untracked inputs
+do not by themselves block a release, but the receipt must retain that fact and the release notes
+must say it plainly. A package built this way is a content-fixed snapshot of what was actually
+compiled, not a claim that every upstream worktree was clean. Never substitute old cached wheels for
+the recorded source inputs.
 
 ## 3. Build a local candidate
 

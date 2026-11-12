@@ -181,7 +181,7 @@ python entrypoints/thor/md_wla_thor_start.py \
 | 当前 G1 手部服务、SDK 和运行环境 | 复用设备上的既有部署，无需下载或构建 |
 | WLA 桥接端 wheel | **已发布私有预发布包**，按下文下载，无需训练源码或自行构建 |
 | WLA 模型端 wheel | **已发布私有预发布包**；用于 Linux aarch64 / CPython 3.12 / NVIDIA Thor / CUDA 13，模型 bundle 另行提供 |
-| GR00T 精简客户端 | 已记录私有 Release，按下文下载；本次未重新下载核验其附件 |
+| GR00T 精简客户端 | 已发布私有 Release，按下文下载；发布后已重新下载并逐字节核对归档 |
 | GR00T GPU 服务端 | 获取固定版本的官方源码，按 x86 / Thor 分别安装 |
 | 模型 checkpoint、native/ONNX、site 配置 | 复用已有资产或由项目维护者提供，不随 Python 安装获得 |
 
@@ -306,24 +306,29 @@ source .venv-md-wla-thor-model-b0efc55e720b/bin/activate
 
 **① 客户端：下载已记录的私有 Release。**
 
-发布记录为 [`gr00t-client-v1.0.0-834472eaa071`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-834472eaa071)，
-配套源码 commit 为 `ca958ceef0a0e222252a649b7c9eaa609f08d645`。
-归档含 `gr00t-client/` 目录，内有五个 wheel、依赖清单和 receipt，不需要自行构建。
+当前发布为 [`gr00t-client-v1.0.0-0bacead0d0c3`](https://github.com/relliant/mondo-wla-deploy/releases/tag/gr00t-client-v1.0.0-0bacead0d0c3)，
+配套源码 commit 为 `9ecc8823eb99df89abec19934d959fd248821c09`。
+它取代 `gr00t-client-v1.0.0-834472eaa071`：旧 runtime wheel 会把自身包目录插到 `sys.path` 最前，
+该目录里的 `gr00t` 包会遮蔽已安装的 NVIDIA `gr00t`，导致 `gr00t.policy` 导入失败；新版本只改这一处，
+其余四个 wheel 与旧版逐字节相同。归档含 `gr00t-client/` 目录，内有五个 wheel、依赖清单和 receipt，不需要自行构建。
+归档 SHA-256 为 `072050e2b3fe9da621b13e1c7204881a71201299e91529c3656f06106d8bc9e9`，
+下载后请用随附的 `.sha256` 做外部校验。
 
 先安装 [GitHub CLI](https://cli.github.com/) 并使用有私有仓库权限的账号认证。
-**本次未重新下载核验 GR00T 附件**；以下命令依据已有发布记录。若该账号看不到发布或附件，先联系维护者，不用其他版本替代。
+若该账号看不到发布或附件，先联系维护者，不用其他版本替代。
 也可在授权工作站下载后传入归档及配套源码，不需要把凭据复制到 Thor。
 
 ```bash
 cd ~/md_wla_brainco
-git fetch origin tag gr00t-client-v1.0.0-834472eaa071
-git checkout --detach gr00t-client-v1.0.0-834472eaa071
+git fetch origin tag gr00t-client-v1.0.0-0bacead0d0c3
+git checkout --detach gr00t-client-v1.0.0-0bacead0d0c3
 mkdir -p runtime-deps/wheels
-gh release download gr00t-client-v1.0.0-834472eaa071 \
+gh release download gr00t-client-v1.0.0-0bacead0d0c3 \
   --repo relliant/mondo-wla-deploy \
-  --pattern 'gr00t-client-1.0.0-834472eaa071.tar.gz' \
+  --pattern 'gr00t-client-1.0.0+0bacead0d0c3.tar.gz*' \
   --dir runtime-deps/wheels
-tar -xzf runtime-deps/wheels/gr00t-client-1.0.0-834472eaa071.tar.gz -C runtime-deps/wheels
+(cd runtime-deps/wheels && sha256sum -c 'gr00t-client-1.0.0+0bacead0d0c3.tar.gz.sha256')
+tar -xzf 'runtime-deps/wheels/gr00t-client-1.0.0+0bacead0d0c3.tar.gz' -C runtime-deps/wheels
 uv python install 3.12
 uv run --no-project --python 3.12 python src/md_wla_deploy_kit/gr00t_client_environment.py \
   --output runtime-deps/wheels/gr00t-client --install-only \
