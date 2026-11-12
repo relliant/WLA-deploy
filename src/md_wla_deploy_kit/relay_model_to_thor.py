@@ -194,12 +194,22 @@ def estimate_bundle_bytes(checkpoint_bytes):
 
 
 def episode_waiver(normalization):
-    """Return the waiver hash a bundle needs, or None when it carries episodes."""
+    """Return the waiver hash a bundle needs, or None when it needs none.
+
+    The waiver exists only for the native descriptor's legacy episode-metadata
+    exception. A descriptor that declares its training episodes needs no waiver,
+    and a family with a self-describing descriptor (for example the tail-hands
+    recipe, which publishes ranges rather than per-episode provenance) is accepted
+    by the installed loader as-is. A descriptor that *does* publish an identity
+    hash must publish a usable one.
+    """
     if not isinstance(normalization, dict):
         raise RelayError('bundle', 'normalization.json must be a JSON object')
-    if 'train_source_episode_ids' in normalization:
+    if normalization.get('train_source_episode_ids'):
         return None
-    statistics_hash = normalization.get('statistics_hash')
+    if 'statistics_hash' not in normalization:
+        return None
+    statistics_hash = normalization['statistics_hash']
     if not isinstance(statistics_hash, str) or len(statistics_hash) != 64:
         raise RelayError('bundle', 'normalization.json has no usable statistics_hash')
     return statistics_hash
@@ -893,6 +903,10 @@ def export_arguments(args, work_dir, bundle_dir, model_config, code):
         arguments.append('--adapter-dirty')
     if args.allow_dirty_training_source:
         arguments.extend(['--allow-dirty-source', args.allow_dirty_training_source])
+    if args.architecture_environment:
+        # The switches the checkpoint was trained under travel with the bundle, so
+        # the service applies this declaration instead of guessing a family's set.
+        arguments.extend(['--architecture-environment', args.architecture_environment])
     return arguments
 
 
@@ -1040,7 +1054,9 @@ def run_smoke(args, release):
 
 def build_receipt(args, release, bundle_report, selection_report, smoke_report,
                   delivery=None):
-    waiver_view = {'statistics_hash': bundle_report['statistics_hash']}
+    waiver_view = {}
+    if bundle_report['statistics_hash'] is not None:
+        waiver_view['statistics_hash'] = bundle_report['statistics_hash']
     if bundle_report['has_episode_ids']:
         waiver_view['train_source_episode_ids'] = True
     waiver = episode_waiver(waiver_view)
@@ -1311,6 +1327,10 @@ def parse_arguments(argv=None):
                         help='compatibility flag; unchecked new exports always use adapter_dirty')
     parser.add_argument('--allow-dirty-training-source',
                         help='asset identity (SHA-256) approving a dirty training checkpoint')
+    parser.add_argument('--architecture-environment',
+                        help='architecture switches the checkpoint was trained under, as '
+                             'KEY=value,KEY=value; recorded in the bundle manifest and applied '
+                             'at service start; omitted records the package default')
     parser.add_argument('--oss-auth-file', default=DEFAULT_OSS_AUTH,
                         help='credential file on the exporting host (values are never printed)')
     parser.add_argument('--bucket', default=DEFAULT_OSS_BUCKET)
@@ -1411,6 +1431,7 @@ def main(argv=None):
                               'adapter_source': args.adapter_source,
                               'backbone_config': args.backbone_config,
                               'construction_mode': 'bundle',
+                              'architecture_environment': args.architecture_environment,
                               'source_dirty': None,
                               'source_identity_checked': False,
                               'sync_source': args.sync_source,

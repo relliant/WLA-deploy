@@ -66,3 +66,5 @@ assets/
 !/tests/deploy_kit/
 /tests/deploy_kit/*
 !/tests/deploy_kit/test_wla_environment.py
+/docs/job90003_analysis/Job90003_G1_Revo2_RTC_Handoff_20261112/
+/Job90003_G1_Revo2_RTC_Handoff_20261112.zip

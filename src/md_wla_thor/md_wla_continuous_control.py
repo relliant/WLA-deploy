@@ -254,7 +254,7 @@ def viewer_counters(pump, sink, hands):
 
 def publish_viewer_sample(
     viewer, source, hands, row, now, counters=None, *, pump=None,
-    publication_paused=False,
+    publication_paused=False, contract=None,
 ):
     """Push one coherent sample into the read-only store.
 
@@ -304,7 +304,7 @@ def publish_viewer_sample(
         target_fields = body_target_fields(getattr(source, 'sensors', None), now)
         responses = getattr(pump, 'responses', None)
         response = responses[-1] if responses else None
-        canonical = canonical_body_row(response, now, row)
+        canonical = canonical_body_row(response, now, row, contract=contract)
         body_samples = getattr(getattr(source, 'sensors', None), 'body', None)
         viewer.store.update(
             body_q=body_q, body_dq=body_dq,
@@ -542,7 +542,8 @@ def run(args, *, selection, refresh_clock):
             # Token publication and hand heartbeats keep their own cadence.
             if viewer is not None and now >= next_viewer_ns:
                 publish_viewer_sample(viewer, source, hands, latest_viewer_row, now,
-                                      viewer_counters(pump, sink, hands), pump=pump)
+                                      viewer_counters(pump, sink, hands), pump=pump,
+                                      contract=selection.contract)
                 next_viewer_ns = now + 50_000_000
             if now - last_health >= SECOND_NS:
                 last_health = now

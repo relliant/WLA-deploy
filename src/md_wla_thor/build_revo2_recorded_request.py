@@ -32,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.append(str(HERE))
 
-from md_wla_thor.wla.wla_model_selection import CONTRACT_BY_SCHEMA  # noqa: E402
+from md_wla_thor.wla.wla_model_selection import contract_for_bundle  # noqa: E402
 
 from md_wla.data.revo2_native import legal_anchors  # noqa: E402
 from md_wla.data.video import nearest_history_selection, read_video_frames  # noqa: E402
@@ -73,8 +73,10 @@ def build(view: Path, bundle: Path, episode: int, output: Path) -> dict:
     states4, times4 = states[indices], grid_ns[indices]
     task_text = record["task"]["instruction"]
     bundle_manifest = json.loads((bundle / "bundle.json").read_text())
+    codec = json.loads((bundle / "codec.json").read_text())
     try:
-        contract = CONTRACT_BY_SCHEMA[bundle_manifest["schema"]]
+        # Both Revo2 codecs share the v1/v2 schemas, so the codec name decides.
+        contract = contract_for_bundle(bundle_manifest["schema"], codec["name"])
     except (KeyError, TypeError) as exc:
         raise ValueError("bundle has no supported schema") from exc
     if contract.name != "revo2":

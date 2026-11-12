@@ -135,16 +135,17 @@ Torch CPU 线程默认 4，可用 `MD_WLA_TORCH_NUM_THREADS` 调整。监控取�
 
 | 字段 | 形状 | 含义 |
 | --- | --- | --- |
-| `motion` | 30 × 64 | 身体 latent token |
-| `left_radians` | 30 × 6 | 左手六通道，`[0,1]` |
-| `right_radians` | 30 × 6 | 右手六通道，`[0,1]` |
+| `motion` | `valid_steps` × 64 | 身体 latent token |
+| `left_radians` | `valid_steps` × 6 | 左手六通道，`[0,1]` |
+| `right_radians` | `valid_steps` × 6 | 右手六通道，`[0,1]` |
 | `anchor_ns` | int | 计划起点 |
 | `valid_until_ns` | int | 固定等于 `anchor + 1 s` |
 | `plan_id` / `history_id` / `bundle_id` | str | 身份校验 |
 | `receipt` | dict | 模型与 bundle 的收据 |
 | `status` | str | 必须为 `ok` |
 
-30 行对应 **30 Hz、1 秒**的计划窗口。`valid_until_ns` 不是建议值：接收端会话要求它
+`valid_steps` 由所选契约声明：native 是 30 行（30 Hz），tail-hands 是 50 行（50 Hz），
+两者都是 **1 秒**的计划窗口。`valid_until_ns` 不是建议值：接收端会话要求它
 精确等于 `anchor + 1 s`，不等就拒绝整份计划。
 
 ---
@@ -284,17 +285,18 @@ hands  = clip((source[:30, 64:] + 1) / 2, 0, 1)    # [-1,1] → [0,1]
 旧二进制仍按原参数判断年龄；启动器继续传递旧站点值，避免其意外退回默认 500 ms。
 Thor 的 `STOP` 不停止机器人——停止信息没有被读取，停发也不会让新版 G1 因年龄而回退。
 
-### 6.3 节拍：30 Hz 行，50 Hz 发
+### 6.3 节拍：每个计划一秒的行数由契约声明
 
-| 量 | 值 |
-| --- | --- |
-| 计划行密度 | 30 行/秒（`valid_until = anchor + 1 s`，30 行） |
-| 发送节拍 | 50 Hz（20 ms，`CONTROL_PERIOD_NS`） |
-| 行选择 | `index = (now - anchor) × 30 // 1 s` |
-| 结果 | **每行被发送约 1.67 次** |
+| 量 | native | tail-hands |
+| --- | --- | --- |
+| 计划行密度 | 30 行/秒（`valid_until = anchor + 1 s`） | 50 行/秒（同一秒窗口） |
+| 发送节拍 | 50 Hz（20 ms，`CONTROL_PERIOD_NS`） | 50 Hz（20 ms） |
+| 行选择 | `index = (now - anchor) × 30 // 1 s` | `index = (now - anchor) × 50 // 1 s` |
+| 结果 | **每行被发送约 1.67 次** | 每行约发送 1 次 |
 
-行网格是绝对的：换计划不会重置发送节拍。`index ≥ 30` 时不出包
-（`expired_rows += 1`），而不是重播最后一行。
+行数和频率来自所选契约的 `valid_steps` / `control_hz`，不是写死的 30；两个值都写进
+`launch.json` 的 selection 记录。行网格是绝对的：换计划不会重置发送节拍。
+`index ≥ valid_steps` 时不出包（`expired_rows += 1`），而不是重播最后一行。
 
 ---
 

@@ -57,8 +57,13 @@ def load_runtime(bundle_dir):
     serving = serving_contract(bundle_dir)
     policy_type = serving.policy_server_class
     if serving.name == 'revo2':
-        from md_wla_thor.wla.md_wla_revo2_prompt import training_prompt_policy_class
-        policy_type = training_prompt_policy_class(policy_type)
+        from md_wla_thor.wla.md_wla_revo2_prompt import (
+            prompt_header_for_bundle, training_prompt_policy_class,
+        )
+        # The header belongs to the checkpoint's codec: the native recipe uses the
+        # installed collator, the tail-hands recipe its own declared header.
+        policy_type = training_prompt_policy_class(
+            policy_type, header=prompt_header_for_bundle(bundle_dir))
     if diagnostics_enabled(os.environ):
         policy_type = diagnostic_policy_class(
             policy_type, action_masks=serving.contract_module.action_masks)

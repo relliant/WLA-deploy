@@ -82,6 +82,9 @@ def main(argv=None):
                         help='the exporter tree has uncommitted modifications')
     parser.add_argument('--allow-dirty-source',
                         help='asset identity (SHA-256) the operator reviewed')
+    parser.add_argument('--architecture-environment',
+                        help='architecture switches the checkpoint was trained under, as '
+                             'KEY=value,KEY=value; omitted records the package default')
     args = parser.parse_args(argv)
     if re.fullmatch(r'[0-9a-f]{40}', args.adapter_source) is None:
         parser.error('--adapter-source must be a full 40-character Git SHA')
@@ -92,12 +95,15 @@ def main(argv=None):
     if args.allow_dirty_source:
         approved_identity = approve_dirty_source(args.checkpoint, args.allow_dirty_source)
     from md_wla.cli.export_revo2_bundle import export_revo2_bundle
+    from md_wla.deploy.revo2.bundle import parse_architecture_environment
 
     manifest = export_revo2_bundle(args.checkpoint, args.output,
                                    adapter_source=args.adapter_source,
                                    adapter_dirty=args.adapter_dirty,
                                    model_config=args.model_config,
-                                   backbone_config=args.backbone_config)
+                                   backbone_config=args.backbone_config,
+                                   architecture_environment=parse_architecture_environment(
+                                       args.architecture_environment))
     if manifest.get('schema') != 'g1.revo2.bundle.v2':
         raise SystemExit('exporter did not produce g1.revo2.bundle.v2')
     if 'backbone/config.json' not in manifest.get('files', {}):
@@ -111,6 +117,7 @@ def main(argv=None):
                       'backbone_revision': manifest['backbone_revision'],
                       'adapter_source': manifest['adapter_source'],
                       'adapter_dirty': manifest['adapter_dirty'],
+                      'architecture_environment': manifest['architecture_environment'],
                       'dirty_revo2_training_source_asset_identity': approved_identity},
                      indent=2))
     return 0

@@ -194,20 +194,19 @@ def torch_num_threads(environment):
 
 
 def architecture_environment(selection, environment):
+    """Apply exactly the architecture switches the bundle declares.
+
+    There is no grammar, whitelist or conflict check here: the declaration is part
+    of the manifest and therefore of the bundle identity, and the installed loader
+    has already verified the checkpoint against it. Values are opaque strings, so a
+    family may carry switches this repository has never seen (for example a
+    diagnostic blend of ``1.0``) without a code change.
+    """
     environment = dict(environment)
     architecture = selection.manifest.get('architecture_environment')
     if not isinstance(architecture, dict) or not architecture:
         raise ValueError('Bundle must declare its architecture environment')
-    undeclared = {key for key in environment if key.startswith('MD_WLA_DIAGNOSTIC_')} - set(architecture)
-    if undeclared:
-        raise ValueError('Undeclared model diagnostic overrides: ' + ', '.join(sorted(undeclared)))
-    for key, value in architecture.items():
-        if (not isinstance(key, str) or not key.startswith('MD_WLA_DIAGNOSTIC_')
-                or not isinstance(value, str) or value not in ('0', '1')):
-            raise ValueError('Invalid bundle architecture environment')
-        if key in environment and environment[key] != value:
-            raise ValueError('Conflicting architecture environment: ' + key)
-        environment[key] = value
+    environment.update(architecture)
     # Preserve explicit accepted kernel/device configuration; require the normal
     # fast-kernel preflight by default, not a precision or model-route override.
     environment.setdefault('MD_WLA_REQUIRE_QWEN35_FAST_KERNELS', '1')

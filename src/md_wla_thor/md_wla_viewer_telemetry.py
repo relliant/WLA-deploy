@@ -58,13 +58,23 @@ def accepted_body_targets(raw, joint_names, received_ns, map_timestamp):
     return result
 
 
-def canonical_body_row(response, now_ns, row=None):
+def canonical_body_row(response, now_ns, row=None, *, contract=None):
     """Select the current row of an accepted plan's optional raw diagnostic.
 
     This never changes BoundPlan or the binary control packet. No payload, an
-    expired plan, or a failed extraction stays visibly unavailable.
+    expired plan, or a failed extraction stays visibly unavailable. ``contract``
+    supplies the plan's row count and rate; a contract whose action layout does not
+    occupy the canonical body slice reports the diagnostic as unsupported instead
+    of reading slots that belong to something else.
     """
+    steps = getattr(contract, 'valid_steps', 30)
+    hz = getattr(contract, 'control_hz', 30)
     unavailable = {'reason': 'model service did not provide canonical body'}
+    # The diagnostic slice is the native layout's body block. A codec that places
+    # its hands elsewhere leaves [78,107] masked zero, so those values would be
+    # padding rather than a body pose.
+    if getattr(contract, 'codec', '') == 'g1-revo2-motion64-hands12-tail-v1':
+        return {'reason': 'canonical body diagnostics are unavailable for this contract'}
     if not isinstance(response, Mapping):
         return unavailable
     diagnostic = response.get('canonical_body')
@@ -77,12 +87,12 @@ def canonical_body_row(response, now_ns, row=None):
     if (type(anchor) is not int or type(deadline) is not int
             or not anchor <= now_ns < deadline):
         return {'reason': 'canonical plan expired or not yet current'}
-    index = (now_ns - anchor) * 30 // 1_000_000_000
+    index = (now_ns - anchor) * hz // 1_000_000_000
     if row is not None:
         if row.get('plan_id') != response.get('plan_id'):
             return {'reason': 'canonical plan does not match the emitted token'}
         index = row.get('index')
-    if (type(index) is not int or not 0 <= index < 30
+    if (type(index) is not int or not 0 <= index < steps
             or diagnostic.get('schema') != 'md_wla.canonical_body.diagnostic.v1'
             or diagnostic.get('canonical_slice') != [78, 107]
             or diagnostic.get('representation') != 'raw_canonical_model_output_before_decode'):

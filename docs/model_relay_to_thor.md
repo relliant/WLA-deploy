@@ -41,6 +41,7 @@ CHECKPOINT='/data/nas_ray/home/allen.he/md_wla_revo2_runs/<run>/checkpoints/step
 - `--thor-root` 使用当前项目根，不使用旧部署根。它需要 `releases/`、当前 `entrypoints/thor/` 和固定模型环境 `.venv-md_wla-thor`。
 - **默认不同步训练源码，也不校验源码身份**，直接使用 H100 现有源码目录；不要求它是 Git checkout。新导出沿用 `CODE_REVISION` 中的声明版本，不将其视为已验证的 Git HEAD。
 - `--backbone-config` 默认是 H100 训练树中的 `configs/deploy/export_model/config.json`，必须与目标模型匹配。更换训练根或 backbone 时显式传正确远端绝对路径。只有新导出/v1 迁移使用它。
+- `--architecture-environment 'KEY=value,KEY=value'` 可选：声明 checkpoint 训练时使用的架构开关（例如 `MD_WLA_DIAGNOSTIC_BLOCK0_QK_NORM_BLEND=1.0`）。省略时记录包内默认集合；声明值写进 `bundle.json`、参与 bundle 身份，服务启动时原样应用。没有白名单，也不与本地常量比较。
 
 只想预览时，在相同命令末尾加 `--dry-run`：不连接主机、不读凭据、不上传或下载，也不查询本地或远端 Git。未提供的版本元数据保持为空。
 
@@ -65,6 +66,8 @@ CHECKPOINT='/data/nas_ray/home/allen.he/md_wla_revo2_runs/<run>/checkpoints/step
 | 兼容旧命令 | `--no-sync-source` 仍接受；与 `--sync-source` 互斥 |
 | 只交付、不操作服务 | 本来就是默认行为，`--stage-only` 仅为兼容保留 |
 | 启动 legacy v1 release | 生成启动命令时需显式 `--model-path`；v2 自包含，不允许外部 backbone |
+| 非默认训练开关的 checkpoint | 导出时传 `--architecture-environment`；生成的启动命令不再注入任何环境，服务按 manifest 声明应用 |
+| Revo2 tail-hands codec | 同一 v2 schema，`codec.json` 名为 `g1-revo2-motion64-hands12-tail-v1`；契约从 bundle 读取，50 行 @ 50 Hz，无需额外参数 |
 
 ### 源码不做身份校验，保留版本元数据
 

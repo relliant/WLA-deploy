@@ -81,10 +81,11 @@ sudo journalctl -u revo2-physical-agent.service -b -n 30 -f
 
 ## 可选 RTC 前缀条件
 
-`--rtc` 默认关闭；关闭同样是 checkpoint 训练过的无前缀模式。仅用于声明 `rtc-training-v3` 的 bundle；缺少 rtc 配置时显式启用会在建立会话前报错，不静默降级。
+`--rtc` 默认关闭；关闭同样是 checkpoint 训练过的无前缀模式。只用于在 `resolved_config` 里声明了 `rtc` 的 bundle（`rtc-training-v3` 以秒声明边界，`rtc-training-v2` 直接以整数步声明）；没有 rtc 配置时显式启用会在建立会话前报错，不静默降级。
 
-- 服务端没有独立开关，语义由加载的 bundle 决定；发送器和服务必须选同一 bundle。
+- 服务端没有独立开关，语义由加载的 bundle 决定；发送器和服务必须选同一 bundle。回执里的 `rtc_version` / `rtc_prefix_steps` 就是加载到的版本和归一后的步数范围。
 - 将上一计划尚未执行的行作为前缀。目标 10 行，限制在 checkpoint 的训练范围内；`pick_block_rtc_1105` 的范围为 6–18 行。剩余不足目标时使用实际剩余行；少于最小值时该请求不带前缀。
+- 行数和控制频率来自所选契约（native 30 行 @ 30 Hz，tail-hands 50 行 @ 50 Hz），不再固定成 30。
 - 不改变 permits、p/P、恢复隔离、停止和计划从观测时刻起 1 秒的有效期。
 
 现场启动按 README 的 WLA 发送命令追加 `--rtc`。该命令仍可驱动身体和手部，不能当无动作测试。

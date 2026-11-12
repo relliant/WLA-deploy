@@ -222,10 +222,11 @@ class PlanSession:
                 raise BridgeError("response plan is future or expired")
             validate_receipt(response.get("receipt"), self.selection)
             # Validate/copy ALL rows and both hands before making any row selectable.
+            steps = self.selection.contract.valid_steps
             plan = BoundPlan(binding, deadline,
-                             matrix(response.get("motion"), 30, 64, "motion"),
-                             matrix(response.get("left_radians"), 30, 6, "left_radians"),
-                             matrix(response.get("right_radians"), 30, 6, "right_radians"))
+                             matrix(response.get("motion"), steps, 64, "motion"),
+                             matrix(response.get("left_radians"), steps, 6, "left_radians"),
+                             matrix(response.get("right_radians"), steps, 6, "right_radians"))
             self.pending, self.active_plan = None, plan
             return plan
         except (BridgeError, TypeError, KeyError) as error:
@@ -240,14 +241,16 @@ class PlanSession:
             plan = self.active_plan
             if plan is None:
                 return None
-            # The plan is exactly its own 30 rows: one second at 30 Hz. A tick
-            # past row 29 has nothing legitimate to send, so it yields no row
-            # instead of replaying the final one. The controller keeps standing
-            # on its local reference while it waits for a newer plan.
-            index = (now - plan.binding.anchor_ns) * 30 // SECOND_NS
+            # The plan is exactly its own one-second window of rows: 30 at the
+            # native 30 Hz, 50 for the tail-hands recipe. A tick past the last row
+            # has nothing legitimate to send, so it yields no row instead of
+            # replaying the final one. The controller keeps standing on its local
+            # reference while it waits for a newer plan.
+            contract = self.selection.contract
+            index = (now - plan.binding.anchor_ns) * contract.control_hz // SECOND_NS
             if index < 0:
                 raise BridgeError("tick precedes plan anchor")
-            if index >= 30:
+            if index >= contract.valid_steps:
                 self.expired_rows += 1
                 return None
             return Tick(plan.binding.request_id, index, plan.motion[index],
@@ -283,6 +286,7 @@ def capture_plan(session, *, now_ns=time.monotonic_ns,
     plan = session.active_plan
     if plan is None:
         return rows
+    period = session.selection.contract.control_period_ns
     anchor = plan.binding.anchor_ns
     try:
         now = now_ns()
@@ -290,8 +294,7 @@ def capture_plan(session, *, now_ns=time.monotonic_ns,
         # record this first read so a later read cannot conceal a rollback.
         if session.select(now) is None:
             return rows
-        target = anchor + max(0, (now - anchor + CONTROL_PERIOD_NS - 1)
-                              // CONTROL_PERIOD_NS) * CONTROL_PERIOD_NS
+        target = anchor + max(0, (now - anchor + period - 1) // period) * period
         while session.active_plan is plan and not session.closed:
             now = now_ns()
             session.select(now)  # includes expiry and backwards-clock guards
@@ -315,7 +318,7 @@ def capture_plan(session, *, now_ns=time.monotonic_ns,
                              packet_hex=packet.hex(), left_radians=list(tick.left_radians),
                              right_radians=list(tick.right_radians)))
             session.next_frame_index += 1
-            target = anchor + ((checked_now - anchor) // CONTROL_PERIOD_NS + 1) * CONTROL_PERIOD_NS
+            target = anchor + ((checked_now - anchor) // period + 1) * period
     except BaseException as error:
         session.abort(type(error).__name__)
         raise

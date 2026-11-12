@@ -37,11 +37,19 @@ from md_wla_thor.md_wla_live_control import BodyPlanStream, ClockMapping, Memory
 
 
 # Deployment prefix policy. The reference RTC30 closed-loop evaluation replans
-# every 10 rows (3 Hz at 30 Hz control) and committed exactly those 10 rows, which
-# is inside the 6..18 rows rtc-training-v3 sampled. Training sampled that whole
-# range uniformly, so both ends are hard bounds: the checkpoint's own
-# min/max_prefix_seconds bound this constant, which is never exceeded by it.
+# every 10 rows (3 Hz at 30 Hz control) and committed exactly those 10 rows. The
+# checkpoint's own min/max prefix bound is a hard upper limit on this constant;
+# both RTC dialects (seconds for rtc-training-v3, steps for rtc-training-v2) are
+# normalised to row counts by the serving contract.
 RTC_PREFIX_ROWS = 10
+
+
+class _CodecNameContract:
+    """Narrow adapter from Thor's selection contract to the RTC encoder API."""
+    __slots__ = ('codec_name',)
+
+    def __init__(self, codec_name):
+        self.codec_name = codec_name
 
 
 def rtc_prefix_limit(selection):
@@ -62,45 +70,61 @@ def rtc_prefix_limit(selection):
     return None if policy is None else (policy.min_prefix_steps, policy.max_prefix_steps)
 
 
-def plan_prefix_rows(plan, anchor_ns, limit):
+def plan_prefix_rows(plan, anchor_ns, limit, *, contract=None):
     """Rows of the active plan still to be executed when the next chunk anchors.
 
     ``offset`` is the model-time gap between the two chunks: the new chunk starts
     where the old one has already elapsed, and the row the old plan would emit
     next is the new chunk's first row. Returns the committed slice and the row
     offset, or None when nothing contiguous remains.
+
+    Rows and rate come from the selected contract: the native 30 Hz plan holds 30
+    rows, the tail-hands plan 50. ``contract=None`` keeps the native grid for
+    callers that only exercise the arithmetic.
     """
     if plan is None or limit is None:
         return None
+    steps = getattr(contract, 'valid_steps', 30)
+    hz = getattr(contract, 'control_hz', 30)
     # Round to the nearest row, like the reference evaluator's latency index: the
     # new chunk's first row is the old plan's row at the same absolute instant, so
     # this offset is a grid difference, not an "elapsed rows" count. Capture
     # jitter around the 3 Hz replan grid must not shift the prefix by one row.
     delta = anchor_ns - plan.binding.anchor_ns
-    offset = math.floor(delta * 30 / SECOND_NS + 0.5)
+    offset = math.floor(delta * hz / SECOND_NS + 0.5)
     floor, ceiling = limit
-    length = min(RTC_PREFIX_ROWS, ceiling, 30 - offset)
-    # A plan that has run past 30-floor rows leaves too little committed motion
-    # for even the shortest prefix training sampled. Sending it anyway would
-    # condition on a length the checkpoint never saw, so replan unconditioned
-    # instead and let this chunk stand on its own.
+    length = min(RTC_PREFIX_ROWS, ceiling, steps - offset)
+    # A plan that has run past the last usable row leaves too little committed
+    # motion for even the shortest prefix training sampled. Sending it anyway
+    # would condition on a length the checkpoint never saw, so replan
+    # unconditioned instead and let this chunk stand on its own.
     if offset < 0 or length < floor:
         return None
     return offset, length
 
 
-def attach_rtc_prefix(request, plan, limit):
+def attach_rtc_prefix(request, plan, limit, *, contract=None):
     """Add the RTC prefix fields to a prepared request, in the served wire form."""
     if 'rtc_prefix_length' in request or 'rtc_prefix_actions' in request:
         raise BridgeError('prepared request already carries RTC prefix fields')
-    rows = plan_prefix_rows(plan, request['anchor_ns'], limit)
+    rows = plan_prefix_rows(plan, request['anchor_ns'], limit, contract=contract)
     if rows is None:
         return request
     offset, length = rows
     from md_wla.deploy.revo2.contract import encode_rtc_prefix
+    # The Thor selection contract calls this field ``codec`` while the bundle
+    # contract consumed by the encoder calls it ``codec_name``. Keep that package
+    # boundary explicit rather than making either contract impersonate the other.
+    encoder_contract = contract
+    if contract is not None and not hasattr(contract, 'codec_name'):
+        codec_name = getattr(contract, 'codec', None)
+        if codec_name is None:
+            raise BridgeError('RTC contract does not declare a codec')
+        encoder_contract = _CodecNameContract(codec_name)
     prefix = encode_rtc_prefix(plan.motion[offset:offset + length],
                                plan.left_radians[offset:offset + length],
-                               plan.right_radians[offset:offset + length], length=length)
+                               plan.right_radians[offset:offset + length], length=length,
+                               contract=encoder_contract)
     # Wire form matches ``fixed_noise``: one explicit batch row.
     request.update(rtc_prefix_length=length,
                    rtc_prefix_actions=np.asarray(prefix)[np.newaxis].tolist())
@@ -148,7 +172,7 @@ class InferencePump:
             limit = rtc_prefix_limit(selection)
             if limit is None:
                 raise BridgeError(
-                    'RTC was explicitly enabled but this bundle declares no rtc-training-v3 policy')
+                    'RTC was explicitly enabled but this bundle declares no RTC policy')
             self.rtc_prefix_limit = limit
         if type(warmup_responses) is not int or not 0 <= warmup_responses <= 4:
             raise BridgeError('warmup responses must be an integer between 0 and 4')
@@ -311,7 +335,8 @@ class InferencePump:
             # prefix reflects what this process had actually committed at submit
             # time, not a plan accepted while the request was being built.
             if self.rtc_prefix_limit is not None:
-                attach_rtc_prefix(result, self.session.active_plan, self.rtc_prefix_limit)
+                attach_rtc_prefix(result, self.session.active_plan, self.rtc_prefix_limit,
+                                  contract=self.selection.contract)
             # Preparation owns its returned object; no caller mutates it
             # afterwards. Only this loop reserves or advances the session.
             self.session.begin(result, now_ns=now)
@@ -357,7 +382,8 @@ class InferencePump:
                 # replanning discontinuity from ordinary motion along a plan.
                 overlap = None
                 if previous is not None and now < previous.valid_until_ns:
-                    old_index = (now - previous.binding.anchor_ns) * 30 // SECOND_NS
+                    old_index = (now - previous.binding.anchor_ns) * self.selection.contract.control_hz // SECOND_NS
+                    old_index = min(old_index, self.selection.contract.valid_steps - 1)
                     overlap = math.dist(selected.motion, previous.motion[old_index])
                 self.coverage_deadline_ns = result['valid_until_ns']
                 stats = self.coverage_stats

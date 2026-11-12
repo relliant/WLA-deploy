@@ -119,9 +119,9 @@ def load_clock(path, evidence_path, *, robot_boot_id, thor_boot_id, now_ns):
     return mapping
 
 
-def row_start_ns(anchor_ns, index):
-    # ceil(index * 1e9 / 30), matching floor((now-anchor)*30/1e9).
-    return anchor_ns + (index * SECOND_NS + 29) // 30
+def row_start_ns(anchor_ns, index, hz=30):
+    # ceil(index * 1e9 / hz), matching floor((now-anchor)*hz/1e9).
+    return anchor_ns + (index * SECOND_NS + hz - 1) // hz
 
 
 def encode_v4_packet(token, frame_index, *, wla=None):
@@ -150,15 +150,23 @@ def encode_v4_packet(token, frame_index, *, wla=None):
     return packet
 
 
-def encode_leased_packet(plan, tick, frame_index, *, now_ns, clock, robot_boot_id, stop=False):
-    """Preserve the v4 payload; add strictly typed original-window metadata."""
+def encode_leased_packet(plan, tick, frame_index, *, now_ns, clock, robot_boot_id, stop=False,
+                         contract=None):
+    """Preserve the v4 payload; add strictly typed original-window metadata.
+
+    ``contract`` supplies the row count and rate of the served plan (30 rows at
+    30 Hz native, 50 at 50 Hz for the tail-hands recipe); the native grid is the
+    default for callers that predate selectable contracts.
+    """
+    steps = getattr(contract, 'valid_steps', 30)
+    hz = getattr(contract, 'control_hz', 30)
     session_identity(plan.binding.session_id)
     if len(identity(plan.binding.request_id, "plan_id").encode("utf-8")) > 256:
         raise BridgeError("native plan_id must fit 256 UTF-8 bytes")
     integer(frame_index, "frame_index")
     if type(stop) is not bool:
         raise BridgeError("stop must be boolean")
-    if tick.plan_id != plan.binding.request_id or not 0 <= tick.index < 30:
+    if tick.plan_id != plan.binding.request_id or not 0 <= tick.index < steps:
         raise BridgeError("tick does not belong to this plan")
     if not stop:
         clock.require(now_ns, robot_boot_id)
@@ -166,14 +174,14 @@ def encode_leased_packet(plan, tick, frame_index, *, now_ns, clock, robot_boot_i
             raise BridgeError("plan anchor precedes the measured clock-mapping interval")
         if plan.valid_until_ns != plan.binding.anchor_ns + SECOND_NS:
             raise BridgeError("original plan deadline was changed")
-        # The plan owns exactly its 30 rows. Nothing extends, repeats or retimes
+        # The plan owns exactly its own rows. Nothing extends, repeats or retimes
         # the last one: a gap simply publishes no token and the controller keeps
         # standing on its local reference until a newer plan arrives.
         if not plan.binding.anchor_ns <= now_ns < plan.binding.anchor_ns + SECOND_NS:
             raise BridgeError("cannot send an expired or future plan")
-        expected_index = (now_ns - plan.binding.anchor_ns) * 30 // SECOND_NS
-        if not 0 <= expected_index < 30 or tick.index != expected_index:
-            raise BridgeError("tick is not the current 30 Hz row")
+        expected_index = (now_ns - plan.binding.anchor_ns) * hz // SECOND_NS
+        if not 0 <= expected_index < steps or tick.index != expected_index:
+            raise BridgeError(f"tick is not the current {hz} Hz row")
     anchor = clock.convert(plan.binding.anchor_ns)
     # The clock map is frozen for the stream: a later mapping must never extend
     # the current plan's receiver deadline or alter its immutable metadata.
@@ -206,6 +214,8 @@ class BodyPlanStream:
             raise BridgeError("robot boot identity mismatch")
         self.session, self.clock, self.sink = session, clock, sink
         self.robot_boot_id = robot_boot_id
+        # The plan's row count and rate are properties of the served contract.
+        self.contract = getattr(getattr(session, 'selection', None), 'contract', None)
         self.next_frame = 0
         self.last_plan = self.last_tick = None
         self.closed = False
@@ -249,7 +259,8 @@ class BodyPlanStream:
             # the current row using the original observation anchor.
             frame = self.next_frame
             packet = encode_leased_packet(plan, tick, frame, now_ns=now,
-                                          clock=self.plan_clock, robot_boot_id=self.robot_boot_id)
+                                          clock=self.plan_clock, robot_boot_id=self.robot_boot_id,
+                                          contract=self.contract)
             checked = now_ns()
             self.clock.require(checked, self.robot_boot_id)
             self.plan_clock.require(checked, self.robot_boot_id)
