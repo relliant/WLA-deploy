@@ -25,19 +25,22 @@ CHECKPOINT='/data/nas_ray/home/allen.he/md_wla_revo2_runs/<run>/checkpoints/step
 **先完成 INSTALL。** 以下是现场运行步骤，不是安装验证：会连接设备，显式 permit 可授权动作。
 首次使用必须完成目标平台检查、支撑与急停准备；不要将工作站测试当作实机验收。
 日常操作统一为：**进入仓库 → `source` 激活对应环境 → `python` 执行入口脚本**。
-下面每个终端独立操作，路径和 IP 换成本站实际值。脚本会定位当前仓库源码，默认也从仓库读取资产与 site 配置；
-现有资产、site 或手部 runtime 在其他目录时，设置 `MD_WLA_ROOT` 指向该部署根，不需要复制或重建环境。
+下面每个终端独立操作，使用本站当前目录：Thor 为 `/home/nvidia/lsy/mondo-wla-deploy`，G1 为 `/home/unitree/lsy/mondo-wla-deploy`。
+脚本默认使用当前仓库的源码、资产与 site 配置。G1 的控制器、SONIC v1.1 模型及参考动作已复制到仓库 `assets/`，现场 `deploy/site.json` 也已迁移（DDS 网卡为 `eth0`，保留设备标识和关节增益）。日常会话无需设置 `MD_WLA_ROOT`，也无需访问旧手部 runtime。
+迁移其他设备时必须同时迁移其现场 site 配置，不能只复制资产；不要将本站网卡或串口标识直接用于其他机器人。
+命令中的地址是 **Thor/G1 数据面 IPv4**，不要直接替换成 SSH 管理地址。其他部署若将资产/site 放在仓库外，才用 `MD_WLA_ROOT` 显式覆盖。
 
 ### 1. Thor：选择模型（WLA / GR00T 二选一）
 
-**WLA · Thor 终端 1**：激活按 INSTALL 创建的版本化 GPU 模型环境，启动前台模型服务。
-模型 bundle 必须另行获取并验证；它不包含在模型软件归档中。
+**WLA · Thor 终端 1**：激活本站现有 GPU 模型环境 `.venv-md_wla-thor`，启动前台模型服务；无需重新安装环境。
+将 `releases/my-model/bundle` 替换为实际已交付的模型 bundle，终端 1 和终端 2 必须使用同一个 bundle。
+新机若按 INSTALL 创建了其他名称的环境，只替换激活路径；模型 bundle 不包含在模型软件归档中。
 
 ```bash
-cd ~/md_wla_brainco
-source .venv-md-wla-thor-model-b0efc55e720b/bin/activate
+cd /home/nvidia/lsy/mondo-wla-deploy
+source .venv-md_wla-thor/bin/activate
 python entrypoints/thor/launch_thor_model_service.py \
-  --root "${MD_WLA_ROOT:-$PWD}" --bundle releases/my-model/bundle \
+  --root "$PWD" --bundle "$PWD/releases/my-model/bundle" \
   --python "$(command -v python)"
 ```
 
@@ -50,19 +53,18 @@ python entrypoints/thor/launch_thor_model_service.py \
 **GR00T**：先按 [安装说明](docs/install.md) 准备匹配 checkpoint 的独立官方 policy server，
 确认服务监听 `127.0.0.1:5550`。GR00T 客户端环境不等于 GPU policy server，不能省略后者。
 
-### 2. G1：检查并启动前台会话
+### 2. G1：启动前台会话
 
 相机 publisher 须已配置、启动且就绪。本站 [手部部署说明](docs/md_wla_revo2_hand_control.md)记录
 `revo2-physical-agent.service` 已配置为系统级开机自启服务。正常流程直接复用，不重新构建、创建或重启执行器；实际观测不可用会由运行时等待或拒绝。
 纯身体运行时，G1 加 `--hand-mode disabled`，Thor 发送器加 `--no-permit-hand-actuation`。
 
-**G1 终端**：在系统环境中直接启动会话，无需切换手部环境。
-下面使用本站已记录的 G1 部署根；若现场路径不同，只替换 `MD_WLA_ROOT`。
-它指向既有资产、site 和手部 runtime，不改变系统服务配置。
+**G1 终端**：在系统环境中直接启动会话。policy source 使用同一个 Python，通过接口转发命令给常驻手部服务，不加载手部 SDK，也不需要独立手部环境。
+先清除旧终端可能遗留的路径覆盖，避免继续读取旧部署目录；不会改变常驻服务的环境或配置。
 
 ```bash
-cd ~/md_wla_brainco
-export MD_WLA_ROOT=/home/unitree/lsy/md_wla_deploy
+cd /home/unitree/lsy/mondo-wla-deploy
+unset MD_WLA_ROOT MD_WLA_G1_HAND_PYTHON
 source .venv-md-wla-g1-system/bin/activate
 python entrypoints/g1/md_wla_robot_session.py \
   --thor-address '<Thor数据面IPv4>'
@@ -80,7 +82,7 @@ python entrypoints/g1/md_wla_robot_session.py \
 WLA（bundle 与终端 1 相同）：
 
 ```bash
-cd ~/md_wla_brainco
+cd /home/nvidia/lsy/mondo-wla-deploy
 source .venv-md-wla-thor-bridge/bin/activate
 python entrypoints/thor/md_wla_thor_start.py \
   --bundle releases/my-model/bundle --instruction '<任务指令>' \
@@ -92,7 +94,7 @@ python entrypoints/thor/md_wla_thor_start.py \
 GR00T：
 
 ```bash
-cd ~/md_wla_brainco
+cd /home/nvidia/lsy/mondo-wla-deploy
 source .venv-md-wla-gr00t-client/bin/activate
 python entrypoints/thor/md_wla_thor_start.py \
   --instruction '<任务指令>' \
@@ -114,10 +116,10 @@ viewer 只读，不改变动作使能、暂停或交权流程，也不是执行�
 
 ### 示例：一次 WLA 双端启动
 
-假设两端源码均位于 `~/md_wla_brainco`；Thor 地址为 `192.168.123.222`，G1 为 `192.168.123.164`。
-Thor 的资产/site 在仓库内，模型环境已安装到 `.venv-md-wla-thor-model-b0efc55e720b`，已验证的模型放在 `releases/my-model/bundle`；
-G1 继续使用现有部署根 `/home/unitree/lsy/md_wla_deploy` 中的资产/site 和手部 runtime。
-**这些是示例配置，不代表 clone 自带环境、模型或手部 runtime。** 相机、常驻手部服务和安装验收须已完成。
+下面使用本站当前仓库路径和环境；示例数据面地址为 Thor `192.168.123.222`、G1 `192.168.123.164`，执行前按实际网络替换。
+Thor 模型环境为 `.venv-md_wla-thor`，将 `releases/my-model/bundle` 替换为实际已验证的模型；
+G1 使用仓库内已同步的控制资产，policy source 使用 `.venv-md-wla-g1-system`，手部执行器继续作为独立服务运行。
+**clone 不自带环境、模型或控制资产。** 以下命令用于已完成安装与资产同步的设备；相机、常驻手部服务和安装验收须已完成。
 
 <details>
 <summary>展开：三个终端的完整命令</summary>
@@ -125,8 +127,8 @@ G1 继续使用现有部署根 `/home/unitree/lsy/md_wla_deploy` 中的资产/si
 **① Thor 模型终端**（启动后保持打开，并完成前述模型就绪检查）：
 
 ```bash
-cd ~/md_wla_brainco
-source .venv-md-wla-thor-model-b0efc55e720b/bin/activate
+cd /home/nvidia/lsy/mondo-wla-deploy
+source .venv-md_wla-thor/bin/activate
 python entrypoints/thor/launch_thor_model_service.py \
   --root "$PWD" --bundle "$PWD/releases/my-model/bundle" --python "$(command -v python)"
 ```
@@ -134,8 +136,8 @@ python entrypoints/thor/launch_thor_model_service.py \
 **② G1 交互终端**（进入会话后按 `]`，确认站稳）：
 
 ```bash
-cd ~/md_wla_brainco
-export MD_WLA_ROOT=/home/unitree/lsy/md_wla_deploy
+cd /home/unitree/lsy/mondo-wla-deploy
+unset MD_WLA_ROOT MD_WLA_G1_HAND_PYTHON
 source .venv-md-wla-g1-system/bin/activate
 python entrypoints/g1/md_wla_robot_session.py \
   --thor-address 192.168.123.222
@@ -144,7 +146,7 @@ python entrypoints/g1/md_wla_robot_session.py \
 **③ Thor 发送终端**（确认站稳且双手可安全动作后执行）：
 
 ```bash
-cd ~/md_wla_brainco
+cd /home/nvidia/lsy/mondo-wla-deploy
 source .venv-md-wla-thor-bridge/bin/activate
 python entrypoints/thor/md_wla_thor_start.py \
   --bundle "$PWD/releases/my-model/bundle" \
@@ -217,8 +219,8 @@ uv venv --python /usr/bin/python3 --system-site-packages .venv-md-wla-g1-system
 uv pip install --python .venv-md-wla-g1-system/bin/python -r deploy/environments/g1-system.txt -e .
 ```
 
-**不需要重新构建 Revo2 wheel，也不需要另建手部环境。** 会话默认复用已有执行器及其配套手部解释器；
-健康客户端只依赖系统环境已安装的通信库。新 checkout 的 `MD_WLA_ROOT` 应指向现有资产/site/runtime 部署根，见 QUICKSTART。
+**不需要重新构建 Revo2 wheel，也不需要另建手部环境。** 会话默认通过 policy source 连接已有执行器；source 使用启动会话的系统环境，只依赖 `pyzmq` 和 `msgpack`，不借用执行器的 Python/SDK。
+常驻执行器保留自己的环境；维护用 `--hand-mode agent` 才需要另外配置手部运行环境。控制器、模型和参考动作需放在仓库对应资产目录，见 QUICKSTART 和下文资产说明。
 
 全新 G1 若没有系统 SDK、相机 publisher 或手部服务，应先完成 [平台准备](docs/install.md#4-g1-roles)。
 [Revo2 新机构建](docs/install.md#new-device-revo2-build-maintainers-only)只供维护者使用，不能代替当前服务或当作日常安装步骤。
@@ -380,8 +382,9 @@ Thor 后续使用已激活环境中的 `python`，不要用 `uv run` 重同步 x
 ### 5. 复用资产和本站配置
 
 新 checkout 不包含模型、native/ONNX、相机服务或设备 site 配置。
-当前 G1 继续使用已部署的资产/site/runtime；新设备所缺资产须由维护者提供，见 [资产与配置说明](docs/install.md#8-assets-and-site-configuration)。
-`MD_WLA_ROOT` 可以与源码目录分离，缺少运行资产不能靠再装一次 Python 依赖解决。
+本站 G1 已将兼容的现有资产复制到仓库：`assets/native-controller/`（含动态库）、`assets/sonic-v1_1/`（encoder、decoder 与匹配配置）和 `assets/sonic/reference/`。不要将旧 `deploy/g1/assets/sonic` 的 v1.0 模型改名冒充 v1.1。
+常驻手部服务保留原部署，不需要迁移其 runtime。自定义 site 配置可放在仓库 `deploy/site.json`；数据面地址也可由启动参数指定。
+新设备所缺资产须由维护者提供，见 [资产与配置说明](docs/install.md#8-assets-and-site-configuration)。仅在有意使用仓库外资产/site 时设置 `MD_WLA_ROOT`；缺少运行资产不能靠再装一次 Python 依赖解决。
 
 安装流程不连接机器人、不启动控制器或手部服务。运行准备、健康检查和现场验收见 QUICKSTART 与 [操作说明](docs/operations.md)。
 

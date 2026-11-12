@@ -369,7 +369,6 @@ def verify(package: Path) -> tuple[dict, dict]:
     generator_receipt = portable.load_json(generated / generator.RECEIPT)
     if (generator_receipt.get("schema") != GENERATOR_SCHEMA or
             generator_receipt.get("base_commit") != generator.BASE_COMMIT or
-            generator_receipt.get("lifecycle_patch_sha256") != sha256(generator.LIFECYCLE_PATCH) or
             generator_receipt.get("unified_patch_sha256") != sha256(generator.UNIFIED_PATCH) or
             generator_receipt.get("protocol_artifact") != {
                 "path": "src/revo2_control/sonic_contract.py",

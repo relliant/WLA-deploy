@@ -76,7 +76,7 @@ identity, and actuation checks. The following is a deployment command, **not par
 non-actuating validation performed here**:
 
 ```bash
-bash tools/gr00t_thor_live.sh \
+bash entrypoints/thor/gr00t_thor_live.sh \
   'Pick up the white block and place it on the blue plate.' 60
 ```
 

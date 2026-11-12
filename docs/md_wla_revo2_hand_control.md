@@ -32,10 +32,13 @@ runtime/hand/venv/bin/python -I -B tools/md_wla_hand_source.py \
 
 ```bash
 python3 -B src/md_wla_deploy_kit/revo2_unified_executor.py \
-  --source-root '<干净的895d45a源码根>' --output-root /tmp/revo2-unified-candidate
+  --source-root '<干净的636c2eb源码根>' --output-root /tmp/revo2-unified-candidate
 ```
 
-生成器核对 G1 基线哈希并依次应用 lifecycle、controller-ID removal 与 unified patch；输出为未提交、未安装、未启动候选。
+生成器核对 `636c2eb7`（即机器人当前运行、已含 lifecycle 与 ACK 关联修复的提交）的基线 blob，
+依次应用 controller-ID removal、unified patch 与双通道身份 patch；输出为未提交、未安装、未启动候选。
+在 `deploy/components/revo2-source.bundle` 上重新生成时，候选源码应与 G1
+`runtime/hand/revo2-sonic-integration` 的已部署工作树逐字节一致。
 
 ## 历史链路（以下原文已废弃，仅供事件追溯）
 

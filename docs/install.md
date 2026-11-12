@@ -141,17 +141,22 @@ Python environment only: it does not provide site identities, serial commissioni
 system-service installation, enablement, startup or physical acceptance.
 
 The repository tracks the source-only bundle `deploy/components/revo2-source.bundle` at commit
-`895d45a7f8945dc398b280cdee9ce4040f3bd8ff` (bundle SHA-256
-`69ec34286f496c29d3e8ec04063ae31c44b55447b722a2fc057ca944a331e95e`). On a networked matching
-G1, build the Revo2 wheel, download its locked physical wheelhouse, and install a new hand venv:
+`636c2eb7d56b66f208be72921bcffbd976005b88` (bundle SHA-256
+`2b6b45a1418f52ee149627895ed2324aa255dfdad41e2fee50027897cee6c3b6`). That commit is the robot's
+current hand-source baseline: it already carries the lifecycle and ACK-correlation fixes, and the
+bundle records its complete history, so the earlier `895d45a7` baseline is still reachable inside
+it. The unified executor is not in this HEAD — `src/md_wla_deploy_kit/revo2_unified_executor.py`
+derives it from this baseline, and its output matches the robot's deployed working tree byte for
+byte. On a networked matching G1, build the Revo2 wheel, download its locked physical wheelhouse,
+and install a new hand venv:
 
 ```bash
 cd "$MD_WLA_SOURCE_ROOT"
 mkdir -p runtime-deps/sources runtime-deps/wheels
-printf '%s\n' '69ec34286f496c29d3e8ec04063ae31c44b55447b722a2fc057ca944a331e95e  deploy/components/revo2-source.bundle' | sha256sum -c -
+printf '%s\n' '2b6b45a1418f52ee149627895ed2324aa255dfdad41e2fee50027897cee6c3b6  deploy/components/revo2-source.bundle' | sha256sum -c -
 git clone deploy/components/revo2-source.bundle runtime-deps/sources/revo2_control
 test "$(git -C runtime-deps/sources/revo2_control rev-parse HEAD)" = \
-  895d45a7f8945dc398b280cdee9ce4040f3bd8ff
+  636c2eb7d56b66f208be72921bcffbd976005b88
 uv venv --python 3.10 --seed .venv-revo2-build
 uv pip install --python .venv-revo2-build/bin/python build 'setuptools>=70' wheel
 .venv-revo2-build/bin/python runtime-deps/sources/revo2_control/scripts/release_wheel.py build \
@@ -291,9 +296,9 @@ mkdir -p runtime-deps/sources
 git clone https://github.com/NVlabs/GR00T-WholeBodyControl.git "$SONIC"
 git -C "$SONIC" checkout --detach 3503bc2603cd63b45680889c36601f1bf8bdeaed
 test "$(git -C "$SONIC" rev-parse HEAD)" = 3503bc2603cd63b45680889c36601f1bf8bdeaed
-printf '%s\n' '69ec34286f496c29d3e8ec04063ae31c44b55447b722a2fc057ca944a331e95e  deploy/components/revo2-source.bundle' | sha256sum -c -
+printf '%s\n' '2b6b45a1418f52ee149627895ed2324aa255dfdad41e2fee50027897cee6c3b6  deploy/components/revo2-source.bundle' | sha256sum -c -
 git clone deploy/components/revo2-source.bundle "$REVO2"
-test "$(git -C "$REVO2" rev-parse HEAD)" = 895d45a7f8945dc398b280cdee9ce4040f3bd8ff
+test "$(git -C "$REVO2" rev-parse HEAD)" = 636c2eb7d56b66f208be72921bcffbd976005b88
 uv run --no-project --python 3.12 python src/md_wla_deploy_kit/wla_environment.py \
   --role bridge --mondo-wla "$MONDO_WLA_SOURCE" --sonic "$SONIC" \
   --revo2 "$REVO2/src/revo2_control" --output runtime-deps/wheels/wla-bridge
