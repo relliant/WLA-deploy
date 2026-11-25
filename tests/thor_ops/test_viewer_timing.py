@@ -5,7 +5,6 @@ arrive at. Both are measured inside the worker threads rather than by the 2 ms
 control loop, because polling would quantise them to the loop period.
 """
 from collections import deque
-import importlib.util
 from pathlib import Path
 import sys
 import threading
@@ -14,29 +13,22 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'src'))
 
 
 def load_viewer():
-    specification = importlib.util.spec_from_file_location(
-        'md_wla_viewer_timing', ROOT / 'scripts/md_wla_viewer.py')
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
+    from md_wla_thor import md_wla_viewer
+    return md_wla_viewer
 
 
 def load_control():
-    specification = importlib.util.spec_from_file_location(
-        'md_wla_continuous_control_timing',
-        ROOT / 'scripts/md_wla_continuous_control.py')
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
+    from md_wla_thor import md_wla_continuous_control
+    return md_wla_continuous_control
 
 
 def forge_pump():
     """A pump with only the timing state, avoiding a live session and sink."""
-    from md_wla_stream_runtime import InferencePump
+    from md_wla_thor.md_wla_stream_runtime import InferencePump
     pump = object.__new__(InferencePump)
     pump._timing_lock = threading.Lock()
     pump.prepare_samples_ns = deque(maxlen=32)
@@ -207,10 +199,10 @@ def test_a_broken_timing_call_cannot_break_the_control_loop():
 
 # --------------------------------------------------------------------- page
 def test_the_page_has_an_inference_panel_and_draws_it():
-    page = (ROOT / 'scripts/viewer_static/index.html').read_text()
+    page = (ROOT / 'web/viewer/index.html').read_text()
     assert 'id="infer-table"' in page
     assert 'id="infer-spark"' in page
-    app = (ROOT / 'scripts/viewer_static/app.mjs').read_text()
+    app = (ROOT / 'web/viewer/app.mjs').read_text()
     assert 'renderInference' in app
     assert 'drawSpark' in app
     # It must be refreshed by the same poll as every other panel.

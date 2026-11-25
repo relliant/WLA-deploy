@@ -56,6 +56,7 @@ def test_generated_native_v4_targets_are_measured_decoded_and_dds_distinct(tmp_p
 #include "body_target_telemetry.hpp"
 #include "motor_gain_scaling.hpp"
 #include "arm_pause.hpp"
+#include "source_handover.hpp"
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -185,7 +186,6 @@ struct Controller {
   Hands dex3_hands_;
   std::atomic<std::int64_t> native_v4_write_ns_{0};
   std::atomic<bool> native_v4_write_from_token_{false};
-  std::atomic<bool> native_v4_from_token_{false};
   bool is_using_encoder_ = false;
   FaultInjectingTelemetry native_v4_body_targets_;
   md_wla::BodyTargetSample native_v4_decoded_target_;
@@ -198,13 +198,19 @@ struct Controller {
   std::array<double, 29> g1_action_scale{}, default_angles{}, last_action{}, kps{}, kds{};
   Blend pose_resume_handover_{0.5f};
   std::optional<Blend> native_v4_blend_ = Blend{1.25f};
+  md_wla::SourceHandover<29> native_v4_base_handover_;
   md_wla::ArmPause native_v4_arm_pause_;
   bool NativeV4OperatorPaused() const { return native_v4_arm_pause_.Active(); }
+  void StopForBodyControlFault(const char*) {}
+  bool PrepareNativeV4SourceTransition(md_wla::BodyTargetSource, const std::array<float, 29>&) {
+    return true;
+  }
   double control_dt_ = 0.02;
-  void MapPolicy(md_wla::BodyTargetSource native_v4_inference_source) {
+  bool MapPolicy(md_wla::BodyTargetSource native_v4_inference_source) {
     is_using_encoder_ = native_v4_inference_source == md_wla::BodyTargetSource::kLocalReference;
     // The following mapping/tap and final blend are generated production code.
 ''' + mapping_and_tap + final_blend + r'''
+    return true;
   }
 ''' + writer + publish_observation + r'''
 };
@@ -222,21 +228,22 @@ int main() {
     controller.kds[joint] = joint + 1;
   }
   controller.MapPolicy(md_wla::BodyTargetSource::kThorToken);
-  assert(controller.native_v4_from_token_.load());
+  assert(controller.motor_command_buffer_.data->native_v4_from_token);
   const auto original = controller.motor_command_buffer_.data;
   assert(original->native_v4_decoded_target.source_monotonic_ns == 100);
   for (int joint = 0; joint < G1_NUM_MOTOR; ++joint) {
     const auto expected = static_cast<float>(controller.default_angles[joint] +
         controller.policy.actions[28 - joint] * controller.g1_action_scale[joint]);
     assert(controller.native_v4_decoded_target_.q[joint] == expected);
-    // Only arms pass through the native source blend; base policy feedback is live.
+    // This telemetry fixture leaves the source handover inactive; arms retain
+    // their existing blend while base targets pass through unchanged.
     assert(original->q_target[joint] == expected + 0.5f + (joint < 15 ? 0.0f : 1.25f));
     assert(controller.last_action[joint] == controller.policy.actions[joint]);
   }
   // A newer decoder/source does not relabel the older command in the buffer.
   controller.clock_ns = 200;
   controller.MapPolicy(md_wla::BodyTargetSource::kLocalReference);
-  assert(!controller.native_v4_from_token_.load());
+  assert(!controller.motor_command_buffer_.data->native_v4_from_token);
   controller.motor_command_buffer_.data = original;
   controller.publisher.accepted = false;
   controller.native_v4_write_from_token_.store(true);
@@ -257,9 +264,8 @@ int main() {
   track_allocations = false;
   assert(writer_allocations.load() == 0);
   assert(controller.native_v4_write_ns_.load() == 300);
-  // Preserve the legacy heartbeat's latest atomic source, independently of
-  // the older command's coherent Thor attribution in target telemetry.
-  assert(!controller.native_v4_write_from_token_.load());
+  // Heartbeat attribution follows the exact immutable buffered command too.
+  assert(controller.native_v4_write_from_token_.load());
   assert(controller.publisher.last.crc() == 123);
   packet = controller.native_v4_body_targets_.Sample(controller.native_v4_decoded_target_, 400);
   assert(packet["commanded"]["source"] == "thor_token");
@@ -297,10 +303,9 @@ int main() {
   const auto retained = packet;
   controller.clock_ns = 500;
   controller.publisher.accepted = false;
-  controller.native_v4_from_token_.store(true);
   controller.WriteLowCommandOnce(false);
   assert(controller.native_v4_write_ns_.load() == 300);
-  assert(!controller.native_v4_write_from_token_.load());
+  assert(controller.native_v4_write_from_token_.load());
   assert(controller.native_v4_body_targets_.Sample(controller.native_v4_decoded_target_, 600) == retained);
   assert(controller.native_v4_body_targets_.Sample(controller.native_v4_decoded_target_, 150)["commanded"].is_null());
 
@@ -319,7 +324,7 @@ int main() {
   auto unattributed = controller.native_v4_body_targets_.Sample({}, 600);
   assert(unattributed["commanded"]["source"].is_null());
   assert(unattributed["decoded"].is_null());
-  assert(controller.native_v4_write_from_token_.load()); // Legacy bookkeeping is unchanged.
+  assert(!controller.native_v4_write_from_token_.load()); // The exact damping command is unattributed.
   for (const auto& position : unattributed["commanded"]["q"]) assert(position == 0);
   controller.motor_startup_.started = false;
   controller.WriteLowCommandOnce(true);

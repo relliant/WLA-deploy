@@ -4,7 +4,6 @@ The hook may only observe. These tests pin the token offset to the real packet
 format and prove a broken viewer can never interrupt publication.
 """
 import ast
-import importlib.util
 import math
 from pathlib import Path
 import struct
@@ -14,16 +13,13 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / 'scripts/md_wla_continuous_control.py'
-sys.path.insert(0, str(ROOT / 'scripts'))
+SOURCE = ROOT / 'src/md_wla_thor/md_wla_continuous_control.py'
+sys.path.insert(0, str(ROOT / 'src'))
 
 
 def load_control():
-    specification = importlib.util.spec_from_file_location(
-        'md_wla_continuous_control_hook', SOURCE)
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
+    from md_wla_thor import md_wla_continuous_control
+    return md_wla_continuous_control
 
 
 def packet(token, frame_index=7, *, topic=b'wla_pose', header_bytes=1280):
@@ -76,8 +72,8 @@ def test_measured_body_and_hands_are_read_from_the_existing_subscriptions():
 
 
 def test_real_observation_body_cache_reaches_the_viewer():
-    from md_wla_observations import FIXED_BINDING_SCHEMA, R3SensorMixin
-    from md_wla_viewer import ViewerStore
+    from md_wla_thor.md_wla_observations import FIXED_BINDING_SCHEMA, R3SensorMixin
+    from md_wla_thor.md_wla_viewer import ViewerStore
 
     control = load_control()
     sensors = R3SensorMixin()
@@ -145,8 +141,7 @@ def test_the_hook_is_a_no_op_when_the_viewer_is_disabled():
 
 def test_a_sample_reaches_the_store_through_the_hook():
     control = load_control()
-    sys.path.insert(0, str(ROOT / 'scripts'))
-    import md_wla_viewer as viewer_module
+    from md_wla_thor import md_wla_viewer as viewer_module
 
     store = viewer_module.ViewerStore()
     viewer = SimpleNamespace(store=store)
@@ -257,7 +252,7 @@ def test_body_state_is_read_through_a_mapping_too():
 
 
 def test_live_measurement_ages_expire_cached_poses_even_with_fresh_camera():
-    from md_wla_viewer import ViewerStore
+    from md_wla_thor.md_wla_viewer import ViewerStore
 
     control = load_control()
     now = 2_000_000_000
@@ -292,7 +287,7 @@ def test_live_measurement_ages_expire_cached_poses_even_with_fresh_camera():
 
 
 def test_one_stale_hand_and_paused_model_targets_are_not_shown_as_live():
-    from md_wla_viewer import ViewerStore
+    from md_wla_thor.md_wla_viewer import ViewerStore
 
     control = load_control()
     now = 2_000_000_000
@@ -316,3 +311,26 @@ def test_one_stale_hand_and_paused_model_targets_are_not_shown_as_live():
                                   SimpleNamespace(sensors=sensors), None, row,
                                   now + 600_000_000)
     assert store.snapshot()['hands']['model']['left'] is None
+
+
+def test_publication_pause_suppresses_model_without_overriding_robot_pause():
+    from md_wla_thor.md_wla_viewer import ViewerStore
+
+    control = load_control()
+    now = 2_000_000_000
+    row = {'now_ns': now, 'frame_index': 1, 'packet_hex': None,
+           'left_radians': [0.6] * 6, 'right_radians': [0.7] * 6}
+    sensors = SimpleNamespace(body_operator_paused=(True, now))
+    store = ViewerStore()
+    control.publish_viewer_sample(SimpleNamespace(store=store),
+                                  SimpleNamespace(sensors=sensors), None, row, now,
+                                  publication_paused=False)
+    assert store.snapshot()['status']['operator_paused'] is True
+
+    sensors.body_operator_paused = (False, now)
+    control.publish_viewer_sample(SimpleNamespace(store=store),
+                                  SimpleNamespace(sensors=sensors), None, row, now,
+                                  publication_paused=True)
+    snapshot = store.snapshot()
+    assert snapshot['status']['operator_paused'] is False
+    assert snapshot['hands']['model']['left'] is None

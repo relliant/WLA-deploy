@@ -4,23 +4,21 @@ The central rule is that an absent stream stays null. Zero is a valid joint
 angle and a valid hand channel, so substituting it would show a plausible robot
 that is not the one being controlled.
 """
-import importlib.util
 import json
 import math
 from pathlib import Path
+import sys
 import threading
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-VIEWER = ROOT / 'scripts/md_wla_viewer.py'
+sys.path.insert(0, str(ROOT / 'src'))
 
 
 def load_module():
-    specification = importlib.util.spec_from_file_location('md_wla_viewer_module', VIEWER)
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
+    from md_wla_thor import md_wla_viewer
+    return md_wla_viewer
 
 
 def test_a_fresh_store_reports_everything_as_unavailable():

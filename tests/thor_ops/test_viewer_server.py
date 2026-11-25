@@ -4,9 +4,9 @@ The most important assertions here are negative ones. The page is a monitoring
 surface, so every mutating verb must be refused and no route may exist that could
 publish a token or a hand command.
 """
-import importlib.util
 import json
 from pathlib import Path
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -14,15 +14,13 @@ import urllib.request
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-VIEWER = ROOT / 'scripts/md_wla_viewer.py'
+sys.path.insert(0, str(ROOT / 'src'))
 ASSETS = ROOT / 'assets/viewer'
 
 
 def load_module():
-    specification = importlib.util.spec_from_file_location('md_wla_viewer_http', VIEWER)
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
+    from md_wla_thor import md_wla_viewer
+    return md_wla_viewer
 
 
 requires_assets = pytest.mark.skipif(
@@ -250,11 +248,11 @@ def test_the_empty_viewport_overlay_can_actually_be_hidden():
     notice stayed visible and painted over the 3D canvas. The page then looked
     like it had no data while the snapshot was complete.
     """
-    css = (ROOT / 'scripts/viewer_static/viewer.css').read_text()
+    css = (ROOT / 'web/viewer/viewer.css').read_text()
     assert '.viewport-empty[hidden]' in css
     assert 'display: none' in css.split('.viewport-empty[hidden]')[1].split('}')[0]
 
-    app = (ROOT / 'scripts/viewer_static/app.mjs').read_text()
+    app = (ROOT / 'web/viewer/app.mjs').read_text()
     # A stale placeholder must never survive once the reason is known.
     notice = app.split('function renderViewportNotice')[1].split('\nfunction ')[0]
     assert "notice.textContent = ''" in notice
@@ -269,9 +267,9 @@ def test_the_canvas_css_owns_the_layout_size():
     `overflow: hidden` reveals only the top-left quarter of the render, which
     looks exactly like an empty scene.
     """
-    css = (ROOT / 'scripts/viewer_static/viewer.css').read_text()
+    css = (ROOT / 'web/viewer/viewer.css').read_text()
     rule = css.split('#viewport canvas')[1].split('}')[0]
     assert 'width: 100%' in rule
     assert 'height: 100%' in rule
-    scene = (ROOT / 'scripts/viewer_static/scene.mjs').read_text()
+    scene = (ROOT / 'web/viewer/scene.mjs').read_text()
     assert 'renderer.setSize(width, height, false)' in scene

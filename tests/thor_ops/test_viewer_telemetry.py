@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src/md_wla_thor'))
 from md_wla_viewer import ViewerStore
 from md_wla_viewer_telemetry import (
     TARGET_MAX_AGE_NS, accepted_body_targets, body_target_fields, canonical_body_row,

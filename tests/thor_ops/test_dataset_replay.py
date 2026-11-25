@@ -234,9 +234,13 @@ def test_ground_truth_stop_never_emits_a_stop_packet(tmp_path):
 class FakeSelection:
     bundle_id = 'b' * 64
     bundle_path = Path('/nonexistent-bundle')
+    # The replay plan length and rate come from the selected contract.
     contract = types.SimpleNamespace(state_field='raw_state41', state_width=41,
                                      request_schema='test.request',
-                                     response_schema='test.response', name='fake')
+                                     response_schema='test.response', name='fake',
+                                     valid_steps=30, control_hz=30,
+                                     control_period_ns=20_000_000,
+                                     codec='g1-revo2-native-action128-v1')
 
     def as_record(self):
         return {'bundle_id': self.bundle_id, 'contract': 'fake'}

@@ -12,10 +12,10 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / 'scripts'
+ROBOT_SRC = ROOT / 'src/md_wla_robot'
 KIT = ROOT / 'src/md_wla_deploy_kit'
 
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(ROOT / 'src'))
 
 
 def load(name, directory=KIT):
@@ -26,7 +26,7 @@ def load(name, directory=KIT):
     return module
 
 
-controller = load('md_wla_controller', SCRIPTS)
+controller = load('md_wla_controller', ROBOT_SRC)
 
 # The official v1.1 observation contract, trimmed to the keys the entry reads.
 # Kept inline so the tests run without the (gitignored) model payload.
@@ -290,21 +290,55 @@ def test_native_v4_profile_installs_the_stationary_reference_and_blends_sources(
     profile = load('prepare_native_v4')
     main = profile.specialize(preparation.base_texts())['src/g1_deploy_onnx_ref.cpp']
     reference = main.split('bool PrepareLocalStationaryReference() {', 1)[1].split(
-        'void PrepareNativeV4SourceTransition()', 1)[0]
+        'bool PrepareNativeV4SourceTransition(', 1)[0]
     assert 'MakeStationaryJointReference(default_angles, mujoco_to_isaaclab)' in reference
     assert 'local_stationary_default_angles' in reference
     assert 'SetEncodeMode(0)' in reference
-    transition = main.split('void PrepareNativeV4SourceTransition() {', 1)[1].split(
-        'void PublishNativeV4Observation()', 1)[0]
+    transition = main.split('bool PrepareNativeV4SourceTransition(', 1)[1].split(
+        'void ReportNativeV4Source()', 1)[0]
     assert 'native_v4_last_token_source_' in transition
     assert 'native_v4_blend_->Begin(origin, duration_)' in transition
-    assert 'fresh_measurement' not in transition  # measured pose fallback is logged elsewhere
+    assert 'native_v4_base_handover_.Begin(' in transition
+    assert 'source_handover_origin_unavailable' in transition
     assert 'measured.data->motor_state()[joint].q()' in transition
     # Installed once, in the zmq input branch, before any control tick.
     assert main.count('PrepareLocalStationaryReference();') == 1
     branch = main.split('else if (input_type == "zmq") {', 1)[1].split('}', 1)[0]
     assert 'PrepareLocalStationaryReference();' in branch
     assert 'SetTokenMaxAgeMs' not in branch
+
+
+def test_source_transition_first_thor_command_and_pause_return_fail_closed():
+    preparation = load('prepare_md_wla_native')
+    profile = load('prepare_native_v4')
+    main = profile.specialize(preparation.base_texts())[profile.MAIN]
+    transition = main.split('bool PrepareNativeV4SourceTransition(', 1)[1].split(
+        'void ReportNativeV4Source()', 1)[0]
+    # A first-ever Thor command must initialize a handover rather than becoming
+    # the baseline and passing through unblended.
+    first_source = transition.split('if (!native_v4_source_known_) {', 1)[1].split(
+        '} else if', 1)[0]
+    assert 'if (!token_source)' in first_source
+    assert 'return true;' in first_source
+    assert 'native_v4_base_handover_.Begin(' not in first_source
+    assert transition.index('if (!native_v4_source_known_)') < transition.index(
+        'native_v4_base_handover_.Begin(')
+    # Missing/nonfinite command and measurement origins stop this command; the
+    # source state commits only after handover initialization succeeds.
+    origin_fault = transition.index(
+        'StopForBodyControlFault("source_handover_origin_unavailable")')
+    assert origin_fault < transition.index('return false;', origin_fault)
+    assert transition.index('native_v4_source_known_ = true;', transition.index(
+        'StopForBodyControlFault')) > transition.index('native_v4_base_handover_.Begin(')
+    assert 'if (!token_source) native_v4_base_handover_.Cancel();' in transition
+    assert '(token_source ? "thor_token" : "local_reference")' in transition
+    assert '(token_source ? native_v4_base_handover_seconds_ : 0.0)' in transition
+    assert 'native_v4_blend_.emplace();' in transition
+    assert 'native_v4_last_token_source_ = token_source;' in transition
+    assert 'source_handover_live_target_nonfinite' in transition
+    pause = main.split('bool UpdateNativeV4ArmPause() {', 1)[1].split(
+        'bool PrepareNativeV4SourceTransition(', 1)[0]
+    assert 'if (endpoint->TokenOperatorPaused()) native_v4_base_handover_.Cancel();' in pause
 
 
 def test_native_v4_profile_has_no_total_duration_or_stop_packet_path():
@@ -339,6 +373,11 @@ def test_generated_build_info_is_valid_json_with_the_expected_capabilities():
     assert value['token_timeout_supported'] is False
     assert value['token_retention'] == 'hold_last_until_operator_pause'
     assert value['resume_requires_token_after_operator_key'] is True
+    assert value['base_target_filter'] == 'bounded_source_handover_offset'
+    assert value['base_source_handover_seconds'] == 0.5
+    assert value['base_source_handover_joints'] == '0:15'
+    assert value['base_source_handover_trigger'] == 'local_to_thor_only'
+    assert value['base_source_handover_physical_balance_verified'] is False
     assert 'token_max_age_ms' not in value
     assert value['remote_stop_supported'] is False
     assert value['session_identity_supported'] is False
@@ -401,6 +440,14 @@ def test_native_v4_manifest_reports_hold_last_policy(tmp_path):
     assert profile['resume_requires_token_after_operator_key'] is True
     assert profile['legacy_token_max_age_argument'] == \
         'parsed_positive_integer_warned_and_ignored'
+    assert profile['base_target_filter'] == 'bounded_source_handover_offset'
+    assert profile['base_source_handover_seconds'] == 0.5
+    assert profile['base_source_handover_candidate_only'] is True
+    assert profile['base_source_handover_physical_balance_verified'] is False
+    generated_header = output / 'g1_deploy_onnx_ref/include/md_wla/source_handover.hpp'
+    assert generated_header.is_file()
+    assert '#include "../include/md_wla/source_handover.hpp"' in (
+        output / 'g1_deploy_onnx_ref/src/g1_deploy_onnx_ref.cpp').read_text()
     assert 'token_max_age_ms' not in profile
     assert 'token_expiry_action' not in profile
 
@@ -465,8 +512,16 @@ def test_operator_gets_visible_feedback_for_the_handover_key_and_source():
     assert 'TokenAcceptedNs() const' in endpoint
     assert 'void ReportNativeV4Source()' in main
     assert 'ReportNativeV4Source();' in main
-    # The status line must follow the tick, not the operator's key.
-    assert main.index('PrepareNativeV4SourceTransition();') < main.index('ReportNativeV4Source();')
+    # Transition detection is no longer an async gate read atop Control. It is
+    # driven by the source captured for the command's actual inference.
+    control = main.split('void Control() {', 1)[1].split('bool CreatePolicyCommand()', 1)[0]
+    assert 'PrepareNativeV4SourceTransition' not in control
+    policy = main.split('bool CreatePolicyCommand() {', 1)[1].split(
+        'bool CurrentFrameAdvancement()', 1)[0]
+    assert policy.index('native_v4_inference_source = is_using_encoder_') < policy.index(
+        'PrepareNativeV4SourceTransition(\n              native_v4_inference_source')
+    assert policy.index('PrepareNativeV4SourceTransition(') < policy.index(
+        'motor_command_buffer_.SetData(motor_command_tmp);')
 
 
 def test_body_target_taps_preserve_control_order_and_buffer_source_identity():
@@ -482,6 +537,7 @@ def test_body_target_taps_preserve_control_order_and_buffer_source_identity():
     decoded = policy.index('native_v4_decoded_target_ = md_wla::MakeDecodedBodyTarget(')
     assert conversion < decoded < policy.index('policy_handover_.Apply(')
     assert decoded < policy.index('pose_resume_handover_.Apply(')
+    assert decoded < policy.index('PrepareNativeV4SourceTransition(')
     assert decoded < policy.index('native_v4_blend_->Apply(')
     assert 'motor_command_tmp.native_v4_decoded_target = native_v4_decoded_target_;' in policy
     assert 'md_wla::BodyTargetSample native_v4_decoded_target;' in texts[
@@ -490,13 +546,13 @@ def test_body_target_taps_preserve_control_order_and_buffer_source_identity():
     assert writer.index('lowcmd_publisher_->Write(dds_low_command)') < writer.index(
         'native_v4_body_targets_.RecordAccepted(')
     assert 'dds_low_command, mc->native_v4_decoded_target, written_ns' in writer
-    assert 'std::atomic<bool> native_v4_from_token_{false};' in main
-    assert ('float* floatarr = action_buffer.data();\n'
-            '      native_v4_from_token_.store(!is_using_encoder_, std::memory_order_release);'
+    assert 'std::atomic<bool> native_v4_from_token_' not in main
+    assert 'bool native_v4_from_token = false;' in texts['include/robot_parameters.hpp']
+    assert ('motor_command_tmp.native_v4_from_token =\n'
+            '          native_v4_inference_source == md_wla::BodyTargetSource::kThorToken;'
             in policy)
     assert ('native_v4_write_from_token_.store(\n'
-            '              native_v4_from_token_.load(std::memory_order_acquire), '
-            'std::memory_order_release);' in writer)
+            '              mc->native_v4_from_token, std::memory_order_release);' in writer)
     # No command computation, gains, or input-dependent gates moved into telemetry.
     assert 'nlohmann' not in writer and 'publish_wla_observation' not in writer
     observation = main.split('void PublishNativeV4Observation() {', 1)[1].split(
@@ -561,7 +617,7 @@ def test_native_v4_profile_validates_the_v1_1_contract_before_any_motion():
     texts = profile.specialize(preparation.base_texts())
     main = texts[profile.MAIN]
     reference = main.split('bool PrepareLocalStationaryReference() {', 1)[1].split(
-        'void PrepareNativeV4SourceTransition()', 1)[0]
+        'bool PrepareNativeV4SourceTransition(', 1)[0]
     # Widths alone are not enough: the observation names carry the version.
     assert 'md_wla::ValidateSonicV11ObservationConfig(obs_config_, encoder_config_)' in reference
     assert 'md_wla::kSonicV11EncoderInput' in reference

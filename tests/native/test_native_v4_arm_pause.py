@@ -23,10 +23,11 @@ def test_pause_captures_arms_once_and_leaves_legs_closed_loop(tmp_path):
     profile = load('prepare_native_v4')
     main = profile.specialize(load('prepare_md_wla_native').base_texts())[profile.MAIN]
     hook = 'bool UpdateNativeV4ArmPause() {' + main.split('bool UpdateNativeV4ArmPause() {', 1)[1].split(
-        '    // One blend per source change.', 1)[0]
+        '    // Resolve the transition', 1)[0]
     source = tmp_path / 'arm-pause.cpp'
     source.write_text(r'''
 #include "arm_pause.hpp"
+#include "source_handover.hpp"
 #include <cassert>
 #include <memory>
 #include <mutex>
@@ -58,6 +59,7 @@ struct Controller {
   std::mutex current_motion_mutex_;
   Buffer low_state_buffer_;
   md_wla::ArmPause native_v4_arm_pause_;
+  md_wla::SourceHandover<29> native_v4_base_handover_;
   std::array<int, 29> isaaclab_to_mujoco{};
   std::array<double, 29> default_angles{};
   bool fresh = true;

@@ -132,6 +132,20 @@ def test_agent_argv_is_neutral_and_source_address_belongs_to_relay():
         session.hand_source_argv('thor.local')
 
 
+def test_source_uses_session_python_without_resolving_venv_or_using_hand_runtime(
+        monkeypatch, tmp_path):
+    system_python = tmp_path / '.venv-md-wla-g1-system/bin/python'
+    system_python.parent.mkdir(parents=True)
+    system_python.symlink_to(sys.executable)
+    missing_hand_python = tmp_path / 'missing-hand-runtime/bin/python'
+    monkeypatch.setattr(session.sys, 'executable', str(system_python))
+    monkeypatch.setattr(session, 'HAND_PYTHON', missing_hand_python)
+
+    source = session.hand_source_argv('192.168.123.222')
+    assert source[:4] == [str(system_python), '-I', '-B', str(session.HAND_SOURCE)]
+    assert session.hand_agent_argv()[0] == str(missing_hand_python)
+
+
 def test_frames_probe_runs_under_the_hand_venv_and_parses_json(monkeypatch, tmp_path):
     calls = []
 

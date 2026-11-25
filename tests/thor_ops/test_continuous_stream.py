@@ -6,15 +6,22 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
-from md_wla_stream_runtime import InferencePump, hand_plan_summary, plan_prefix_rows
-from md_wla_live_control import ClockMapping, MemorySink
-from md_wla_continuous_control import hand_body_ready, revoke_hands
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
+from md_wla_thor.md_wla_stream_runtime import (
+    InferencePump, attach_rtc_prefix, hand_plan_summary, plan_prefix_rows,
+)
+from md_wla_thor.md_wla_live_control import ClockMapping, MemorySink
+from md_wla_thor.md_wla_plan_bridge import BridgeError
+from md_wla_thor.md_wla_continuous_control import hand_body_ready, revoke_hands
+from md_wla_thor.wla.wla_model_selection import REVO2_TAIL12_CONTRACT
 
 
 class Selection:
     bundle_id = 'test-bundle'
-    contract = SimpleNamespace(request_schema='test.request', response_schema='test.response')
+    # The sender reads the chunk length and rate from the selected contract.
+    contract = SimpleNamespace(request_schema='test.request', response_schema='test.response',
+                               valid_steps=30, control_hz=30, control_period_ns=20_000_000,
+                               codec='g1-revo2-native-action128-v1')
     def validate_receipt(self, value):
         assert value == {'bundle_id': self.bundle_id}
 
@@ -267,7 +274,7 @@ def test_overdue_worker_is_not_replaced_until_it_finishes():
                 return self.pending
             return super().submit(function, *args)
 
-    from md_wla_plan_bridge import BridgeError
+    from md_wla_thor.md_wla_plan_bridge import BridgeError
     pump, sink = fixture()
     worker = DeferredInfer()
     pump.executor = worker
@@ -338,9 +345,9 @@ def test_hand_permission_expires_and_revoke_drops_cached_targets():
 
 @pytest.mark.parametrize('enable_hands', [False, True])
 def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatch, tmp_path, enable_hands):
-    import md_wla_continuous_control as live
-    import md_wla_viewer
-    from md_wla_observations import accepted_hand_sessions
+    from md_wla_thor import md_wla_continuous_control as live
+    from md_wla_thor import md_wla_viewer
+    from md_wla_thor.md_wla_observations import accepted_hand_sessions
     clock_ns = [2_000_000_000]
     def now():
         clock_ns[0] += 1_000_000
@@ -396,7 +403,7 @@ def test_full_publisher_runs_past_120_seconds_and_renews_without_stop(monkeypatc
     monkeypatch.setattr(live, 'ShadowSource', Source)
     monkeypatch.setattr(live, 'ConsoleCommands', Console)
     monkeypatch.setattr(live, 'ThreadPoolExecutor', lambda **k: Immediate())
-    monkeypatch.setattr(live.threading, 'Event', Event)
+    monkeypatch.setattr(live, 'threading', SimpleNamespace(Event=Event))
     monkeypatch.setattr(live.time, 'monotonic_ns', now)
     monkeypatch.setattr(live, 'validate_transport', lambda a: True)
     monkeypatch.setattr(live, 'history_not_ready_types', lambda s: (LookupError,))
@@ -497,7 +504,7 @@ def test_clock_renewal_preserves_an_emitted_plans_original_mapping():
 
 
 def test_robot_pause_holds_hands_until_fresh_resume_and_respects_disarm():
-    from md_wla_continuous_control import BodyPauseHands
+    from md_wla_thor.md_wla_continuous_control import BodyPauseHands
     gate = BodyPauseHands()
     source = SimpleNamespace(sensors=SimpleNamespace(body_operator_paused=(True, 100)))
     class Hands:
@@ -532,7 +539,7 @@ def test_measured_hand_targets_reads_the_pinned_mapping_contract():
     --enable-at-measured-hold always fell back to demanding a plan row.
     """
     from types import MappingProxyType
-    from md_wla_continuous_control import measured_hand_targets
+    from md_wla_thor.md_wla_continuous_control import measured_hand_targets
 
     class Hand:
         position_norm = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6)
@@ -554,7 +561,7 @@ def test_measured_hand_targets_reads_the_pinned_mapping_contract():
 
 
 def test_measured_hand_targets_fails_closed_on_unusable_feedback():
-    from md_wla_continuous_control import measured_hand_targets
+    from md_wla_thor.md_wla_continuous_control import measured_hand_targets
 
     class Short:
         position_norm = (0.1, 0.2)
@@ -589,7 +596,7 @@ def test_measured_hand_targets_fails_closed_on_unusable_feedback():
 
 def test_can_enable_matches_request_mode_preconditions():
     """A compatibility enable probe must match request-mode preconditions."""
-    revo2 = pytest.importorskip('md_wla_revo2_live')
+    revo2 = pytest.importorskip('md_wla_thor.md_wla_revo2_live')
     sender = revo2.Revo2HandCommandSender(
         revo2.COMMAND_ENDPOINT, session_id='a' * 32,
         permit_actuation=True, zmq_module=_FakeZMQ(), validator=lambda packet: packet)
@@ -620,7 +627,7 @@ class _FakeZMQ:
 
 def test_compatibility_enable_without_a_target_fails_closed():
     """An explicit compatibility enable cannot synthesize a target during a gap."""
-    revo2 = pytest.importorskip('md_wla_revo2_live')
+    revo2 = pytest.importorskip('md_wla_thor.md_wla_revo2_live')
     sender = revo2.Revo2HandCommandSender(
         revo2.COMMAND_ENDPOINT, session_id='a' * 32,
         permit_actuation=True, zmq_module=_FakeZMQ(), validator=lambda packet: packet)
@@ -639,7 +646,7 @@ def test_compatibility_enable_without_a_target_fails_closed():
 
 def test_fresh_rows_are_not_gated_by_body_or_agent_handshake():
     import inspect
-    import md_wla_continuous_control as live
+    from md_wla_thor import md_wla_continuous_control as live
     source = inspect.getsource(live.run)
     hand_block = source.split('if hands:', 1)[1].split('if pump.future is None', 1)[0]
     assert 'hands.offer_row(row)' in hand_block
@@ -648,9 +655,163 @@ def test_fresh_rows_are_not_gated_by_body_or_agent_handshake():
     assert 'auto_hand_sequence' not in hand_block
 
 
+def test_rtc_prefix_adapts_real_tail12_selection_contract():
+    """Exercise the actual bridge encoder, not a duplicate of its slot mapping."""
+    pytest.importorskip('md_wla.deploy.revo2.contract')
+    plan = SimpleNamespace(
+        binding=SimpleNamespace(anchor_ns=0),
+        motion=[[float(row)] * 64 for row in range(50)],
+        left_radians=[[0.25] * 6 for _ in range(50)],
+        right_radians=[[0.75] * 6 for _ in range(50)],
+    )
+    request = {'anchor_ns': 333_000_000}
+
+    result = attach_rtc_prefix(
+        request, plan, (6, 18), contract=REVO2_TAIL12_CONTRACT,
+    )
+
+    assert result is request
+    assert result['rtc_prefix_length'] == 10
+    assert len(result['rtc_prefix_actions']) == 1
+    wire = result['rtc_prefix_actions'][0]
+    assert len(wire) == 50 and all(len(row) == 128 for row in wire)
+    assert wire[0][:64] == [17.0] * 64
+    assert wire[0][107:113] == [-0.5] * 6
+    assert wire[0][113:119] == [0.5] * 6
+    assert wire[10] == [0.0] * 128
+    assert all(value == 0.0 for row in wire[10:] for value in row)
+    assert wire[0][65:71] == [0.0] * 6
+    assert wire[0][72:78] == [0.0] * 6
+
+
+@pytest.mark.parametrize('tail12', [False, True])
+def test_rtc_prefix_real_bundle_contract(tail12):
+    bridge = pytest.importorskip('md_wla.deploy.revo2.contract')
+    contract = bridge.BundleContract(
+        bundle_id='test-bundle', _assets_json='{}',
+        valid_steps=50 if tail12 else 30, native_hz=50 if tail12 else 30,
+        codec_name=bridge.TAIL12_CODEC if tail12 else bridge.CODEC,
+    )
+    plan = SimpleNamespace(
+        binding=SimpleNamespace(anchor_ns=0),
+        motion=[[0.25] * 64 for _ in range(30)],
+        left_radians=[[0.25] * 6 for _ in range(30)],
+        right_radians=[[0.75] * 6 for _ in range(30)],
+    )
+    result = attach_rtc_prefix({'anchor_ns': 0}, plan, (6, 18), contract=contract)
+    wire = result['rtc_prefix_actions'][0]
+    left, right = (107, 113) if tail12 else (65, 72)
+    assert wire[0][:64] == [0.25] * 64
+    assert wire[0][left:left + 6] == [-0.5] * 6
+    assert wire[0][right:right + 6] == [0.5] * 6
+    assert all(value == 0.0 for row in wire[10:] for value in row)
+
+
+def test_second_rtc_request_uses_real_tail12_encoder(monkeypatch):
+    pytest.importorskip('md_wla.deploy.revo2.contract')
+    from md_wla_thor import md_wla_stream_runtime as runtime
+
+    # Bundle policy loading and HTTP are outside this in-memory regression;
+    # the real pump, selection contract and RTC encoder remain in use.
+    monkeypatch.setattr(runtime, 'rtc_prefix_limit', lambda selection: (6, 18))
+    selection = Selection()
+    selection.contract = REVO2_TAIL12_CONTRACT
+    sent = []
+
+    def prepare(anchor):
+        def build(session, seq):
+            value = request(anchor)(session, seq)
+            value['schema'] = selection.contract.request_schema
+            return value
+        return build
+
+    def infer(req):
+        sent.append(req)
+        value = response(req)
+        value.update(
+            schema=selection.contract.response_schema,
+            motion=[[float(row)] * 64 for row in range(50)],
+            left_radians=[[0.25] * 6 for _ in range(50)],
+            right_radians=[[0.75] * 6 for _ in range(50)],
+        )
+        return value
+
+    anchor = 2_000_000_000
+    mapping = ClockMapping(1_000_000_000, 121_000_000_000, 0, 0, 'robot')
+    pump = InferencePump(
+        'a' * 32, mapping, MemorySink(), selection=selection,
+        robot_boot_id='robot', infer=infer, executor=Immediate(),
+        continuous=True, rtc=True,
+    )
+    try:
+        pump.request_next(prepare(anchor))
+        pump.step(now_ns=lambda: anchor)
+        pump.step(now_ns=lambda: anchor + 1_000_000)
+        assert 'rtc_prefix_actions' not in sent[0]
+        assert pump.session.active_plan is not None
+
+        next_anchor = anchor + 333_000_000
+        pump.request_next(prepare(next_anchor))
+        pump.step(now_ns=lambda: next_anchor)
+        pump.step(now_ns=lambda: next_anchor + 1_000_000)
+        assert len(sent) == 2
+        assert sent[1]['rtc_prefix_length'] == 10
+        wire = sent[1]['rtc_prefix_actions'][0]
+        assert len(wire) == 50 and all(len(row) == 128 for row in wire)
+        assert wire[0][:64] == [17.0] * 64
+        assert wire[0][107:113] == [-0.5] * 6
+        assert wire[0][113:119] == [0.5] * 6
+        assert all(value == 0.0 for row in wire[10:] for value in row)
+        assert pump.session.active_plan.binding.anchor_ns == next_anchor
+    finally:
+        pump.stop('test_finished', now_ns=lambda: anchor + 400_000_000)
+
+
+def test_rtc_prefix_preserves_bundle_style_contract(monkeypatch):
+    bundle_contract = SimpleNamespace(codec_name='g1-revo2-native-action128-v1')
+    captured = []
+
+    def encode(motion, left, right, *, length, contract):
+        captured.append(contract)
+        return [[0.0] * 128 for _ in range(50)]
+
+    monkeypatch.setitem(
+        sys.modules, 'md_wla.deploy.revo2.contract',
+        SimpleNamespace(encode_rtc_prefix=encode),
+    )
+    plan = SimpleNamespace(
+        binding=SimpleNamespace(anchor_ns=0),
+        motion=[[0.0] * 64 for _ in range(30)],
+        left_radians=[[0.0] * 6 for _ in range(30)],
+        right_radians=[[0.0] * 6 for _ in range(30)],
+    )
+
+    attach_rtc_prefix({'anchor_ns': 333_000_000}, plan, (6, 18),
+                      contract=bundle_contract)
+
+    assert captured == [bundle_contract]
+
+
+def test_rtc_prefix_rejects_contract_without_codec(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules, 'md_wla.deploy.revo2.contract',
+        SimpleNamespace(encode_rtc_prefix=lambda *args, **kwargs: None),
+    )
+    plan = SimpleNamespace(
+        binding=SimpleNamespace(anchor_ns=0),
+        motion=[[0.0] * 64 for _ in range(30)],
+        left_radians=[[0.0] * 6 for _ in range(30)],
+        right_radians=[[0.0] * 6 for _ in range(30)],
+    )
+
+    with pytest.raises(BridgeError, match='RTC contract does not declare a codec'):
+        attach_rtc_prefix({'anchor_ns': 333_000_000}, plan, (6, 18),
+                          contract=SimpleNamespace())
+
+
 def test_rtc_prefix_stays_inside_the_trained_row_range():
     """A prefix is only sent when training sampled that exact length."""
-    from md_wla_stream_runtime import SECOND_NS
+    from md_wla_thor.md_wla_stream_runtime import SECOND_NS
     plan = SimpleNamespace(binding=SimpleNamespace(anchor_ns=0))
 
     def at(ms):

@@ -9,7 +9,11 @@ import hashlib
 import importlib.util
 import inspect
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -28,7 +32,7 @@ puller = load_module("relay_thor_puller")
 uploader = load_module("relay_h100_uploader")
 
 RELEASE = "md_wla-revo2-job76639-step540"
-ROOT = "/home/nvidia/lsy/md_wla_depoly/g1_brainco"
+ROOT = "/home/nvidia/lsy/mondo-wla-deploy"
 
 
 # ------------------------------------------------------------------ release name
@@ -90,13 +94,26 @@ def test_start_command_serves_the_release_as_a_foreground_process():
     commands = relay.service_commands(service_args(), RELEASE)
     start = commands["start"]
     assert start.startswith("cd " + ROOT)
-    assert "tools/launch_thor_model_service.py" in start
+    assert f"{ROOT}/entrypoints/thor/launch_thor_model_service.py" in start
+    assert f"{ROOT}/.venv-md_wla-thor/bin/python -I -B" in start
     assert f"--bundle {ROOT}/releases/{RELEASE}/bundle" in start
     assert "--model-path" not in start
     assert commands["construction_mode"] == "bundle"
     assert "model_path" not in commands
     assert commands["foreground"] is True
     assert "not started on boot" in commands["note"]
+
+
+def test_commands_quote_and_override_polluted_root_environment(monkeypatch):
+    root = "/tmp/Thor root's checkout"
+    args = service_args(thor_root=root)
+    monkeypatch.setenv("MD_WLA_SOURCE_ROOT", "/legacy")
+    commands = relay.service_commands(args, RELEASE)
+    expected = "MD_WLA_SOURCE_ROOT=" + "'" + root.replace("'", "'\"'\"'") + "'"
+    for command in (commands["start"], commands["stop"]):
+        assert expected in command
+        assert "MD_WLA_ROOT=" in command
+        assert "/legacy" not in command
 
 
 def test_start_command_never_mentions_systemd():
@@ -108,7 +125,8 @@ def test_start_command_never_mentions_systemd():
 def test_start_command_carries_the_episode_waiver_as_an_environment_prefix():
     waiver = "a" * 64
     commands = relay.service_commands(service_args(), RELEASE, waiver)
-    assert commands["start"].startswith(f"cd {ROOT} && MD_WLA_ALLOW_MISSING_REVO2_EPISODES={waiver}")
+    assert commands["start"].startswith(f"cd {ROOT} && MD_WLA_SOURCE_ROOT={ROOT}")
+    assert f"MD_WLA_ALLOW_MISSING_REVO2_EPISODES={waiver}" in commands["start"]
 
 
 def test_start_command_carries_the_dirty_source_approval():
@@ -118,10 +136,26 @@ def test_start_command_carries_the_dirty_source_approval():
     assert f"MD_WLA_ALLOW_DIRTY_REVO2_SOURCE={identity}" in commands["start"]
 
 
+def test_thor_operations_binds_quoted_selected_root(monkeypatch):
+    root = "/tmp/Thor root's checkout"
+    args = service_args(thor_root=root)
+    seen = {}
+    class Completed:
+        returncode = 0
+        stdout = b'{"ok": true}'
+    monkeypatch.setattr(relay, "ssh_run",
+                        lambda host, command, **kw: seen.update(command=command) or Completed())
+    relay.thor_operations(args, "status", root + "/bundle")
+    expected = "MD_WLA_SOURCE_ROOT='" + root.replace("'", "'\"'\"'") + "'"
+    assert expected in seen["command"]
+    assert "MD_WLA_ROOT=" in seen["command"]
+    assert "entrypoints/thor/md_wla_thor_ops.py" in seen["command"]
+
+
 def test_stop_command_is_bound_to_the_same_bundle():
     commands = relay.service_commands(service_args(), RELEASE)
     stop = commands["stop"]
-    assert "tools/md_wla_thor_ops.py stop" in stop
+    assert f"{ROOT}/entrypoints/thor/md_wla_thor_ops.py stop" in stop
     assert f"--bundle {ROOT}/releases/{RELEASE}/bundle" in stop
 
 
@@ -157,19 +191,46 @@ def test_episode_waiver_refuses_a_bundle_without_a_usable_hash():
         relay.episode_waiver([])
 
 
+def test_episode_waiver_is_none_for_a_descriptor_without_an_identity_hash():
+    # The tail-hands recipe publishes ranges, not per-episode provenance, and names
+    # no statistics hash at all; the installed loader accepts that descriptor.
+    assert relay.episode_waiver({"schema": "g1-revo2-normalization-v1"}) is None
+
+
+def test_export_arguments_carry_the_declared_architecture_environment():
+    code = {"adapter_source": "a" * 40, "dirty": False}
+    args = service_args(architecture_environment="BLOCK0_QK_NORM_BLEND=1.0,ACTION_MASK=0")
+    arguments = relay.export_arguments(args, "/tmp/work", "/tmp/bundle", "/model.yaml", code)
+    assert arguments[-2:] == ["--architecture-environment",
+                              "BLOCK0_QK_NORM_BLEND=1.0,ACTION_MASK=0"]
+    plain = relay.export_arguments(service_args(), "/tmp/work", "/tmp/bundle",
+                                   "/model.yaml", code)
+    assert "--architecture-environment" not in plain
+
+
+def test_cli_accepts_the_architecture_environment_declaration():
+    args = relay.parse_arguments(
+        ["--checkpoint", "/checkpoint", "--thor-root", "/thor",
+         "--architecture-environment", "BLOCK0_QK_NORM_BLEND=1.0"])
+    assert args.architecture_environment == "BLOCK0_QK_NORM_BLEND=1.0"
+
+
 def test_bundle_estimate_stays_below_the_checkpoint():
     assert relay.estimate_bundle_bytes(24_700_000_000) < 24_700_000_000
     assert relay.estimate_bundle_bytes(24_700_000_000) > 20_000_000_000
 
 
-def test_dirty_exporter_rejection_helper_and_calls_are_removed():
+def test_source_identity_helpers_and_rejection_calls_are_removed():
     source = inspect.getsource(relay)
-    assert "require_servable_bundle" not in source
+    for obsolete in ("require_servable_bundle", "git_state", "REMOTE_GIT_DRIVER",
+                     "remote_training_state", "assert_adapter_source"):
+        assert obsolete not in source
 
 
 def dirty_bundle_report():
     return {"schema": "g1.revo2.bundle.v2", "files": 11, "bytes": 1024,
-            "manifest_sha256": "f" * 64, "adapter_dirty": True,
+            "manifest_sha256": "f" * 64, "adapter_source": "a" * 40,
+            "adapter_dirty": True,
             "normalization": {"train_source_episode_ids": ["e1"]}}
 
 
@@ -177,9 +238,58 @@ def selection_report():
     return {"selection": {"schema": "g1.revo2.bundle.v2", "bundle_id": "e" * 64}}
 
 
-def test_deploy_reuses_a_dirty_exported_bundle(monkeypatch):
-    args = service_args(keep_work=True, sync_source=False)
-    monkeypatch.setattr(relay, "git_state", lambda _path: {"commit": "a" * 40, "dirty": True})
+def test_no_sync_export_reads_remote_code_revision_without_git(monkeypatch, tmp_path):
+    remote = tmp_path / "remote-training"
+    remote.mkdir()
+    revision = "b" * 40
+    (remote / "CODE_REVISION").write_text(revision + "\n")
+    args = service_args(sync_source=False, training_source=str(remote))
+
+    def embedded_metadata(stage, host, python, source, **kwargs):
+        assert stage == "export-metadata"
+        assert "git" not in source.lower()
+        completed, report = run_embedded(sys.executable, source, kwargs["request"])
+        assert completed.returncode == 0
+        return report
+
+    monkeypatch.setattr(relay, "run_driver", embedded_metadata)
+    code = relay.export_code(args)
+    assert code == {"commit": None, "adapter_source": revision, "dirty": True,
+                    "source_identity_checked": False,
+                    "source_metadata": str(remote / "CODE_REVISION")}
+
+
+def test_sync_export_reads_local_code_revision_not_remote_metadata(monkeypatch, tmp_path):
+    local = tmp_path / "local-training"
+    remote = tmp_path / "remote-training"
+    local.mkdir()
+    remote.mkdir()
+    local_revision, remote_revision = "c" * 40, "d" * 40
+    (local / "CODE_REVISION").write_text(local_revision + "\n")
+    (remote / "CODE_REVISION").write_text(remote_revision + "\n")
+    args = service_args(sync_source=True, local_training_repo=str(local),
+                        training_source=str(remote))
+    monkeypatch.setattr(relay, "run_driver", lambda *_a, **_kw: pytest.fail("remote queried"))
+    monkeypatch.setattr(relay.subprocess, "run", lambda *_a, **_kw: pytest.fail("git/subprocess called"))
+    code = relay.export_code(args)
+    assert code["adapter_source"] == local_revision
+    assert code["source_metadata"] == str(local / "CODE_REVISION")
+    assert code["dirty"] is True and code["source_identity_checked"] is False
+
+
+def test_explicit_adapter_source_is_metadata_without_identity_check(monkeypatch):
+    revision = "e" * 40
+    args = service_args(adapter_source=revision)
+    monkeypatch.setattr(relay, "run_driver", lambda *_a, **_kw: pytest.fail("remote queried"))
+    monkeypatch.setattr(relay.subprocess, "run", lambda *_a, **_kw: pytest.fail("git/subprocess called"))
+    assert relay.export_code(args) == {
+        "commit": None, "adapter_source": revision, "dirty": True,
+        "source_identity_checked": False, "source_metadata": "--adapter-source"}
+
+
+def test_cached_deploy_preserves_bundle_source_despite_differing_args(monkeypatch):
+    args = service_args(keep_work=True, sync_source=False, adapter_source="b" * 40)
+    monkeypatch.setattr(relay, "thor_layout_preflight", lambda *_args: None)
     monkeypatch.setattr(relay, "ship_export_tool", lambda *_args: None)
     monkeypatch.setattr(relay, "probe_checkpoint", lambda *_args: {
         "bytes": 2048, "model_config": "configs/revo2.yaml"})
@@ -187,7 +297,7 @@ def test_deploy_reuses_a_dirty_exported_bundle(monkeypatch):
     monkeypatch.setattr(relay, "bundle_manifest_exists", lambda *_args: True)
     monkeypatch.setattr(relay, "probe_bundle", lambda *_args: dirty_bundle_report())
     monkeypatch.setattr(relay, "export_bundle", lambda *_args: pytest.fail("bundle re-exported"))
-    monkeypatch.setattr(relay, "upload_bundle", lambda *_args: {})
+    monkeypatch.setattr(relay, "upload_bundle", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(relay, "open_ssh_credentials", lambda *_args: {})
     monkeypatch.setattr(relay, "pull_release", lambda *_args: {})
     monkeypatch.setattr(relay, "probe_selection", lambda *_args: selection_report())
@@ -197,12 +307,29 @@ def test_deploy_reuses_a_dirty_exported_bundle(monkeypatch):
     result = relay.deploy(args)
 
     assert result["ok"] is True
-    assert result["code"]["dirty"] is True
+    assert result["code"] == {
+        "commit": "a" * 40, "adapter_source": "a" * 40, "dirty": True}
+    assert result["code"]["adapter_source"] != args.adapter_source
     assert result["bundle"]["adapter_dirty"] is True
+
+
+def test_verify_preserves_installed_source_despite_differing_args(monkeypatch):
+    args = service_args(adapter_source="b" * 40)
+    monkeypatch.setattr(relay, "thor_layout_preflight", lambda *_a: None)
+    monkeypatch.setattr(relay, "run_driver", lambda *_a, **_kw: dirty_bundle_report())
+    monkeypatch.setattr(relay, "probe_selection", lambda *_a: selection_report())
+    seen = {}
+    monkeypatch.setattr(relay, "build_receipt",
+                        lambda _a, _r, bundle, *_rest, **_kw:
+                        seen.update(bundle=bundle) or {"service": {"bundle": "/release/bundle"}})
+    result = relay.verify_existing_release(args, RELEASE)
+    assert result["bundle"]["adapter_source"] == "a" * 40
+    assert seen["bundle"]["adapter_source"] != args.adapter_source
 
 
 def test_verify_existing_release_accepts_a_dirty_exporter(monkeypatch):
     args = service_args()
+    monkeypatch.setattr(relay, "thor_layout_preflight", lambda *_args: None)
     monkeypatch.setattr(relay, "run_driver", lambda *_args, **_kwargs: dirty_bundle_report())
     monkeypatch.setattr(relay, "probe_selection", lambda *_args: selection_report())
     monkeypatch.setattr(relay, "build_receipt", lambda *_args, **_kwargs: {
@@ -214,13 +341,34 @@ def test_verify_existing_release_accepts_a_dirty_exporter(monkeypatch):
     assert result["bundle"]["adapter_dirty"] is True
 
 
+def test_repair_preserves_source_bundle_metadata_despite_differing_args(monkeypatch):
+    args = service_args(adapter_source="b" * 40)
+    monkeypatch.setattr(relay, "thor_layout_preflight", lambda *_a: None)
+    monkeypatch.setattr(relay, "run_driver", lambda *_a, **_kw: dirty_bundle_report())
+    monkeypatch.setattr(relay, "probe_bundle", lambda *_a: dirty_bundle_report())
+    seen = {}
+    monkeypatch.setattr(relay, "upload_bundle",
+                        lambda _a, _w, _r, _bundle, _model, code, *_rest, **_kw:
+                        seen.update(code=code) or {})
+    monkeypatch.setattr(relay, "open_ssh_credentials", lambda *_a: {})
+    monkeypatch.setattr(relay, "run_shipped_program", lambda *_a, **_kw: {
+        "verified": 11, "fetched": 0, "files": 11, "seconds": 0.1})
+    monkeypatch.setattr(relay, "probe_selection", lambda *_a: selection_report())
+    monkeypatch.setattr(relay, "build_receipt", lambda *_a, **_kw: {
+        "service": {"bundle": "/release/bundle"}})
+    result = relay.repair_release(args, RELEASE)
+    assert result["repaired"] is True
+    assert seen["code"]["adapter_source"] == "a" * 40
+    assert seen["code"]["adapter_source"] != args.adapter_source
+
+
 def test_repair_release_accepts_a_dirty_exporter(monkeypatch):
     args = service_args()
-    monkeypatch.setattr(relay, "git_state", lambda _path: {"commit": "a" * 40, "dirty": True})
+    monkeypatch.setattr(relay, "thor_layout_preflight", lambda *_args: None)
     monkeypatch.setattr(relay, "probe_checkpoint", lambda *_args: {
         "bytes": 2048, "model_config": "configs/revo2.yaml"})
     monkeypatch.setattr(relay, "probe_bundle", lambda *_args: dirty_bundle_report())
-    monkeypatch.setattr(relay, "upload_bundle", lambda *_args: {})
+    monkeypatch.setattr(relay, "upload_bundle", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(relay, "open_ssh_credentials", lambda *_args: {})
     monkeypatch.setattr(relay, "run_shipped_program", lambda *_args, **_kwargs: {
         "verified": 11, "fetched": 1, "files": 11, "seconds": 0.1})
@@ -259,6 +407,16 @@ def test_tree_manifest_refuses_a_missing_tree(tmp_path):
     (root / "configs").rename(tmp_path / "elsewhere")
     with pytest.raises(relay.RelayError):
         relay.tree_manifest(root)
+
+
+def test_sync_training_source_rejects_remote_manifest_difference(monkeypatch, tmp_path):
+    source = make_source(tmp_path)
+    args = service_args(local_training_repo=str(source))
+    monkeypatch.setattr(relay, "stream_trees", lambda *_a: None)
+    monkeypatch.setattr(relay, "run_driver", lambda *_a, **_kw: {
+        "files": {"src/md_wla/__init__.py": "0" * 64}})
+    with pytest.raises(relay.RelayError, match="differ"):
+        relay.sync_training_source(args)
 
 
 def test_tree_differences_names_missing_extra_and_changed_files():
@@ -376,6 +534,233 @@ def test_cleanup_target_remains_release_work_dir_for_explicit_cache(monkeypatch)
     assert seen["path"] != args.cached_bundle
 
 
+def test_source_sync_flags_are_opt_in_and_mutually_exclusive():
+    base = ["--checkpoint", "/c/checkpoints/step-540", "--thor-root", ROOT]
+    assert relay.parse_arguments(base).sync_source is False
+    assert relay.parse_arguments(base + ["--sync-source"]).sync_source is True
+    assert relay.parse_arguments(base + ["--no-sync-source"]).sync_source is False
+    with pytest.raises(SystemExit):
+        relay.parse_arguments(base + ["--sync-source", "--no-sync-source"])
+
+
+def test_bundle_code_preserves_metadata_without_identity_gate():
+    report = dirty_bundle_report()
+    assert relay.bundle_code(report) == {
+        "commit": "a" * 40, "adapter_source": "a" * 40, "dirty": True}
+
+
+def test_bundle_code_does_not_add_a_missing_source_metadata_gate():
+    report = {"schema": "g1.revo2.bundle.v2", "adapter_dirty": False}
+    assert relay.bundle_code(report) == {
+        "commit": None, "adapter_source": None, "dirty": False}
+
+
+def run_embedded(python, source, request, env=None):
+    completed = subprocess.run(
+        [str(python), "-I", "-B", "-c", relay.BOOTSTRAP,
+         base64.b64encode(source.encode()).decode()],
+        input=json.dumps(request), text=True, capture_output=True, env=env)
+    report = json.loads(completed.stdout)
+    return completed, report
+
+
+def test_export_driver_runs_exact_command_recorded_by_uploader(tmp_path):
+    wrapper = tmp_path / "fake-exporter"
+    recorded = tmp_path / "argv.json"
+    wrapper.write_text(
+        "#!%s\nimport json, pathlib, sys\n"
+        "pathlib.Path(%r).write_text(json.dumps(sys.argv))\n"
+        % (sys.executable, str(recorded)))
+    wrapper.chmod(0o755)
+    args = service_args(export_python=str(wrapper), adapter_source="f" * 40)
+    code = {"commit": None, "adapter_source": "a" * 40, "dirty": True,
+            "source_identity_checked": False, "source_metadata": "snapshot.json"}
+    work_dir = str(tmp_path / "work")
+    bundle_dir = str(tmp_path / "bundle-output")
+    arguments = relay.export_arguments(args, work_dir, bundle_dir, "/model.yaml", code)
+    request = {"python": str(wrapper), "python_path": "/training/src",
+               "arguments": arguments, "output": bundle_dir}
+
+    completed, export_report = run_embedded(sys.executable, relay.EXPORT_DRIVER, request)
+    assert completed.returncode == 0 and export_report["ok"] is True
+    assert json.loads(recorded.read_text()) == [str(wrapper), *arguments]
+
+    bundle, manifest = make_bundle(tmp_path / "upload")
+    upload = upload_request(bundle)
+    upload.update(code=code, export_command=[str(wrapper), *arguments])
+    _parsed, records = uploader.bundle_files(bundle)
+    relay_manifest = uploader.build_manifest(upload, manifest, records)
+    assert export_report["command"] == relay_manifest["export_command"]
+    assert "a" * 40 in export_report["command"]
+    assert "f" * 40 not in export_report["command"]
+    assert "snapshot.json" not in export_report["command"]
+
+
+def make_thor_layout(tmp_path):
+    root = tmp_path / "Thor root's checkout"
+    (root / "releases").mkdir(parents=True)
+    for relative in relay.THOR_ENTRYPOINTS.values():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# entrypoint\n")
+    subprocess.run([sys.executable, "-m", "venv", root / ".venv-md_wla-thor"], check=True)
+    return root
+
+
+def install_fake_runtime(root, *, callable_selector=True):
+    prefix = root / ".venv-md_wla-thor"
+    version = "python%d.%d" % sys.version_info[:2]
+    site_packages = prefix / "lib" / version / "site-packages"
+    source = root / "src"
+    (source / "md_wla_common").mkdir(parents=True)
+    (source / "md_wla_thor/wla").mkdir(parents=True)
+    for package in (source / "md_wla_common", source / "md_wla_thor", source / "md_wla_thor/wla"):
+        (package / "__init__.py").write_text("")
+    (source / "md_wla_common/md_wla_site.py").write_text(
+        "from pathlib import Path\nSOURCE_ROOT=Path(%r)\n" % str(root))
+    value = "lambda path: None" if callable_selector else "None"
+    (source / "md_wla_thor/wla/wla_model_selection.py").write_text(
+        "load_selection = %s\n" % value)
+    (site_packages / "thor-root.pth").write_text(str(source) + "\n")
+    return prefix / "bin/python"
+
+
+def test_layout_driver_accepts_complete_layout_and_rejects_missing_or_nonexecutable(tmp_path):
+    root = make_thor_layout(tmp_path)
+    request = {"root": str(root), "python": relay.THOR_PYTHON,
+               "entrypoints": relay.THOR_ENTRYPOINTS}
+    completed, report = run_embedded(sys.executable, relay.THOR_LAYOUT_DRIVER, request)
+    assert completed.returncode == 0 and report["ok"] is True
+    (root / relay.THOR_ENTRYPOINTS["service"]).unlink()
+    completed, report = run_embedded(sys.executable, relay.THOR_LAYOUT_DRIVER, request)
+    assert completed.returncode != 0 and "service=" in report["error"]
+    (root / relay.THOR_ENTRYPOINTS["service"]).write_text("# restored\n")
+    python = root / relay.THOR_PYTHON
+    original = python.resolve()
+    python.unlink()
+    python.write_text("not executable\n")
+    python.chmod(0o644)
+    completed, report = run_embedded(sys.executable, relay.THOR_LAYOUT_DRIVER, request)
+    assert completed.returncode != 0 and "python-not-executable" in report["error"]
+    assert os.access(original, os.X_OK)
+
+
+@pytest.mark.parametrize("failure", ["missing-package", "outside-origin", "not-callable"])
+def test_runtime_driver_rejects_invalid_package_runtime(tmp_path, failure):
+    root = make_thor_layout(tmp_path)
+    python = root / relay.THOR_PYTHON
+    if failure != "missing-package":
+        python = install_fake_runtime(root, callable_selector=failure != "not-callable")
+    environment = dict(os.environ, MD_WLA_SOURCE_ROOT=str(root), MD_WLA_ROOT=str(root))
+    if failure == "outside-origin":
+        outside = tmp_path / "outside"
+        shutil.copytree(root / "src", outside)
+        shutil.rmtree(root / "src")
+        site_packages = root / ".venv-md_wla-thor/lib" / (
+            "python%d.%d" % sys.version_info[:2]) / "site-packages"
+        (site_packages / "thor-root.pth").write_text(str(outside) + "\n")
+    request = {"root": str(root), "python": str(python), "venv": ".venv-md_wla-thor"}
+    completed, report = run_embedded(python, relay.THOR_RUNTIME_DRIVER, request, environment)
+    assert completed.returncode != 0 and report["ok"] is False
+
+
+def test_runtime_driver_accepts_venv_with_system_link_and_reports_runtime(tmp_path):
+    root = make_thor_layout(tmp_path)
+    python = install_fake_runtime(root)
+    environment = dict(os.environ, MD_WLA_SOURCE_ROOT=str(root), MD_WLA_ROOT=str(root))
+    request = {"root": str(root), "python": str(python), "venv": ".venv-md_wla-thor"}
+    completed, report = run_embedded(python, relay.THOR_RUNTIME_DRIVER, request, environment)
+    assert completed.returncode == 0 and report["ok"] is True
+    assert Path(report["prefix"]) == (root / ".venv-md_wla-thor").resolve()
+    assert Path(report["python"]) == Path(sys.executable).resolve()
+    assert Path(report["origins"]["selector"]).is_relative_to(root)
+
+
+def test_runtime_preflight_runs_both_embedded_drivers(monkeypatch, tmp_path):
+    root = make_thor_layout(tmp_path)
+    install_fake_runtime(root)
+    args = service_args(thor_root=str(root))
+    environment = dict(os.environ, MD_WLA_SOURCE_ROOT=str(root), MD_WLA_ROOT=str(root))
+
+    def local_driver(stage, host, python, source, **kwargs):
+        completed, report = run_embedded(python, source, kwargs["request"], environment)
+        if completed.returncode or report.get("ok") is not True:
+            raise relay.RelayError(stage, report.get("error", "driver failed"))
+        return report
+
+    monkeypatch.setattr(relay, "run_driver", local_driver)
+    report = relay.thor_layout_preflight(args)
+    assert report["layout"]["root"] == str(root)
+    assert report["runtime"]["prefix"] == str(root / ".venv-md_wla-thor")
+
+
+def test_runtime_preflight_binds_root_and_reports_origins(monkeypatch):
+    calls = []
+    def fake(stage, host, python, source, **kwargs):
+        calls.append((stage, python, kwargs))
+        if stage == "thor-layout":
+            return {"ok": True}
+        return {"ok": True, "python": "/usr/bin/python3.10",
+                "origins": {"selector": ROOT + "/src/md_wla_thor/wla/wla_model_selection.py"}}
+    monkeypatch.setattr(relay, "run_driver", fake)
+    report = relay.thor_layout_preflight(service_args())
+    assert report["runtime"]["origins"]["selector"].startswith(ROOT)
+    runtime = calls[1]
+    assert runtime[1] == ROOT + "/.venv-md_wla-thor/bin/python"
+    assert f"MD_WLA_SOURCE_ROOT={ROOT}" in runtime[2]["environment"]
+    assert f"MD_WLA_ROOT={ROOT}" in runtime[2]["environment"]
+    assert calls[0][2]["request"]["entrypoints"] == relay.THOR_ENTRYPOINTS
+
+
+@pytest.mark.parametrize("mode", [[], ["--verify-only"], ["--repair-release"]])
+def test_layout_preflight_failure_prevents_all_mutating_stages(monkeypatch, mode):
+    args = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
+                                  "--thor-root", ROOT, *mode])
+    monkeypatch.setattr(relay, "thor_layout_preflight",
+                        lambda *_a: (_ for _ in ()).throw(relay.RelayError("thor-layout", "missing")))
+    forbidden = ("ship_export_tool", "sync_training_source", "upload_bundle",
+                 "open_ssh_credentials", "pull_release", "build_receipt")
+    for name in forbidden:
+        monkeypatch.setattr(relay, name,
+                            lambda *_a, _name=name, **_kw: pytest.fail(_name + " called"))
+    with pytest.raises(relay.RelayError, match="missing"):
+        relay.deploy(args)
+
+
+def test_probe_selection_uses_package_import_and_explicit_root(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(relay, "run_driver",
+                        lambda *a, **kw: seen.update({"source": a[3], **kw}) or {"ok": True})
+    relay.probe_selection(service_args(), RELEASE)
+    assert "from md_wla_thor.wla.wla_model_selection import load_selection" in seen["source"]
+    assert "sys.path.insert" not in seen["source"]
+    assert "tools" not in seen["request"]
+    assert f"MD_WLA_SOURCE_ROOT={ROOT}" in seen["environment"]
+
+
+def test_cached_upload_preserves_identity_without_fake_export_command(monkeypatch):
+    args = service_args()
+    seen = {}
+    monkeypatch.setattr(relay, "run_shipped_program",
+                        lambda *a, **kw: seen.update(kw.get("request", a[4])) or {})
+    code = {"commit": "c" * 40, "adapter_source": "c" * 40, "dirty": True}
+    relay.upload_bundle(args, "/work", RELEASE, "/cached/bundle", "/model.yaml",
+                        code, {"revisions": None})
+    assert seen["code"] == code
+    assert seen["export_command"] is None
+
+
+def test_dry_run_no_sync_does_not_query_local_or_remote(monkeypatch, capsys):
+    monkeypatch.setattr(relay.subprocess, "run", lambda *_a, **_kw: pytest.fail("subprocess queried"))
+    monkeypatch.setattr(relay, "ssh_run", lambda *_a, **_kw: pytest.fail("remote queried"))
+    assert relay.main(["--checkpoint", "/c/checkpoints/step-540",
+                       "--thor-root", ROOT, "--dry-run"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["adapter_source"] is None
+    assert report["source_dirty"] is None
+    assert report["sync_source"] is False
+
+
 def test_arguments_default_to_the_documented_hosts_and_bucket():
     args = relay.parse_arguments(["--checkpoint", "/c/checkpoints/step-540",
                                   "--thor-root", ROOT,
@@ -384,7 +769,7 @@ def test_arguments_default_to_the_documented_hosts_and_bucket():
     assert args.h100_host == "mondo-aliyun-h100"
     assert args.bucket == "md-ai-kit-train-sh"
     assert args.prefix == "models/thor_relay"
-    assert args.sync_source is True
+    assert args.sync_source is False
     assert args.stage_only is False
     assert args.allow_dirty_exporter is False
     assert args.allow_dirty_training_source is None
